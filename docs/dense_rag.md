@@ -59,14 +59,10 @@ python scripts/evaluate_dense_rag.py
 
 ## 验证与验收记录
 
+通用质量检查见[仓库首页](../README.md#开发检查)。语料和可选 Qdrant 集成检查如下。
+
 ```powershell
-pytest -W error
-ruff check .
-ruff format --check .
-mypy
-python scripts/export_model_schemas.py --check
 python scripts/verify_seed_corpus.py
-docker compose config --quiet
 
 # 连接本机测试 Qdrant，测试只清理唯一 qtest_* 集合
 $env:KG_CRAG_RUN_QDRANT_TESTS="1"

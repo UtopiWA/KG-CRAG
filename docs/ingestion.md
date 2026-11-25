@@ -58,6 +58,8 @@ python scripts/verify_ingestion_outputs.py --all
 
 ## 最近验收记录
 
+工作台上传使用独立的已校验 PDF 存储，随后通过同一 `IngestionPipeline` 生成 Paper 与 Chunk。页面还负责候选索引的显式启用。[PDF 文献库与构建](application.md#pdf-文献库与构建)
+
 2026-09-28 的 `pymupdf 1.28.2 + adapter-v1` 验收结果：
 
 - pilot dry-run 后实际生成 15/15，修复独立空格 span 被过滤的问题后，新版本再次 15/15 成功；紧接的重跑 15/15 均经哈希验证后跳过。

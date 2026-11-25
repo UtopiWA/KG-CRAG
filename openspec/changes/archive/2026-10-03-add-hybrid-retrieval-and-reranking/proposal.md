@@ -4,7 +4,7 @@
 
 现有 Dense RAG 基线擅长语义相似检索，但对缩写、连字符模型名、数据集名和低频科研术语的精确匹配仍可能漏召回。迭代 03 需要在不引入 Agent 循环和额外默认 LLM 调用的前提下，补齐可复现的 Sparse、融合与受控重排能力，为后续缺口驱动的动作选择提供独立、可计量的检索路径。
 
-本 change 依据 `../PROJECT_SPEC.md` 的 `RET-002`、`RET-004`、`RET-005`、`RET-006`、`EVAL-003`、`EVAL-004`、`EVAL-005`、`OBS-002`、`OBS-003`、研究假设 `H1`，以及 `../guidebooks/iteration-03-hybrid-retrieval.md`。
+本 change 依据 项目需求 的 `RET-002`、`RET-004`、`RET-005`、`RET-006`、`EVAL-003`、`EVAL-004`、`EVAL-005`、`OBS-002`、`OBS-003`、研究假设 `H1`，以及 迭代 03。
 
 ## What Changes
 

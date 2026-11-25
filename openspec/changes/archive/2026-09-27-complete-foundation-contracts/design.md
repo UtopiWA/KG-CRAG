@@ -86,7 +86,7 @@ TraceEvent 字段固定为：`schema_version="v1"`、`trace_id`、`sequence`、`
 
 1. 先加入新模型、异常和离线实现及其单元测试，不改变默认运行路径。
 2. 将 AgentState 与健康接口切换到新公共模型，运行兼容性测试。
-3. 生成并提交 schema 快照，更新 README 和 `PROJECT_MAP.md`。
+3. 生成并提交 schema 快照，更新 README 和 `docs/architecture.md`。
 4. 执行完整 pytest、Ruff、mypy、Compose 配置与 OpenSpec 严格校验。
 
 若需回滚，可按相反顺序恢复 AgentState 和健康响应类型，再移除仅新增的离线模块、快照与导出；没有持久化数据迁移需要撤销。

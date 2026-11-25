@@ -56,7 +56,7 @@
 ## 8. 真实服务验收、文档与完整门禁
 
 - [x] 8.1 更新 README、`docs/architecture.md`、`docs/data_schema.md`、`docs/experiments.md` 和新增 Dense RAG 操作说明，准确记录初始化、dry-run/索引/查询/评测命令、版本算法、产物布局、外部服务边界、重建与回滚，并逐条执行文档中的只读或 dry-run 示例
-- [x] 8.2 更新 `../PROJECT_MAP.md`，列出新增模型、Provider、索引/检索/生成/评测模块、Prompt、配置、脚本、fixture、测试和文档，并对照实际文件系统复核职责与实现状态
+- [x] 8.2 更新 `docs/architecture.md`，列出新增模型、Provider、索引/检索/生成/评测模块、Prompt、配置、脚本、fixture、测试和文档，并对照实际文件系统复核职责与实现状态
 - [x] 8.3 运行 `pytest -W error`、`ruff check .`、`ruff format --check .`、`mypy`、`scripts/export_model_schemas.py --check`、`scripts/verify_seed_corpus.py` 和 `docker compose config --quiet`，确认默认测试不访问网络/模型/Qdrant并记录任何环境警告
 - [x] 8.4 显式启动或连接测试 Qdrant，先运行索引 dry-run，再对有界 fixture/pilot 执行首次索引、重复索引、查询、过滤、去重和精确重建验收；核对点数、payload、引用回溯、运行清单并只清理明确测试集合
 - [x] 8.5 在可用环境中显式运行固定修订的真实 Embedding 与 LLM pilot 基线，保存至少 20 题的逐题结果和指标；若模型下载、凭据或在线服务不可用，记录未验证项而不伪造通过结论，且离线完成条件仍须全部满足

@@ -1,0 +1,539 @@
+"""本地 PDF 资源、构建任务与活动快照的应用服务。"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import shutil
+import uuid
+from collections.abc import AsyncIterable
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pymupdf
+from pydantic import Field
+
+from kg_crag.application.library_index import LibraryIndexer, LibrarySnapshot
+from kg_crag.application.live import build_live_query_service
+from kg_crag.application.services import ApplicationServiceError, DefaultApplicationService
+from kg_crag.errors import KGCRAGError
+from kg_crag.ingestion.arxiv import atomic_write
+from kg_crag.ingestion.config import load_ingestion_config
+from kg_crag.ingestion.metadata import canonical_paper_id, normalize_text
+from kg_crag.ingestion.raw import RawPaperInput, validate_raw_record
+from kg_crag.ingestion.storage import stable_json_bytes
+from kg_crag.models import ApplicationErrorCode
+from kg_crag.models.domain import StrictModel
+from kg_crag.models.library import (
+    BuildStage,
+    LibraryActivation,
+    LibraryBuild,
+    LibraryDocument,
+    LibraryDocuments,
+)
+from kg_crag.settings import Settings
+
+_TERMINAL = frozenset({"ready", "failed", "interrupted"})
+_PDF_LIMIT = 50 * 1024 * 1024
+_PAGE_LIMIT = 500
+
+
+class UploadRecord(StrictModel):
+    document: LibraryDocument
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    imported_at: datetime
+
+
+class ActiveIndex(StrictModel):
+    current: LibrarySnapshot
+    previous: LibrarySnapshot | None = None
+
+
+@dataclass(frozen=True)
+class LibraryOverview:
+    documents: list[LibraryDocument]
+    current: LibrarySnapshot | None
+    previous: LibrarySnapshot | None
+
+
+def _error(
+    code: ApplicationErrorCode, message: str, status: int, *, retryable: bool = False
+) -> ApplicationServiceError:
+    return ApplicationServiceError(code, message, status_code=status, retryable=retryable)
+
+
+class LibraryService:
+    def __init__(
+        self, workspace: Path, settings: Settings, application: DefaultApplicationService
+    ) -> None:
+        self.workspace = workspace
+        self.root = workspace / settings.library_data_root
+        self.settings = settings
+        self.application = application
+        self.indexer = LibraryIndexer(workspace, settings)
+        self._changes = asyncio.Lock()
+        self._uploads = asyncio.Lock()
+        self._build: asyncio.Task[None] | None = None
+
+    @property
+    def _raw_root(self) -> Path:
+        config = load_ingestion_config(self.workspace / self.settings.live_workflow_config_path)
+        return self.workspace / config.paths.raw_root
+
+    def _active(self) -> ActiveIndex | None:
+        path = self.root / "active.json"
+        if not path.is_file():
+            return None
+        return ActiveIndex.model_validate_json(path.read_bytes())
+
+    def _current(self) -> LibrarySnapshot | None:
+        state = self._active()
+        return state.current if state else self.indexer.baseline()
+
+    def _upload_records(self) -> list[UploadRecord]:
+        return [
+            UploadRecord.model_validate_json(path.read_bytes())
+            for path in sorted((self.root / "documents").glob("*.json"))
+        ]
+
+    def _legacy(self) -> dict[str, tuple[LibraryDocument, Path, str]]:
+        documents: dict[str, tuple[LibraryDocument, Path, str]] = {}
+        raw = self._raw_root
+        for path in sorted((raw / "metadata").glob("*.json"))[:200]:
+            try:
+                if path.is_symlink():
+                    continue
+                data = json.loads(path.read_bytes())
+                paper_id, title = str(data["paper_id"]), str(data["title"]).strip()
+                pdf = raw / "papers" / Path(data["pdf_path"]).name
+                size = data["acquisition"].get("size_bytes")
+                document = LibraryDocument(
+                    paper_id=paper_id,
+                    title=title[:300],
+                    source="corpus",
+                    pdf_available=pdf.is_file() and not pdf.is_symlink(),
+                    size_bytes=size,
+                )
+                documents[paper_id] = document, path, str(data["acquisition"].get("sha256", ""))
+            except (OSError, ValueError, KeyError, AttributeError, TypeError):
+                continue
+        return documents
+
+    def _jobs(self) -> list[LibraryBuild]:
+        jobs = [
+            LibraryBuild.model_validate_json(path.read_bytes())
+            for path in (self.root / "jobs").glob("*.json")
+        ]
+        return sorted(jobs, key=lambda job: job.created_at, reverse=True)
+
+    def _write_job(self, job: LibraryBuild) -> None:
+        atomic_write(self.root / "jobs" / f"{job.build_id}.json", stable_json_bytes(job))
+
+    def _overview(self) -> LibraryOverview:
+        try:
+            current = self._current()
+        except (KGCRAGError, OSError, ValueError, KeyError):
+            current = None
+        active = self._active()
+        documents = [item[0] for item in self._legacy().values()]
+        for item in self._upload_records():
+            pdf = self.root / "pdf" / f"{item.sha256}.pdf"
+            documents.append(
+                item.document.model_copy(
+                    update={"pdf_available": pdf.is_file() and not pdf.is_symlink()}
+                )
+            )
+        latest_jobs: dict[str, LibraryBuild] = {}
+        for job in self._jobs():
+            latest_jobs.setdefault(job.paper_id, job)
+        versions = current.versions if current else {}
+        items = [
+            item.model_copy(
+                update={
+                    "searchable": self.settings.enable_live_query and item.paper_id in versions,
+                    "build_stage": latest_jobs[item.paper_id].stage
+                    if item.paper_id in latest_jobs
+                    else None,
+                    "latest_build_id": latest_jobs[item.paper_id].build_id
+                    if item.paper_id in latest_jobs
+                    else None,
+                }
+            )
+            for item in sorted(documents, key=lambda item: (item.source != "upload", item.title))
+        ]
+        return LibraryOverview(items, current, active.previous if active else None)
+
+    async def list(self, offset: int, limit: int) -> LibraryDocuments:
+        overview = await asyncio.to_thread(self._overview)
+        return LibraryDocuments(
+            items=overview.documents[offset : offset + limit],
+            total=len(overview.documents),
+            build_enabled=self.settings.enable_live_query,
+            active_snapshot=overview.current.snapshot_id if overview.current else None,
+            previous_snapshot=overview.previous.snapshot_id if overview.previous else None,
+        )
+
+    def _input(self, paper_id: str) -> RawPaperInput:
+        for record in self._upload_records():
+            if record.document.paper_id != paper_id:
+                continue
+            pdf = self.root / "pdf" / f"{record.sha256}.pdf"
+            if not pdf.is_file() or pdf.is_symlink():
+                break
+            with pdf.open("rb") as handle:
+                digest = hashlib.file_digest(handle, "sha256").hexdigest()
+            if digest != record.sha256:
+                break
+            return RawPaperInput(
+                paper_id=paper_id,
+                arxiv_id="",
+                pdf_path=pdf,
+                metadata_path=self.root / "documents" / f"{record.sha256}.json",
+                metadata={"paper_id": paper_id, "title": record.document.title, "authors": []},
+                input_sha256=digest,
+                size_bytes=pdf.stat().st_size,
+            )
+        legacy = self._legacy().get(paper_id)
+        if legacy and legacy[0].pdf_available:
+            try:
+                return validate_raw_record(
+                    legacy[1],
+                    self._raw_root / "papers",
+                    max_pdf_bytes=100 * 1024 * 1024,
+                )
+            except KGCRAGError:
+                pass
+        raise _error(ApplicationErrorCode.NOT_FOUND, "找不到已校验的 PDF 原文。", 404)
+
+    async def document(self, paper_id: str) -> LibraryDocument:
+        overview = await asyncio.to_thread(self._overview)
+        for item in overview.documents:
+            if item.paper_id == paper_id:
+                return item
+        raise _error(ApplicationErrorCode.NOT_FOUND, "文献不存在。", 404)
+
+    async def pdf(self, paper_id: str) -> Path:
+        item = await asyncio.to_thread(self._input, paper_id)
+        return item.pdf_path
+
+    def _remaining_space(self) -> int:
+        self.root.mkdir(parents=True, exist_ok=True)
+        used = sum(
+            path.stat().st_size
+            for path in self.root.rglob("*")
+            if path.is_file() and not path.is_symlink()
+        )
+        return min(
+            self.settings.library_storage_limit_bytes - used, shutil.disk_usage(self.root).free
+        )
+
+    def _space_check(self, required: int = 0) -> None:
+        if self._remaining_space() < required:
+            raise _error(ApplicationErrorCode.BUDGET_STOPPED, "文献库可用存储不足。", 507)
+
+    def _publish_upload(self, file: Path, filename: str, digest: str, size: int) -> LibraryDocument:
+        legacy = self._legacy()
+        stored = self._upload_records()
+        duplicate = next((record.document for record in stored if record.sha256 == digest), None)
+        duplicate = duplicate or next(
+            (item[0] for item in legacy.values() if item[2] == digest), None
+        )
+        if duplicate:
+            return duplicate
+        try:
+            # 字节输入避免损坏 PDF 在 Windows 解析失败时留下打开的文件句柄。
+            pdf_handle = pymupdf.open(  # type: ignore[no-untyped-call]
+                stream=file.read_bytes(), filetype="pdf"
+            )
+            with pdf_handle as pdf:
+                if pdf.needs_pass or pdf.is_repaired or not 1 <= pdf.page_count <= _PAGE_LIMIT:
+                    raise ValueError("unsupported PDF")
+                pages = pdf.page_count
+                metadata = pdf.metadata or {}
+                title = normalize_text(metadata.get("title") or Path(filename).stem)[:300]
+        except (pymupdf.FileDataError, ValueError, RuntimeError) as exc:
+            raise _error(
+                ApplicationErrorCode.VALIDATION, "PDF 无法打开、已加密或超出页数限制。", 422
+            ) from exc
+        if not title:
+            raise _error(ApplicationErrorCode.VALIDATION, "请使用包含文献标题的文件名。", 422)
+        paper_id = canonical_paper_id({"title": title})
+        if paper_id in legacy or any(item.document.paper_id == paper_id for item in stored):
+            raise _error(ApplicationErrorCode.CONFLICT, "同一论文标识已对应不同文件。", 409)
+        if len(legacy) + len(stored) >= 200:
+            raise _error(ApplicationErrorCode.BUDGET_STOPPED, "文献库已达到 200 篇上限。", 409)
+        self._space_check()
+        target = self.root / "pdf" / f"{digest}.pdf"
+        target.parent.mkdir(exist_ok=True)
+        file.replace(target)
+        document = LibraryDocument(
+            paper_id=paper_id,
+            title=title,
+            source="upload",
+            pdf_available=True,
+            page_count=pages,
+            size_bytes=size,
+        )
+        record = UploadRecord(document=document, sha256=digest, imported_at=datetime.now(UTC))
+        atomic_write(self.root / "documents" / f"{digest}.json", stable_json_bytes(record))
+        return document
+
+    async def upload(self, stream: AsyncIterable[bytes], filename: str) -> LibraryDocument:
+        if Path(filename).suffix.casefold() != ".pdf":
+            raise _error(ApplicationErrorCode.VALIDATION, "请选择 PDF 文件。", 415)
+        async with self._uploads:
+            limit = min(self.settings.api_max_pdf_bytes, _PDF_LIMIT)
+            available = await asyncio.to_thread(self._remaining_space)
+            if available <= 0:
+                raise _error(ApplicationErrorCode.BUDGET_STOPPED, "文献库可用存储不足。", 507)
+            temp = self.root / f"upload-{uuid.uuid4().hex}.part"
+            try:
+                digest = hashlib.sha256()
+                size = 0
+                with temp.open("xb") as handle:
+                    async for chunk in stream:
+                        size += len(chunk)
+                        if size > limit:
+                            raise _error(
+                                ApplicationErrorCode.VALIDATION, "PDF 超出文件大小限制。", 413
+                            )
+                        if size > available:
+                            raise _error(
+                                ApplicationErrorCode.BUDGET_STOPPED, "文献库可用存储不足。", 507
+                            )
+                        digest.update(chunk)
+                        handle.write(chunk)
+                with temp.open("rb") as handle:
+                    if handle.read(5) != b"%PDF-":
+                        raise _error(
+                            ApplicationErrorCode.VALIDATION, "文件没有有效的 PDF 签名。", 422
+                        )
+                item = await asyncio.to_thread(
+                    self._publish_upload, temp, filename, digest.hexdigest(), size
+                )
+                return await self.document(item.paper_id)
+            finally:
+                temp.unlink(missing_ok=True)
+
+    async def start(self) -> None:
+        for job in self._jobs():
+            if job.stage not in _TERMINAL:
+                self._write_job(
+                    job.model_copy(
+                        update={
+                            "stage": "interrupted",
+                            "message": "上次构建已中断。",
+                            "retryable": True,
+                        }
+                    )
+                )
+        active = self._active()
+        if active and self.settings.enable_live_query:
+            try:
+                await self._load_active(active)
+                return
+            except ApplicationServiceError:
+                if active.previous is None:
+                    return
+            with suppress(ApplicationServiceError):
+                await self._load_active(
+                    ActiveIndex(current=active.previous, previous=active.current), persist=True
+                )
+
+    async def shutdown(self) -> None:
+        if self._build is not None and not self._build.done():
+            self._build.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._build
+
+    def build_details(self, build_id: str) -> LibraryBuild:
+        path = self.root / "jobs" / f"{build_id}.json"
+        if not path.is_file():
+            raise _error(ApplicationErrorCode.NOT_FOUND, "构建任务不存在。", 404)
+        return LibraryBuild.model_validate_json(path.read_bytes())
+
+    async def create_build(self, paper_id: str) -> LibraryBuild:
+        if not self.settings.enable_live_query:
+            raise _error(ApplicationErrorCode.DEPENDENCY_UNAVAILABLE, "请先启用实时问答配置。", 503)
+        async with self._changes:
+            jobs = self._jobs()
+            for job in jobs:
+                if job.stage not in _TERMINAL:
+                    if job.paper_id == paper_id:
+                        return job
+                    raise _error(
+                        ApplicationErrorCode.CONFLICT, "已有构建正在运行。", 409, retryable=True
+                    )
+            try:
+                base = await asyncio.to_thread(self._current)
+            except (KGCRAGError, OSError, ValueError, KeyError) as exc:
+                raise _error(
+                    ApplicationErrorCode.DEPENDENCY_UNAVAILABLE, "当前索引身份无法校验。", 503
+                ) from exc
+            base_id = base.snapshot_id if base else None
+            configuration_hash = await asyncio.to_thread(self.indexer.configuration_hash)
+            ready = next(
+                (
+                    job
+                    for job in jobs
+                    if job.stage == "ready"
+                    and job.base_snapshot == base_id
+                    and job.candidate_snapshot != base_id
+                    and job.configuration_hash == configuration_hash
+                ),
+                None,
+            )
+            if ready:
+                if ready.paper_id == paper_id:
+                    return ready
+                raise _error(ApplicationErrorCode.CONFLICT, "已有待启用的候选索引。", 409)
+            raw = await asyncio.to_thread(self._input, paper_id)
+            await asyncio.to_thread(self._space_check, raw.size_bytes)
+            job = LibraryBuild(
+                build_id=uuid.uuid4().hex,
+                paper_id=paper_id,
+                stage="queued",
+                base_snapshot=base_id,
+                configuration_hash=configuration_hash,
+                created_at=datetime.now(UTC),
+            )
+            self._write_job(job)
+            self._build = asyncio.create_task(self._run_job(job, raw, base))
+            return job
+
+    async def _run_job(
+        self,
+        job: LibraryBuild,
+        raw: RawPaperInput,
+        base: LibrarySnapshot | None,
+    ) -> None:
+        stage: BuildStage = "queued"
+
+        def advance(next_stage: BuildStage) -> None:
+            nonlocal stage
+            self._space_check()
+            stage = next_stage
+            self._write_job(job.model_copy(update={"stage": stage}))
+
+        try:
+            candidate = await self.indexer.build(raw, base, advance)
+            if job.configuration_hash != self.indexer.configuration_hash():
+                stage = "validating"
+                raise ValueError("build configuration changed during the run")
+            self._space_check()
+            atomic_write(
+                self.root / "snapshots" / f"{candidate.snapshot_id}.json",
+                stable_json_bytes(candidate),
+            )
+            self._write_job(
+                job.model_copy(
+                    update={
+                        "stage": "ready",
+                        "candidate_snapshot": candidate.snapshot_id,
+                    }
+                )
+            )
+        except asyncio.CancelledError:
+            self._write_job(
+                job.model_copy(
+                    update={
+                        "stage": "interrupted",
+                        "message": "构建已中断。",
+                        "retryable": True,
+                    }
+                )
+            )
+            raise
+        except Exception as exc:
+            message = {
+                "parsing": "PDF 解析失败，请检查可提取文本和摄取门限。",
+                "dense": "向量索引构建失败，请检查 Qdrant 和本地模型。",
+                "sparse": "关键词索引构建失败，请检查 SQLite 和磁盘空间。",
+                "validating": "候选索引未通过一致性校验。",
+            }.get(stage, "构建未能完成。")
+            if isinstance(exc, TimeoutError):
+                message = "构建已达到时间上限。"
+            elif isinstance(exc, ApplicationServiceError):
+                message = exc.message
+            self._write_job(
+                job.model_copy(
+                    update={
+                        "stage": "failed",
+                        "message": message,
+                        "retryable": True,
+                    }
+                )
+            )
+
+    async def _load_active(self, active: ActiveIndex, *, persist: bool = False) -> None:
+        candidate = build_live_query_service(
+            active.current.settings_for(self.settings), workspace_root=self.workspace
+        )
+        await candidate.prepare()
+        if persist:
+            atomic_write(self.root / "active.json", stable_json_bytes(active))
+        self.application.replace_live_query(candidate)
+
+    async def activate(self, snapshot_id: str) -> LibraryActivation:
+        if not self.settings.enable_live_query:
+            raise _error(ApplicationErrorCode.DEPENDENCY_UNAVAILABLE, "请先启用实时问答配置。", 503)
+        async with self._changes:
+            if self._build is not None and not self._build.done():
+                raise _error(ApplicationErrorCode.CONFLICT, "构建完成后才能切换索引。", 409)
+            current = await asyncio.to_thread(self._current)
+            active = self._active()
+            if current and current.snapshot_id == snapshot_id:
+                return LibraryActivation(
+                    active_snapshot=snapshot_id,
+                    previous_snapshot=active.previous.snapshot_id
+                    if active and active.previous
+                    else None,
+                )
+            config_hash = self.indexer.configuration_hash()
+            eligible = next(
+                (
+                    job
+                    for job in self._jobs()
+                    if job.stage == "ready"
+                    and job.candidate_snapshot == snapshot_id
+                    and job.base_snapshot == (current.snapshot_id if current else None)
+                    and job.configuration_hash == config_hash
+                ),
+                None,
+            )
+            if active and active.previous and active.previous.snapshot_id == snapshot_id:
+                candidate = active.previous
+            elif eligible:
+                path = self.root / "snapshots" / f"{snapshot_id}.json"
+                try:
+                    candidate = LibrarySnapshot.model_validate_json(path.read_bytes())
+                except (OSError, ValueError) as exc:
+                    message = "候选索引清单无法校验，请重新构建。"
+                    self._fail_activation(eligible, message)
+                    raise _error(
+                        ApplicationErrorCode.CONFLICT, message, 409, retryable=True
+                    ) from exc
+            else:
+                raise _error(
+                    ApplicationErrorCode.CONFLICT, "候选索引不可启用或已脱离当前基准。", 409
+                )
+            try:
+                await self._load_active(
+                    ActiveIndex(current=candidate, previous=current), persist=True
+                )
+            except ApplicationServiceError:
+                if eligible:
+                    self._fail_activation(eligible, "候选索引不可用，请检查依赖并重试构建。")
+                raise
+            return LibraryActivation(
+                active_snapshot=snapshot_id,
+                previous_snapshot=current.snapshot_id if current else None,
+            )
+
+    def _fail_activation(self, job: LibraryBuild, message: str) -> None:
+        self._write_job(
+            job.model_copy(update={"stage": "failed", "message": message, "retryable": True})
+        )

@@ -40,11 +40,11 @@
 ## Requirements Traceability
 
 - 项目规格：`COR-006`、`COR-008`、`ANS-001`–`ANS-006`、`WEB-001`–`WEB-004`、`OBS-001`–`OBS-004`、`EVAL-006`–`EVAL-008`。
-- 迭代依据：`../guidebooks/iteration-06-reflection-web.md`。
+- 迭代依据：迭代 06。
 
 ## Impact
 
-- 预计新增或扩展回答/反思模型、生成与检查模块、Web Provider/策略模块、回答阶段工作流、配置、Prompt、评测入口、离线 fixture、文档和测试；重要路径变化在实施时同步 `../PROJECT_MAP.md`。
+- 预计新增或扩展回答/反思模型、生成与检查模块、Web Provider/策略模块、回答阶段工作流、配置、Prompt、评测入口、离线 fixture、文档和测试；重要路径变化在实施时同步 `docs/architecture.md`。
 - 复用 `Evidence`、`EvidenceRequirement`、覆盖矩阵、纠错停止结果、预算账本、Trace、LLM Provider 和现有回答解析能力；不引入浏览器或自主 Agent 框架。
 - Web Provider 是可注入依赖，默认禁用并使用 Mock/录制响应；真实搜索需要显式配置、确认问题数与最坏预算。
 

@@ -1,64 +1,36 @@
-# Architecture
+# 架构索引
 
-KG-CRAG starts as a modular monolith. FastAPI exposes stable HTTP contracts; a future LangGraph workflow coordinates query analysis, routing, retrieval, correction, generation, and critique. Dense retrieval uses Qdrant, Sparse retrieval uses SQLite FTS5, graph retrieval uses Neo4j, and every backend is accessed through a typed interface.
-
-The authoritative end-to-end flow is:
+KG-CRAG 是模块化单体。FastAPI 提供查询、摄取和文献库接口，Vue 通过同源 HTTP 调用。工作流根据结构化状态、证据和预算决策。
 
 ```text
-Query -> Analyze -> Route -> Retrieve -> Fuse/Rerank -> Evaluate
-      -> Correct (bounded) -> Generate -> Critique (bounded) -> Finalize
+PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
+问题 → facet → Hybrid → 充分性 → 有界纠错 → 回答与校验 → 引用 / Trace
+上传 PDF → 构建候选 → 校验同源索引 → 显式启用 → 新请求使用活动快照
+冻结题集 + 策略观察 → 统一 runner → 逐题结果 / Trace / 汇总
 ```
 
-No workflow branch may rely on parsing free-form prose for control flow. Decisions and loop counters live in `AgentState`. External SDKs are restricted to adapter modules so tests can substitute deterministic mocks.
+| 能力 | 路径与职责 |
+|---|---|
+| 工作台 | `ui/` 包含 Vue、PDF.js 阅读器和 Vite 配置；`scripts/start_workbench.py` 在单端口运行本地工作台。 |
+| API 与应用 | `src/kg_crag/api/` 提供 HTTP 边界；`application/` 装配实时、回放与文献库，管理任务及活动快照。 |
+| 公共契约 | `models/` 定义严格模型，`docs/schemas/` 保存 JSON Schema。 |
+| 摄取与索引 | `ingestion/` 获取、解析、清洗和切分论文；`indexing/` 校验已发布 Chunk、规划及构建索引。 |
+| 检索与存储 | `retrieval/` 实现 Dense、BM25、融合、重排及图检索；`vector_store/`、`sparse_store/`、`graph_store/` 隔离后端。 |
+| 证据充分性与 Agent | `correction/` 定义 facet、覆盖、动作和预算；`workflow/` 使用固定状态图及结构化条件边。 |
+| 回答、图和外部证据 | `generation/`、`answering/` 管理上下文、回答与引用；`graph/` 管理事实及来源；`web/` 管理受控 Web Evidence。 |
+| 模型与配置 | `providers/` 隔离真实模型与替身；`configs/`、`prompts/` 保存版本化配置与模板；`settings.py` 读取本地环境。 |
+| 评测与追踪 | `evaluation/` 管理数据门禁、指标、检查点和报告；`observability/` 管理有界 Trace。 |
 
-## 当前 Dense RAG 垂直切片
+操作入口见[仓库首页](../README.md)，公共行为见 [OpenSpec 规格](../openspec/specs/)和[进行中变更](../openspec/changes/)。默认测试使用内存后端或替身。
 
-迭代 02 已实现一条不经过未来 Agent 路由的明确基线：
+## 数据与产物
 
-```text
-processed Chunk -> 增量索引 -> Embedding 缓存 -> Qdrant 版本化集合
-用户问题 -> 单次 DenseRetriever -> Evidence -> 有界上下文
-         -> 至多一次 LLM 生成 -> AnswerClaim/Citation -> Trace/结果
-固定问题集 -> 逐题隔离运行 -> Recall/MRR/nDCG/引用指标 -> 基线报告
-```
+| 路径 | 内容 |
+|---|---|
+| `data/raw/` | 不可变论文与获取元数据 |
+| `data/interim/`、`data/processed/` | 解析、Paper/Chunk、索引清单、检查点和模型缓存 |
+| `data/workbench/` | 上传原文、任务、活动与候选快照 |
+| `data/evaluation/` | 冻结标注与最小 fixture；`results/` 保存本地报告和正式运行锁 |
+| `.docker-data/` | 默认数据库卷与日志 |
 
-`runtime.py` 只装配 Provider 和后端；索引、检索、生成、评测逻辑分别位于独立包内。Qdrant 与 OpenAI SDK 不进入领域模块，默认测试使用内存存储、伪客户端或 Mock。
-
-## 当前 Hybrid 检索切片
-
-迭代 03 在不改变 Dense-only 基线的前提下增加固定、有界路径：
-
-```text
-processed Chunk -> SQLite FTS5 Sparse 索引 -> SparseRetriever -> Evidence
-问题 -> DenseRetriever ─┐
-                       ├-> RRF/Weighted -> 可选 Cross-Encoder -> HybridRetrievalResult
-       SparseRetriever ─┘                                      -> 可选一次回答生成
-冻结开发集 -> 五策略零 LLM 矩阵 -> Recall/MRR/nDCG/覆盖率/阶段时延
-```
-
-`HybridRetrievalService` 每路最多调用一次；单路故障可显式降级，两路均故障则失败。融合器是无副作用纯函数，Cross-Encoder 惰性加载并允许显式回退。生成器只接收公共 Evidence，不接触 Qdrant、SQLite 或模型对象。本切片不包含动态路由、反思、Web 或 UI。
-
-## 当前 Graph Retriever 切片
-
-迭代 04 将知识图谱实现为与 Dense/Sparse 并列、按需调用的证据工具：
-
-```text
-published Paper/Chunk -> 无 LLM 基础图 ─┐
-代表 Chunk -> 有预算结构化抽取 -> 复核 ├-> 论文级 GraphBundle -> Memory/Neo4j
-固定模板请求 -> 单次 GraphStore 查询 -> 路径来源复验 -> Graph Evidence
-冻结开发集 -> 零 LLM 关系/多跳矩阵 -> 路径、召回、排序和溯源指标
-```
-
-所有事实先通过公共模型和白名单端点校验，再以论文级事务同步。Neo4j 只接收固定参数化只读模板；默认测试使用版本化内存后端。Graph Retriever 不自动调用 Dense、Sparse、Web 或生成器，来源哈希漂移时拒绝整条路径。本切片仍不包含动态路由、纠错循环、Web、反思、API 或 UI。
-
-## 当前证据充分性纠错切片
-
-迭代 05 使用固定 LangGraph 拓扑编排严格 `CorrectionState`：
-
-```text
-requirements -> initial_retrieve -> assess -> decide
-                                      | sufficient/stop -> finalize
-                                      + execute -> reassess -> finalize
-```
-
-`correction/` 保存规则 facet、覆盖矩阵、充分性、动作目录、预算和净效用策略；`workflow/nodes/` 与 `workflow/edges/` 只读取结构化字段，框架编译仅在显式 runner 中发生。初始检索加一次纠错构成最多两轮内部检索。状态、缓存和 Trace 绑定问题、Evidence 内容、配置、Prompt、模型、语料和三类索引版本；外部 Evidence、Web、回答生成和反思不进入本切片。
+新增重要入口或变更模块职责时，同步更新此索引。

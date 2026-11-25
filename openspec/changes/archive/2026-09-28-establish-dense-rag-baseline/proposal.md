@@ -4,7 +4,7 @@
 
 迭代 01 已提供稳定、可追溯且可重建的 Chunk，但系统尚不能把这些产物转化为可查询的向量索引，也没有可复现的 Dense RAG 问答基线。现在需要建立一条最小而完整的向量检索与证据约束回答链，作为后续混合检索、知识图谱和 Agent 纠错效果的固定对照。
 
-本 change 依据 `../PROJECT_SPEC.md` 的 `ING-006`、`RET-001`、`RET-004`、`RET-005`、`ANS-001`、`ANS-002`、`ANS-003`、`ANS-006`、`OBS-001`、`OBS-002`、`EVAL-003`、`EVAL-005`、`EVAL-006`、`EVAL-008` 以及 `../guidebooks/iteration-02-vector-rag.md`。
+本 change 依据 项目需求 的 `ING-006`、`RET-001`、`RET-004`、`RET-005`、`ANS-001`、`ANS-002`、`ANS-003`、`ANS-006`、`OBS-001`、`OBS-002`、`EVAL-003`、`EVAL-005`、`EVAL-006`、`EVAL-008` 以及 迭代 02。
 
 ## What Changes
 

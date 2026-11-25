@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,12 +29,16 @@ def _contained_file(root: Path, path: Path) -> Path:
     return resolved
 
 
-def discover_processed(processed_root: Path) -> list[ProcessedPaper]:
+def discover_processed(
+    processed_root: Path, *, versions: Mapping[str, str] | None = None
+) -> list[ProcessedPaper]:
     root = processed_root.resolve(strict=True)
     discovered: dict[str, list[ProcessedPaper]] = {}
     for quality_path in sorted(root.glob("paper-*/*/quality_report.json")):
         quality_file = _contained_file(root, quality_path)
         quality = QualityReport.model_validate_json(quality_file.read_text(encoding="utf-8"))
+        if versions is not None and versions.get(quality.paper_id) != quality.processing_version:
+            continue
         if not quality.passed:
             continue
         chunks_path = _contained_file(root, quality_file.parent / "chunks.jsonl")
@@ -83,9 +88,9 @@ def discover_processed(processed_root: Path) -> list[ProcessedPaper]:
             )
         )
     selected: list[ProcessedPaper] = []
-    for _paper_id, versions in discovered.items():
-        versions.sort(key=lambda item: item.processing_version)
-        selected.append(versions[-1])
+    for paper_versions in discovered.values():
+        paper_versions.sort(key=lambda item: item.processing_version)
+        selected.append(paper_versions[-1])
     return sorted(selected, key=lambda item: item.paper_id)
 
 

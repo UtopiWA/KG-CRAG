@@ -43,7 +43,7 @@
 - [x] 6.1 使用替身/回放运行三个固定案例的 API 端到端烟雾测试，覆盖证据充分、纠错补全和保守停止，不读取 test split
 - [x] 6.2 增加就绪降级、Trace 下钻、超时取消、持久化重启和 Compose profile 的集成检查；真实服务检查保持显式且非默认
 - [x] 6.3 更新 `README.md` 和运行文档，说明安装、profile、环境变量、持久化、资源观测、故障排查、回放边界及正式测试禁令
-- [x] 6.4 更新根目录 `PROJECT_MAP.md` 的 API、UI、回放、容器与文档路径，复核文件树和模块职责与实际实现一致
+- [x] 6.4 更新`docs/architecture.md` 的 API、UI、回放、容器与文档路径，复核文件树和模块职责与实际实现一致
 - [x] 6.5 运行 `pytest -W error`、`ruff check .`、`ruff format --check .`、`mypy`、schema 快照检查和 `docker compose config --quiet`
 - [x] 6.6 运行阶段一的 OpenSpec strict validation，确认回放 API、Streamlit 阶段产物、测试和文档一致；保持迭代 7 的正式测试任务未完成
 
@@ -68,7 +68,7 @@
 ## 9. 重新验收与交付
 
 - [x] 9.1 更新 Compose 的 Gradio 健康检查、profile 和资源预设，验证最小实时组合及回放降级组合均可解析和按需启动
-- [x] 9.2 更新 `README.md`、`docs/application.md`、依赖说明、schema 和根目录 `PROJECT_MAP.md`，明确任意问题语义、单轮会话边界和真实/回放启动步骤
+- [x] 9.2 更新 `README.md`、`docs/application.md`、依赖说明、schema 和`docs/architecture.md`，明确任意问题语义、单轮会话边界和真实/回放启动步骤
 - [x] 9.3 运行 `pytest -W error`、`ruff check .`、`ruff format --check .`、`mypy`、schema 检查、`docker compose config --quiet` 与 OpenSpec strict validation
 - [x] 9.4 复核真实烟雾测试的 Trace、引用、资源用量和保守停止结果，确认未消费正式 test 后再将 change 恢复为 Complete
 - [x] 9.5 增加一次性模型准备入口和本地快速启停说明，采用 1600 输出 Token、120 秒 API 上限、保留重排器且默认关闭语义 Critic 的平衡演示配置

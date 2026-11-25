@@ -1,5 +1,7 @@
 """API 到固定回放与 Trace 下钻的零网络闭环。"""
 
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from kg_crag.api.app import create_app
@@ -54,3 +56,24 @@ def test_demo_api_rejects_formal_test_controls() -> None:
         )
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "validation_error"
+
+
+def test_workbench_bundle_and_api_share_one_origin(tmp_path: Path) -> None:
+    build = tmp_path / "dist"
+    build.mkdir()
+    (build / "index.html").write_text("<h1>Workbench</h1>", encoding="utf-8")
+    (build / "bundle.js").write_text("export {};", encoding="utf-8")
+    (build / "worker.mjs").write_text("export {};", encoding="utf-8")
+    (tmp_path / "private.txt").write_text("outside dist", encoding="utf-8")
+    app = create_app(settings=Settings(_env_file=None), workbench_dir=build)
+    with TestClient(app) as client:
+        assert "Workbench" in client.get("/").text
+        assert client.get("/bundle.js").status_code == 200
+        assert client.get("/worker.mjs").headers["content-type"].startswith("text/javascript")
+        assert client.get("/private.txt").status_code == 404
+        assert client.get("/ready").json()["available_modes"] == ["replay"]
+        response = client.post(
+            "/v1/queries",
+            json={"question": "Replay", "mode": "replay", "replay_case_id": "sufficient"},
+        )
+        assert response.json()["mode"] == "replay"

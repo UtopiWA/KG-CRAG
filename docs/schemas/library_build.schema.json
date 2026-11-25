@@ -1,0 +1,96 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base_snapshot": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Base Snapshot"
+    },
+    "build_id": {
+      "pattern": "^[a-f0-9]{32}$",
+      "title": "Build Id",
+      "type": "string"
+    },
+    "candidate_snapshot": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Candidate Snapshot"
+    },
+    "configuration_hash": {
+      "anyOf": [
+        {
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Configuration Hash"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "message": {
+      "anyOf": [
+        {
+          "maxLength": 300,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Message"
+    },
+    "paper_id": {
+      "title": "Paper Id",
+      "type": "string"
+    },
+    "retryable": {
+      "default": false,
+      "title": "Retryable",
+      "type": "boolean"
+    },
+    "stage": {
+      "enum": [
+        "queued",
+        "parsing",
+        "dense",
+        "sparse",
+        "validating",
+        "ready",
+        "failed",
+        "interrupted"
+      ],
+      "title": "Stage",
+      "type": "string"
+    }
+  },
+  "required": [
+    "build_id",
+    "paper_id",
+    "stage",
+    "created_at"
+  ],
+  "title": "LibraryBuild",
+  "type": "object"
+}

@@ -56,7 +56,7 @@
 ## 8. 文档、真实验收与完成门禁
 
 - [x] 8.1 更新 README、架构、数据 schema、实验文档并新增 Hybrid 操作手册，记录 dry-run/建索引/查询/评测命令、产物布局、融合公式、降级语义、缓存迁移到 D 盘、重建/回滚和资源上限；逐条执行文档中的只读或 dry-run 示例
-- [x] 8.2 更新 `../PROJECT_MAP.md`，列出新增模型、Sparse Store、索引/检索/融合/Reranker/评测模块、脚本、fixture、测试和文档，并对照实际文件系统复核职责与实现状态
+- [x] 8.2 更新 `docs/architecture.md`，列出新增模型、Sparse Store、索引/检索/融合/Reranker/评测模块、脚本、fixture、测试和文档，并对照实际文件系统复核职责与实现状态
 - [x] 8.3 运行 `pytest -W error`、`ruff check .`、`ruff format --check .`、`mypy`、Schema 快照检查和 `docker compose config --quiet`，确认默认门禁不访问网络、真实模型、LLM、Qdrant 或 Neo4j
 - [x] 8.4 对 pilot 先运行 Sparse dry-run，再执行首次构建、幂等重跑、内容更新、过滤、显式重建和查询验收；核对索引/manifest/检查点/Chunk 回溯，且只清理明确命名的测试产物
 - [x] 8.5 运行零 LLM 的 5 题 smoke 与完整开发集矩阵，冻结一个入选 Hybrid 配置并报告 Dense/Sparse/RRF/Weighted/Rerank 的检索指标、失败、时延和资源；仅在显式预算内对入选配置执行一次回答验证，若真实模型环境不可用则记录未验证项而不伪造结果

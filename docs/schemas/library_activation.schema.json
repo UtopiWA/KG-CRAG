@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "active_snapshot": {
+      "title": "Active Snapshot",
+      "type": "string"
+    },
+    "previous_snapshot": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Previous Snapshot"
+    }
+  },
+  "required": [
+    "active_snapshot"
+  ],
+  "title": "LibraryActivation",
+  "type": "object"
+}

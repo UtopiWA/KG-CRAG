@@ -14,8 +14,11 @@ services:
       KG_CRAG_API_HOST: 0.0.0.0
       KG_CRAG_REPLAY_FIXTURE_PATH: src/kg_crag/application/replay_cases.json
       KG_CRAG_ENABLE_LIVE_QUERY: "${KG_CRAG_ENABLE_LIVE_QUERY:-false}"
+      KG_CRAG_QDRANT_URL: "${KG_CRAG_COMPOSE_QDRANT_URL:-http://qdrant:6333}"
+    volumes:
+      - "./data:/app/data"
     ports:
-      - "${KG_CRAG_API_PORT:-8000}:8000"
+      - "127.0.0.1:${KG_CRAG_API_PORT:-8000}:8000"
     mem_limit: 2g
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
@@ -27,23 +30,16 @@ services:
     profiles: ["replay", "app", "full"]
     build:
       context: .
-    command: ["kg-crag-ui"]
+      dockerfile: ui/Dockerfile
     restart: unless-stopped
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      KG_CRAG_UI_API_BASE_URL: http://api:8000
-      KG_CRAG_UI_HOST: 0.0.0.0
-      KG_CRAG_UI_PORT: 7860
     ports:
-      - "${KG_CRAG_UI_PORT:-7860}:7860"
+      - "127.0.0.1:${KG_CRAG_UI_PORT:-7860}:7860"
     mem_limit: 1g
     depends_on:
       api:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/', timeout=3)"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:7860/"]
       interval: 10s
       timeout: 5s
       retries: 10

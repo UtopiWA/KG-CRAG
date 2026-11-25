@@ -263,6 +263,11 @@ class LiveQueryApplicationService:
         with suppress(asyncio.CancelledError):
             await self._preload_task
 
+    async def prepare(self) -> None:
+        """在发布候选快照前校验索引并完成运行时装配。"""
+
+        await self._get_adapter()
+
     async def _preload_models(self) -> None:
         try:
             await self._get_adapter()
@@ -356,7 +361,7 @@ class LiveQueryApplicationService:
 def _select_sparse_identity(
     workspace_root: Path, settings: Settings, index_root: str
 ) -> tuple[Path, SparseIndexIdentity]:
-    root = workspace_root / index_root
+    root = workspace_root / (settings.live_sparse_index_root or index_root)
     if settings.live_sparse_index_version:
         versions = [settings.live_sparse_index_version]
     else:
@@ -375,8 +380,11 @@ def _dense_manifest_identity(
     workspace_root: Path,
     dense_version: str,
     corpus_snapshot: str,
+    *,
+    collection_name: str | None = None,
+    manifest_root: str = "data/processed/index-runs",
 ) -> None:
-    manifests = sorted((workspace_root / "data/processed/index-runs").glob("*/manifest.json"))
+    manifests = sorted((workspace_root / manifest_root).glob("*/manifest.json"))
     for path in reversed(manifests):
         payload = json.loads(path.read_text(encoding="utf-8"))
         collection = payload.get("collection", {})
@@ -384,6 +392,8 @@ def _dense_manifest_identity(
             collection.get("collection_version") == dense_version
             and payload.get("corpus_snapshot_hash") == corpus_snapshot
             and payload.get("dry_run") is False
+            and (collection_name is None or collection.get("collection_name") == collection_name)
+            and all(item.get("status") in {"succeeded", "skipped"} for item in payload["items"])
         ):
             return
     raise ValueError("no completed Dense manifest matches the Sparse corpus identity")
@@ -399,6 +409,14 @@ async def build_live_query_runtime(
     retrieval_config = load_hybrid_retrieval_config(
         workspace_root / settings.live_retrieval_config_path
     )
+    if settings.live_dense_collection_prefix:
+        dense_config = retrieval_config.dense
+        collection = dense_config.collection.model_copy(
+            update={"prefix": settings.live_dense_collection_prefix}
+        )
+        retrieval_config = retrieval_config.model_copy(
+            update={"dense": dense_config.model_copy(update={"collection": collection})}
+        )
     if (
         not settings.live_enable_reranker
         or retrieval_config.reranker.cache_root != settings.model_cache_root
@@ -433,7 +451,13 @@ async def build_live_query_runtime(
     await sparse_store.ensure_index(sparse_identity)
     vector_store = build_vector_store(retrieval_config.dense, settings)
     await vector_store.ensure_existing_collection()
-    _dense_manifest_identity(workspace_root, vector_store.collection_version, corpus_snapshot)
+    _dense_manifest_identity(
+        workspace_root,
+        vector_store.collection_version,
+        corpus_snapshot,
+        collection_name=vector_store.collection_name,
+        manifest_root=retrieval_config.dense.indexing.manifest_root,
+    )
     embedding = build_embedding_service(
         retrieval_config.dense,
         workspace_root=workspace_root,

@@ -3,23 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+import mimetypes
 import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
+from pathlib import Path as FilePath
 from typing import Annotated, TypeVar
 
 from fastapi import FastAPI, Path, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import RequestResponseEndpoint
 
 from kg_crag import __version__
+from kg_crag.api.library import create_library_router
 from kg_crag.application import (
     ApplicationService,
     ApplicationServiceError,
     build_default_application_service,
 )
+from kg_crag.application.library import LibraryService
+from kg_crag.application.services import PROJECT_ROOT, DefaultApplicationService
 from kg_crag.models import (
     ApplicationErrorCode,
     ApplicationErrorDetail,
@@ -71,11 +77,19 @@ def create_app(
     *,
     settings: Settings | None = None,
     service: ApplicationService | None = None,
+    library: LibraryService | None = None,
+    workbench_dir: FilePath | None = None,
 ) -> FastAPI:
     """构造可注入替身的应用；默认装配不会创建外部客户端。"""
 
     runtime_settings = settings or get_settings()
     runtime_service = service or build_default_application_service(runtime_settings)
+    if (
+        library is None
+        and service is None
+        and isinstance(runtime_service, DefaultApplicationService)
+    ):
+        library = LibraryService(PROJECT_ROOT, runtime_settings, runtime_service)
 
     @asynccontextmanager
     async def lifespan(_application: FastAPI) -> AsyncIterator[None]:
@@ -83,8 +97,12 @@ def create_app(
         if callable(startup):
             startup()
         try:
+            if library is not None:
+                await library.start()
             yield
         finally:
+            if library is not None:
+                await library.shutdown()
             shutdown = getattr(runtime_service, "shutdown", None)
             if callable(shutdown):
                 await shutdown()
@@ -232,6 +250,13 @@ def create_app(
             )
         )
 
+    if library is not None:
+        application.include_router(create_library_router(library))
+    if workbench_dir is not None:
+        # API 路由优先，静态服务只读取 Vue 的构建目录。
+        # Windows 的 MIME 映射可能把 PDF.js 的模块 worker 判为纯文本。
+        mimetypes.add_type("text/javascript", ".mjs")
+        application.mount("/", StaticFiles(directory=workbench_dir, html=True), name="workbench")
     return application
 
 

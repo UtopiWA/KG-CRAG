@@ -131,7 +131,7 @@
 
 ### 11. 配置、兼容性和文档布局
 
-在 `configs/default.yaml` 增加默认禁用的 `grounded_answer` 段，在 `configs/evaluation.yaml` 增加回答反思评测段；敏感值仍只由 `.env` 的现有 `KG_CRAG_WEB_SEARCH_API_KEY` 读取。Prompt、策略和配置均参与身份哈希。重要新路径和职责在实施时更新根目录 `PROJECT_MAP.md`，运行方法、真实服务边界和资源上限更新 `README.md` 及专题文档。
+在 `configs/default.yaml` 增加默认禁用的 `grounded_answer` 段，在 `configs/evaluation.yaml` 增加回答反思评测段；敏感值仍只由 `.env` 的现有 `KG_CRAG_WEB_SEARCH_API_KEY` 读取。Prompt、策略和配置均参与身份哈希。重要新路径和职责在实施时更新`docs/architecture.md`，运行方法、真实服务边界和资源上限更新 `README.md` 及专题文档。
 
 所有新字段通过新模型和新入口提供，现有 Dense/Hybrid/Corrective 配置、CLI、产物和测试无需迁移。
 

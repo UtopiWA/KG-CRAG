@@ -595,6 +595,13 @@ class DefaultApplicationService:
         self.documents = documents
         self.ingestion = ingestion
         self.live_query = live_query
+        self._previous_live_query: LiveQueryService | None = None
+
+    def replace_live_query(self, prepared: LiveQueryService) -> None:
+        """让新请求进入已验证运行时，保留旧适配器的 Trace。"""
+
+        self._previous_live_query = self.live_query
+        self.live_query = prepared
 
     def startup(self) -> None:
         """API 启动时只触发显式配置的后台模型预热。"""
@@ -618,7 +625,33 @@ class DefaultApplicationService:
                 status_code=503,
                 retryable=True,
             )
-        return await self.live_query.query(request, request_id=request_id)
+        result = await self.live_query.query(request, request_id=request_id)
+        titles: dict[str, str] = {}
+        unresolved = {
+            citation.paper_id
+            for citation in result.citations
+            if not citation.external and citation.paper_id and citation.title == citation.paper_id
+        }
+        for paper_id in sorted(unresolved):
+            try:
+                document = await self.documents.get(paper_id)
+            except (ApplicationServiceError, OSError):
+                continue
+            titles[paper_id] = document.title[:300]
+        if not titles:
+            return result
+        return result.model_copy(
+            update={
+                "citations": [
+                    citation.model_copy(update={"title": titles[citation.paper_id]})
+                    if citation.paper_id is not None
+                    and citation.paper_id in titles
+                    and citation.title == citation.paper_id
+                    else citation
+                    for citation in result.citations
+                ]
+            }
+        )
 
     async def get_document(self, paper_id: str) -> DocumentSummary:
         return await self.documents.get(paper_id)
@@ -634,10 +667,11 @@ class DefaultApplicationService:
     async def get_trace(self, trace_id: str, *, max_events: int) -> TraceSummary:
         if trace_id in self.replay.traces:
             return self.replay.trace(trace_id, max_events=max_events)
-        if self.live_query is not None:
-            trace = self.live_query.trace(trace_id, max_events=max_events)
-            if trace is not None:
-                return trace
+        for live in (self.live_query, self._previous_live_query):
+            if live is not None:
+                trace = live.trace(trace_id, max_events=max_events)
+                if trace is not None:
+                    return trace
         raise ApplicationServiceError(
             ApplicationErrorCode.NOT_FOUND,
             "未找到指定 Trace。",

@@ -48,6 +48,6 @@
 ## 7. 文档、地图与完整门禁
 
 - [x] 7.1 更新 README、`docs/data_schema.md` 和新增摄取操作说明，准确记录初始化、pilot/dry-run/单篇/全量命令、目录布局、ID/版本算法、质量门禁、可再生数据和 PyMuPDF 许可证，并逐条执行示例中的只读或 dry-run 命令
-- [x] 7.2 更新 `../PROJECT_MAP.md`，列出新增模型、ingestion 模块、配置、CLI、fixtures、测试和文档，并对照实际文件系统验证所有路径与模块职责
+- [x] 7.2 更新 `docs/architecture.md`，列出新增模型、ingestion 模块、配置、CLI、fixtures、测试和文档，并对照实际文件系统验证所有路径与模块职责
 - [x] 7.3 运行 `pytest -W error`、`ruff check .`、`ruff format --check .`、`mypy`、`scripts/export_model_schemas.py --check`、`scripts/verify_seed_corpus.py` 和 `docker compose config --quiet`，记录真实语料或 Docker 环境警告且确认默认测试完全离线
 - [x] 7.4 运行 `openspec validate build-paper-ingestion-pipeline --type change --strict --no-interactive`，复核 proposal、paper-ingestion spec、design、tasks 与实现/验收结果一致，并确认没有把向量、稀疏或图索引吸收到本 change

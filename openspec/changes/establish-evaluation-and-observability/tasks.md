@@ -58,6 +58,6 @@
 - [x] 7.3 对入选系统执行有界回答验证；如显式启用 Judge，则确认不超过 50 个回答并核对缓存、Token、成本和人工抽检记录，否则在报告中明确标为未运行
 - [ ] 7.4 在用户确认开发选择已冻结后，仅对当前冻结测试数据集版本执行一次正式运行；验证正式锁、不可覆盖报告和逐题失败记录均已生成
 - [x] 7.5 更新 `README.md`、`docs/experiments.md` 和 schema 说明，按实际命令复核离线/在线边界、测试集一次性规则、资源上限与结果解读无误
-- [x] 7.6 更新根目录 `PROJECT_MAP.md` 的统一评测数据、脚本、evaluation/observability 模块和产物职责，检查文件树与实际路径一致
+- [x] 7.6 更新`docs/architecture.md` 的统一评测数据、脚本、evaluation/observability 模块和产物职责，检查文件树与实际路径一致
 - [x] 7.7 运行 `pytest -W error`、`ruff check .`、`ruff format --check .` 和 `mypy`，修复本 change 引入的问题并记录任何显式跳过的在线集成验证
 - [ ] 7.8 运行统一数据校验、schema 快照检查和 `openspec validate establish-evaluation-and-observability --strict`，确认冻结哈希、规格与实现一致后再勾选全部任务

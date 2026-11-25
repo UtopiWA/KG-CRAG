@@ -15,6 +15,16 @@
 
 开发集的标准零 LLM 入口是 `scripts/collect_unified_observations.py`。论文题查询本地 Dense/Sparse/Graph，冻结纠错合成题使用显式 `controlled-replay` route；观察清单记录两种来源、索引版本、语料快照以及 LLM/Web/重排器禁用声明。脚本使用 `local_files_only` 加载冻结 BGE revision，不允许模型库隐式联网探测；产物默认写入 Git 忽略的 `data/evaluation/results/unified/observations/`。
 
+针对冻结 v4 开发配置的复现命令：
+
+```powershell
+python scripts/collect_unified_observations.py --dry-run
+python scripts/collect_unified_observations.py
+python scripts/evaluate_unified.py --observations data/evaluation/results/unified/observations/dev-v4-local.json --index-version local-bundle-ed1d9059-51809a40 --strategy-version local-observation-v1
+```
+
+这条采集路径使用标注题型和 facet，合成回放也可用标注证据选择动作。结果用于验证已知缺口条件下的补检及评测编排，实时 Agent 的独立诊断能力需使用不读取真值的策略适配器另测。
+
 冻结开发选择后，可组合 `--selected-answer-strategy facet_corrective --extractive-answer-validation` 只对入选策略执行 Top-8 抽取式回答验证。该模式不生成自然语言，而是把实际检索 Evidence 作为有界引用，再用冻结答案要点做事后支持映射；因此它是零 token 的证据可回答性代理，不能替代生成质量或人工复核。未显式启用 Judge 时，报告必须保持 `judge_status=not_requested`。
 
 正式 test 的观察生成同样受一次性门禁约束：必须同时使用 `--split test --confirm-test-observation`，脚本会读取冻结开发选择、拒绝已有正式锁并自动只为入选策略准备抽取式回答。生成后不要查看或据此调参，直接以 `evaluate_unified.py --split test --confirm-test-run --observations ...` 发布正式报告和测试锁。
@@ -27,6 +37,13 @@
 
 正式运行成功后写不可覆盖测试锁。修改命令参数不能绕过同版本一次性限制；需要修正测试题时发布新数据集版本，并保留旧结果和失效说明。当前迭代的 fixture 验收没有创建开发选择或测试锁。
 
+只有明确确认使用当前冻结版本的一次性运行机会后，再使用现有 v4 观察协议。运行身份和观察方式需与冻结选择一致。
+
+```powershell
+python scripts/collect_unified_observations.py --split test --confirm-test-observation
+python scripts/evaluate_unified.py --split test --observations data/evaluation/results/unified/observations/test-v4-local.json --index-version local-bundle-ed1d9059-51809a40 --strategy-version local-observation-v1 --confirm-test-run
+```
+
 ## Judge 与人工复核
 
 确定性答案要点和引用检查先运行。Judge 是独立附加信号：只接受入选系统、预声明非空子集、一次单模型调用流程和最多 50 个回答；必须显式开启在线模式并确认预算。缓存键绑定 Provider、Prompt、问题和逐题结果，失败调用仍记录调用量和错误。Judge—人工一致率单独展示，Judge 不改写冻结真值或自动选择策略。
@@ -37,13 +54,6 @@
 python scripts/validate_evaluation_dataset.py
 python scripts/evaluate_unified.py --dry-run
 python scripts/evaluate_unified.py --fixture-mode
-python scripts/collect_unified_observations.py --dry-run
-python scripts/collect_unified_observations.py
-python scripts/export_model_schemas.py --check
-pytest -W error
-ruff check .
-ruff format --check .
-mypy
 ```
 
 报告禁止保存凭据、完整 Prompt、私有推理、Provider 原始响应和 Evidence 正文。终端摘要只显示运行身份、数量、失败数和报告路径。

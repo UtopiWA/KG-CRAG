@@ -36,6 +36,13 @@ class Settings(BaseSettings):
     live_workflow_config_path: str = Field(default="configs/default.yaml", min_length=1)
     live_sparse_index_version: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     live_corpus_snapshot: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    live_sparse_index_root: str | None = None
+    live_dense_collection_prefix: str | None = Field(
+        default=None, pattern=r"^[a-z][a-z0-9_]{1,47}$"
+    )
+    library_data_root: str = "data/workbench"
+    library_storage_limit_bytes: int = Field(default=4_294_967_296, gt=0, le=4_294_967_296)
+    library_build_timeout_seconds: int = Field(default=1800, gt=0, le=3600)
     live_preload_models: bool = False
     live_enable_graph: bool = False
     live_enable_reranker: bool = True
@@ -43,9 +50,6 @@ class Settings(BaseSettings):
     live_paper_context_limit: int = Field(default=5, ge=1, le=10)
     llm_max_output_tokens: int = Field(default=1600, ge=128, le=4000)
     llm_reasoning_effort: Literal["provider-default", "low", "high", "max"] = "provider-default"
-    ui_api_base_url: str = Field(default="http://127.0.0.1:8000", min_length=1)
-    ui_host: str = Field(default="127.0.0.1", min_length=1)
-    ui_port: int = Field(default=7860, ge=1, le=65535)
     application_memory_target_mb: int = Field(default=10_240, ge=1024, le=10_240)
     application_memory_hard_limit_mb: int = Field(default=12_288, ge=1024, le=12_288)
     qdrant_url: str = Field(default="http://localhost:6333", min_length=1)
@@ -97,26 +101,22 @@ class Settings(BaseSettings):
             raise ValueError("neo4j_uri must be a bolt:// or neo4j:// URI with a host")
         return value
 
-    @field_validator("ui_api_base_url")
-    @classmethod
-    def ui_api_base_url_is_http(cls, value: str) -> str:
-        """界面只允许调用明确的 HTTP(S) API 基址。"""
-
-        parsed = urlparse(value)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError("ui_api_base_url must be an HTTP(S) URL with a host")
-        return value.rstrip("/")
-
     @field_validator(
-        "replay_fixture_path", "live_retrieval_config_path", "live_workflow_config_path"
+        "replay_fixture_path",
+        "live_retrieval_config_path",
+        "live_workflow_config_path",
+        "live_sparse_index_root",
+        "library_data_root",
     )
     @classmethod
-    def application_paths_are_workspace_relative(cls, value: str) -> str:
+    def application_paths_are_workspace_relative(cls, value: str | None) -> str | None:
         """应用配置文件必须由工作区内的稳定相对路径定位。"""
 
+        if value is None:
+            return None
         path = PurePath(value)
-        if path.is_absolute() or ".." in path.parts:
-            raise ValueError("replay_fixture_path must be workspace-relative and contained")
+        if not path.parts or path.anchor or ".." in path.parts:
+            raise ValueError("application path must be workspace-relative and contained")
         return path.as_posix()
 
     @model_validator(mode="after")

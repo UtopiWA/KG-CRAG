@@ -9,9 +9,12 @@ __pycache__
 data/raw
 data/interim
 data/processed
+data/workbench
 data/evaluation/results
 .docker-data
 tmp
 dist
+ui/node_modules
+ui/test-results
 build
 *.egg-info

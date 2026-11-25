@@ -22,7 +22,7 @@
 
 - [x] 4.1 新增 `scripts/export_model_schemas.py` 的写入和 `--check` 模式，生成约定公共模型的 `docs/schemas/*.schema.json`，并以重复导出和检查模式测试字节稳定性
 - [x] 4.2 更新 README 说明错误、Trace、离线实现、配置约束和 Schema 命令，并确认示例命令与实际 CLI 一致
-- [x] 4.3 更新 `../PROJECT_MAP.md`，列出新增模块、测试、脚本和 schema 目录，并对照实际文件系统检查所有路径
+- [x] 4.3 更新 `docs/architecture.md`，列出新增模块、测试、脚本和 schema 目录，并对照实际文件系统检查所有路径
 
 ## 5. 完整验证
 

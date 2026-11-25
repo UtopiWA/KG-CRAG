@@ -33,7 +33,7 @@ KG-CRAG 已有核心模型和后端 Protocol，但缺少统一错误语义、稳
 ## Impact
 
 - 关联项目规格：架构约束、可复现性、可靠性、安全与隐私，以及 `OBS-001`、`OBS-002`、`OBS-004`。
-- 迭代依据：`../guidebooks/iteration-00-foundation.md`。
-- 预计影响 `models/`、`workflow/state.py`、`retrieval/`、`vector_store/`、`graph_store/`、`settings.py`、`api/app.py`、测试、README、schema 文档和 `PROJECT_MAP.md`。
+- 迭代依据：迭代 00。
+- 预计影响 `models/`、`workflow/state.py`、`retrieval/`、`vector_store/`、`graph_store/`、`settings.py`、`api/app.py`、测试、README、schema 文档和 `docs/architecture.md`。
 - 公共导出会增加，但现有 Provider、Store、Retriever 方法签名和健康检查 URL 保持兼容。
 - 不新增外部依赖；默认测试继续完全离线运行。

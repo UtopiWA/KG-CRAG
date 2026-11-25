@@ -117,4 +117,4 @@ Graph Store 返回公共 `GraphPathHit`，包含稳定 path/fact/entity ID 和�
 2. 扩展内存 Graph Store 合同并实现基础图构建、选择器、Mock 抽取、规范化和离线测试，再增加 Neo4j Driver/适配器。
 3. 先对 pilot 执行基础图 dry-run 和实际导入，验证幂等与版本隔离；再以小批量 Mock/真实抽取 smoke 验证缓存、预算和复核报告。
 4. 冻结 Graph 开发集后运行零 LLM 的内存矩阵；Neo4j 可用时显式运行集成 smoke，并记录未验证的在线抽取或数据库项。
-5. 更新 README、架构、数据 schema、实验手册和 `PROJECT_MAP.md`。回滚时停用 Graph 动作并继续使用现有 Dense/Sparse/Hybrid；图数据只按精确 graph_version 清理，抽取缓存和 processed/raw 输入不受影响。
+5. 更新 README、架构、数据 schema、实验手册和 `docs/architecture.md`。回滚时停用 Graph 动作并继续使用现有 Dense/Sparse/Hybrid；图数据只按精确 graph_version 清理，抽取缓存和 processed/raw 输入不受影响。

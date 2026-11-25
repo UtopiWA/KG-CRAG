@@ -1,0 +1,158 @@
+{
+  "$defs": {
+    "LibraryDocument": {
+      "additionalProperties": false,
+      "properties": {
+        "build_stage": {
+          "anyOf": [
+            {
+              "enum": [
+                "queued",
+                "parsing",
+                "dense",
+                "sparse",
+                "validating",
+                "ready",
+                "failed",
+                "interrupted"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Build Stage"
+        },
+        "latest_build_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Latest Build Id"
+        },
+        "page_count": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page Count"
+        },
+        "paper_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Paper Id",
+          "type": "string"
+        },
+        "pdf_available": {
+          "title": "Pdf Available",
+          "type": "boolean"
+        },
+        "searchable": {
+          "default": false,
+          "title": "Searchable",
+          "type": "boolean"
+        },
+        "size_bytes": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size Bytes"
+        },
+        "source": {
+          "enum": [
+            "corpus",
+            "upload"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "paper_id",
+        "title",
+        "source",
+        "pdf_available"
+      ],
+      "title": "LibraryDocument",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "active_snapshot": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Active Snapshot"
+    },
+    "build_enabled": {
+      "title": "Build Enabled",
+      "type": "boolean"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/LibraryDocument"
+      },
+      "maxItems": 50,
+      "title": "Items",
+      "type": "array"
+    },
+    "previous_snapshot": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Previous Snapshot"
+    },
+    "total": {
+      "minimum": 0,
+      "title": "Total",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "build_enabled"
+  ],
+  "title": "LibraryDocuments",
+  "type": "object"
+}

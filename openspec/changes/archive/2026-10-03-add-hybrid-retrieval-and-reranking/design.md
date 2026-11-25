@@ -92,7 +92,7 @@
 
 扩展 `configs/retrieval.yaml`，新增 Sparse schema/tokenizer/BM25/路径/查询上限、融合归一化与权重、部分降级、Reranker 模型修订/设备/批量/候选上限和 Hybrid 输出上限；扩展 `configs/evaluation.yaml` 增加开发集路径、策略矩阵和结果根目录。所有路径必须位于工作区可再生数据层，配置哈希不包含密钥或机器绝对路径。
 
-每次运行记录模型与索引版本、候选数、阶段时延和调用数。索引、模型缓存和结果默认不进 Git；文档明确缓存优先迁到 D 盘。新增、删除或改变模块职责时同步更新 `PROJECT_MAP.md`。
+每次运行记录模型与索引版本、候选数、阶段时延和调用数。索引、模型缓存和结果默认不进 Git；文档明确缓存优先迁到 D 盘。新增、删除或改变模块职责时同步更新 `docs/architecture.md`。
 
 ## Risks / Trade-offs
 
@@ -109,4 +109,4 @@
 2. 增加 Sparse Store、索引器和离线测试，在独立目录构建索引，不修改 Qdrant 集合或 Dense 运行产物。
 3. 增加 Sparse Retriever、融合、Hybrid 编排和 Reranker；先使用 Mock/内存实现完成确定性矩阵，再显式运行 SQLite 与小型 Cross-Encoder smoke。
 4. 冻结开发集和选定配置后才运行可选回答验证，保存所有版本与逐题结果。
-5. 更新 README、架构/实验文档和 `PROJECT_MAP.md`。回滚时禁用 Hybrid、删除明确版本的可再生 Sparse 索引与结果目录，继续使用未改变的 Dense-only 命令和集合。
+5. 更新 README、架构/实验文档和 `docs/architecture.md`。回滚时禁用 Hybrid、删除明确版本的可再生 Sparse 索引与结果目录，继续使用未改变的 Dense-only 命令和集合。

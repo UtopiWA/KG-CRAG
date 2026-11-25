@@ -202,6 +202,13 @@ from kg_crag.models.ingestion import (
     ReviewStatus,
     WarningSeverity,
 )
+from kg_crag.models.library import (
+    LibraryActivation,
+    LibraryBuild,
+    LibraryBuildRequest,
+    LibraryDocument,
+    LibraryDocuments,
+)
 from kg_crag.models.rag import (
     AnswerClaim,
     Citation,
@@ -387,6 +394,11 @@ __all__ = [
     "JudgeVerdict",
     "KnowledgeSufficiency",
     "LayoutLabel",
+    "LibraryActivation",
+    "LibraryBuild",
+    "LibraryBuildRequest",
+    "LibraryDocument",
+    "LibraryDocuments",
     "NormalizedTraceEvent",
     "Paper",
     "ParseRequest",

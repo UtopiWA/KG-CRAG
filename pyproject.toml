@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "kg-crag"
 version = "0.1.0"
-description = "Knowledge-graph-enhanced corrective RAG agent for scientific literature QA"
+description = "Knowledge-gap-aware corrective RAG agent for scientific literature QA"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = { text = "For course and research use; corpus licenses remain with their sources." }
@@ -25,10 +25,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-demo = [
-  "gradio==5.16.0",
-  "httpx==0.28.1",
-]
 dev = [
   "httpx==0.28.1",
   "mypy==1.15.0",
@@ -40,7 +36,6 @@ dev = [
 
 [project.scripts]
 kg-crag-api = "kg_crag.api.app:run"
-kg-crag-ui = "kg_crag.ui.app:run"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/kg_crag"]

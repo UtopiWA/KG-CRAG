@@ -15,7 +15,7 @@
 - 更新运行配置、Prompt、Schema 快照、工作流/评测文档和项目地图。
 - 不接入 Web、回答生成、回答后反思、API 或 UI；不训练路由模型，不允许条件边解析自由文本，也不改变现有 Retriever 的单独行为契约。
 
-关联 `PROJECT_SPEC.md`：`ROU-001`–`ROU-005`、`COR-001`–`COR-008`、`OBS-001`–`OBS-004`、`EVAL-005`、`EVAL-007`–`EVAL-009`、6.4 Agent 状态、7 架构约束及 8.1 可复现性。规划依据为 `guidebooks/iteration-05-corrective-workflow.md`。
+关联 项目需求：`ROU-001`–`ROU-005`、`COR-001`–`COR-008`、`OBS-001`–`OBS-004`、`EVAL-005`、`EVAL-007`–`EVAL-009`、6.4 Agent 状态、7 架构约束及 8.1 可复现性。规划依据为 迭代 05。
 
 ## Capabilities
 

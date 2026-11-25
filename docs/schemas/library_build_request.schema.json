@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "paper_id": {
+      "maxLength": 160,
+      "minLength": 1,
+      "title": "Paper Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "paper_id"
+  ],
+  "title": "LibraryBuildRequest",
+  "type": "object"
+}

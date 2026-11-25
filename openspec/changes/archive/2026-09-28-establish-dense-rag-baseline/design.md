@@ -116,5 +116,5 @@ Prompt 以仓库内版本化模板保存，内容上下文使用稳定 `[E1]`、
 3. 实现 Qdrant 适配器和索引服务；先用内存实现验证，再用唯一测试集合执行显式集成测试。
 4. 使用 dry-run 核对当前 processed Chunk 快照，创建版本化集合并对 pilot 建索引；验证点数、payload、抽样回溯和幂等重跑。
 5. 接入 Dense Retriever、上下文构建、结构化生成、引用校验和 Trace；以 Mock 完成离线端到端测试，再显式验收真实 Provider。
-6. 冻结 pilot 问题和基线配置，运行并保存报告；更新 README、数据模式、实验说明、依赖说明和 `../PROJECT_MAP.md`。
+6. 冻结 pilot 问题和基线配置，运行并保存报告；更新 README、数据模式、实验说明、依赖说明和 `docs/architecture.md`。
 7. 回滚时停止使用新命令与集合即可，已有摄取产物和主规格不受影响；只在用户明确指定精确集合后删除本 change 创建的 Qdrant 集合与可再生缓存/结果。

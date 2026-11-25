@@ -7,8 +7,9 @@
 - `data/raw` 是不可变输入：元数据记录 PDF 相对路径、来源、大小和 SHA-256。
 - `data/interim` 保存 `ParsedDocument` 与 `CleanedDocument`。前者含一基页码、三位小数坐标、确定性 Block 顺序、Section 和显式警告；后者记录清洗统计及 `source_block_ids`。
 - `data/processed` 保存公共 `Paper`、按 ordinal 排序的 `Chunk` JSONL、`QualityReport` 和批次 `IngestionRunManifest`。
+- `data/workbench` 保存单独校验的上传原文、构建任务、候选 Sparse 索引和活动快照。API 投影见 `models/library.py`。
 
-所有派生记录都能由 raw 输入、固定解析器和版本化配置重建。目录布局和处理版本计算见 `docs/ingestion.md`。
+解析和索引可从对应的原始 PDF、固定解析器与版本配置重建。处理版本见[摄取手册](ingestion.md)，活动快照见[工作台手册](application.md#pdf-文献库与构建)。
 
 ## 稳定标识与溯源
 

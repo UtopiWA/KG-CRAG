@@ -4,7 +4,7 @@
 
 现有 Dense/Sparse/Hybrid 能力能够返回语义或词法相关 Chunk，但不能稳定回答“某方法使用何模型、在哪个数据集上评测、结果指标如何”一类关系型和多跳问题。迭代 04 需要增加一个按需调用、来源可回溯且资源有界的图证据工具，为后续证据缺口路由提供独立 Graph 动作，而不是把知识图谱重新变成所有查询的固定步骤。
 
-本 change 依据 `../PROJECT_SPEC.md` 的 `RET-003`、`RET-004`、`RET-005`、`RET-007`、`OBS-002`、`OBS-003`、`EVAL-004`、`EVAL-005`、`EVAL-008`，以及 `../guidebooks/iteration-04-knowledge-graph.md`。
+本 change 依据 项目需求 的 `RET-003`、`RET-004`、`RET-005`、`RET-007`、`OBS-002`、`OBS-003`、`EVAL-004`、`EVAL-005`、`EVAL-008`，以及 迭代 04。
 
 ## What Changes
 

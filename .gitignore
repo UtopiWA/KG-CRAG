@@ -21,8 +21,11 @@ data/raw/collection_report.json
 data/raw/collection_manifest.jsonl
 data/interim/**
 data/processed/**
+data/workbench/**
 data/evaluation/results/**
 !data/**/.gitkeep
 
 # Local service state.
 .docker-data/
+ui/node_modules/
+ui/test-results/

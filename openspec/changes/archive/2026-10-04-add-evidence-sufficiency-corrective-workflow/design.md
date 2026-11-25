@@ -133,4 +133,4 @@ Trace 继续使用 `TraceEvent v1`，details 只保存 ID、枚举、计数、�
 2. 增加 Retriever/Graph 适配器、动作目录、预算账本和离线 fixture，默认不装配真实后端。
 3. 扩展 `AgentState` 并加入固定状态图；用兼容构建器映射旧 route/evaluation 字段，现有垂直切片继续可独立运行。
 4. 运行 3–5 题离线 smoke，再冻结 20–40 题开发集并执行三策略矩阵；仅在显式开关和预算确认后进行在线 smoke。
-5. 更新 README、架构、实验说明和 `PROJECT_MAP.md`。回滚时停用 corrective 入口并继续使用现有 Dense/Hybrid/Graph 脚本；新缓存和运行产物可按精确运行身份删除，不影响索引与语料。
+5. 更新 README、架构、实验说明和 `docs/architecture.md`。回滚时停用 corrective 入口并继续使用现有 Dense/Hybrid/Graph 脚本；新缓存和运行产物可按精确运行身份删除，不影响索引与语料。

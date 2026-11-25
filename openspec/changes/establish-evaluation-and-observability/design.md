@@ -114,6 +114,6 @@ Judge CLI 同时要求 `--with-judge`、`--confirm-budget`、入选策略记录�
 2. 增加统一数据校验器和标注指南，从现有 fixture 生成候选后人工复核，冻结新数据集版本与划分。
 3. 增加策略适配器、纯指标和离线 runner；用小型 fixture 验证检查点、失败分母和下钻链路。
 4. 先在开发集运行零 LLM 检索/覆盖矩阵，冻结入选系统与配置；仅在显式选择后验证回答/Judge 路径。
-5. 完成开发集验收后再创建测试集锁并运行一次正式评测；更新 README、实验文档、schema 导出和 `PROJECT_MAP.md`。
+5. 完成开发集验收后再创建测试集锁并运行一次正式评测；更新 README、实验文档、schema 导出和 `docs/architecture.md`。
 
 若实施阶段需回滚，保留新增数据和产物但停止统一 CLI；既有 evaluator 与 `TraceEvent v1` 未被替换，可继续独立运行。尚未发布的临时文件可安全忽略，已发布报告按 schema 版本继续读取。

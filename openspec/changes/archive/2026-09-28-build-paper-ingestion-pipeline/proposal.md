@@ -36,8 +36,8 @@ KG-CRAG 已有 110 组通过哈希校验的原始论文 PDF 与元数据，但�
 ## Impact
 
 - 关联项目规格：`ING-001`–`ING-007`、稳定标识、架构约束、可复现性、可靠性和安全与隐私要求。
-- 迭代依据：`../guidebooks/iteration-01-ingestion.md`；依赖已归档并生效的 `foundation-contracts`。
-- 预计影响 `models/`、`ingestion/`、`configs/`、`scripts/`、`data/interim`、`data/processed`、测试、Schema 快照、README、`docs/data_schema.md` 和 `PROJECT_MAP.md`。
+- 迭代依据：迭代 01；依赖已归档并生效的 `foundation-contracts`。
+- 预计影响 `models/`、`ingestion/`、`configs/`、`scripts/`、`data/interim`、`data/processed`、测试、Schema 快照、README、`docs/data_schema.md` 和 `docs/architecture.md`。
 - 新增固定版本的 PyMuPDF 运行时依赖；切分 Token 统计采用仓库内版本化、无需下载模型的确定性计数器，避免默认测试依赖网络或模型缓存。
 - 不改变现有论文采集脚本、原始元数据格式、Retriever/Store Protocol 或 API 路径。
 
