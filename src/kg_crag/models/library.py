@@ -12,6 +12,7 @@ from kg_crag.models.domain import StrictModel
 BuildStage = Literal[
     "queued", "parsing", "dense", "sparse", "validating", "ready", "failed", "interrupted"
 ]
+IndexStatus = Literal["available", "missing", "unverified"]
 
 
 class LibraryDocument(StrictModel):
@@ -19,6 +20,7 @@ class LibraryDocument(StrictModel):
     title: str = Field(min_length=1, max_length=300)
     source: Literal["corpus", "upload"]
     pdf_available: bool
+    indexed: bool = False
     searchable: bool = False
     page_count: int | None = Field(default=None, ge=1)
     size_bytes: int | None = Field(default=None, ge=1)
@@ -32,6 +34,7 @@ class LibraryDocuments(StrictModel):
     active_snapshot: str | None = None
     previous_snapshot: str | None = None
     build_enabled: bool
+    index_status: IndexStatus = "missing"
 
 
 class LibraryBuildRequest(StrictModel):

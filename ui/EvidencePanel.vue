@@ -1,24 +1,23 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ArrowUpRight, BookOpenText, FileText, Globe2, X } from 'lucide-vue-next'
-import type { Citation, QueryResult, Trace } from './api'
-import type { ReaderTarget } from './library'
+import type { QueryResult } from './api'
+import { actionLabel, endingLabel, reasonLabel, sourceLabel, statusLabel } from './diagnostics'
+import { citationHref } from './reading'
 
 const props = defineProps<{
   result: QueryResult
-  trace?: Trace
-  traceState: 'off' | 'loading' | 'ready' | 'unavailable'
   selectedCitation?: string
 }>()
-const emit = defineEmits<{ close: []; preview: [target: ReaderTarget] }>()
+const emit = defineEmits<{ close: [] }>()
 const tab = ref<'citations' | 'details'>('citations')
-const source = { internal: '内部', dense: '向量', sparse: '关键词', graph: '图谱', web: 'Web' }
-const facetState = { covered: '已覆盖', missing: '缺少证据', conflicting: '证据冲突' }
+const facetState = { covered: '有证据', missing: '缺少证据', conflicting: '证据冲突' }
 const facetLabels = computed(() => new Map(props.result.facets.map(facet => [facet.facet_id, facet.label])))
+const citationLinks = computed(() => props.result.citations.map(item => citationHref(props.result.mode, item)))
 watch(() => props.selectedCitation, () => { tab.value = 'citations' })
 
-function safeLink(citation: Citation) {
-  if (citation.external && citation.url && /^https?:\/\//i.test(citation.url)) return citation.url
+function targets(ids: string[]) {
+  return ids.map(id => facetLabels.value.get(id)).filter(Boolean).join('、')
 }
 </script>
 
@@ -39,54 +38,48 @@ function safeLink(citation: Citation) {
           <span class="citation-icon"><component :is="item.external ? Globe2 : FileText" :size="16" /></span>
           <span class="muted">引用 {{ index + 1 }}</span>
         </div>
-        <a v-if="safeLink(item)" :href="safeLink(item)" target="_blank" rel="noopener noreferrer">{{ item.title }} <ArrowUpRight :size="14" /></a>
-        <strong v-else>{{ item.title }}</strong>
-        <p v-if="item.section || item.page" class="muted">{{ [item.section, item.page ? `第 ${item.page} 页` : null].filter(Boolean).join(' · ') }}</p>
-        <div class="tags"><span v-for="channel in item.source_channels" :key="channel">{{ source[channel] }}</span></div>
-        <button v-if="result.mode === 'live' && !item.external && item.paper_id" class="secondary-button" type="button"
-          @click="emit('preview', { paperId: item.paper_id, title: item.title, page: item.page, citation: true })">打开 PDF 原文</button>
+        <strong>{{ item.title }}</strong>
+        <p v-if="result.mode === 'replay'" class="muted">示例引用，无对应原文。</p>
+        <p v-else-if="item.section || item.page" class="muted">{{ [item.section, item.page ? `第 ${item.page} 页` : null].filter(Boolean).join(' · ') }}</p>
+        <div class="tags"><span v-for="channel in item.source_channels" :key="channel">{{ sourceLabel(channel) }}</span></div>
+        <a v-if="citationLinks[index]" :href="citationLinks[index]" target="_blank" rel="noopener noreferrer">
+          {{ item.external ? '在新标签页打开网页' : '在新标签页打开 PDF' }} <ArrowUpRight :size="14" />
+        </a>
+        <p v-else-if="result.mode === 'live'" class="muted">此引用没有可打开的原文链接。</p>
       </article>
     </section>
     <section v-else class="evidence-body diagnostic">
-      <h3>证据需求</h3>
+      <h3>查了哪些来源</h3>
+      <ol v-if="result.retrieval_path.length" class="retrieval-sources">
+        <li v-for="(item, index) in result.retrieval_path" :key="index">{{ sourceLabel(item) }}</li>
+      </ol>
+      <p v-else class="muted">本轮没有返回检索来源。</p>
+      <h3>哪些要点有证据</h3>
       <p v-if="!result.facets.length" class="muted">暂无覆盖诊断。</p>
       <ul class="facet-list">
         <li v-for="facet in result.facets" :key="facet.facet_id">
           <span>{{ facet.label }}</span>
           <small :data-status="facet.status">{{ facetState[facet.status] }}</small>
-          <p v-if="facet.reason" class="muted">{{ facet.reason }}</p>
+          <p v-if="facet.reason && reasonLabel(facet.reason)" class="muted">{{ reasonLabel(facet.reason) }}</p>
         </li>
       </ul>
-      <h3>检索与纠错</h3>
-      <p v-if="result.retrieval_path.length" class="muted">{{ result.retrieval_path.join(' → ') }}</p>
+      <h3>怎样补查</h3>
       <ol v-if="result.actions.length" class="action-list">
         <li v-for="action in result.actions" :key="action.sequence">
-          <strong>{{ action.action }}</strong> · {{ action.status }}
-          <p v-if="action.target_facet_ids.length" class="muted">{{ action.target_facet_ids.map(id => facetLabels.get(id) ?? id).join('、') }}</p>
-          <p class="muted">{{ action.reason }}</p>
+          <strong>{{ actionLabel(action.action) }}</strong> · {{ statusLabel(action.status) }}
+          <p v-if="targets(action.target_facet_ids)" class="muted">补查要点 · {{ targets(action.target_facet_ids) }}</p>
+          <p v-if="reasonLabel(action.reason)" class="muted">{{ reasonLabel(action.reason) }}</p>
         </li>
       </ol>
-      <dl class="budget-grid">
-        <div><dt>停止原因</dt><dd>{{ result.stop_reason }}</dd></div>
-        <div><dt>耗时</dt><dd>{{ (result.budget.elapsed_ms / 1000).toFixed(2) }} 秒</dd></div>
-        <div><dt>工具 / 模型 / Web</dt><dd>{{ result.budget.tool_calls }} / {{ result.budget.model_calls }} / {{ result.budget.web_calls }}</dd></div>
-        <div>
-          <dt>输入 / 输出 Token</dt><dd>{{ result.budget.input_tokens }} / {{ result.budget.output_tokens }}</dd>
-          <div v-if="result.budget.token_usage_source !== 'none'" class="muted">{{ { actual: '实际用量', estimated: '估算', mixed: '实际与估算' }[result.budget.token_usage_source] }}</div>
-        </div>
-      </dl>
-      <details class="trace-details">
-        <summary>Trace</summary>
-        <p class="muted">{{ result.trace_id }}</p>
-        <p v-if="traceState !== 'ready'" class="muted">{{ { off: '本轮未请求 Trace。', loading: '正在读取 Trace…', unavailable: 'Trace 暂不可用。' }[traceState] }}</p>
-        <ol v-if="trace" class="action-list">
-          <li v-for="event in trace.events" :key="event.sequence">
-            <strong>{{ event.phase }} · {{ event.event }}</strong>
-            <p v-for="(value, key) in event.details" :key="key" class="muted">{{ key }} · {{ value }}</p>
-          </li>
-        </ol>
-        <p v-if="trace?.truncated" class="muted">此处仅显示部分事件。</p>
-      </details>
+      <p v-else class="muted">本轮没有记录补查动作。</p>
+      <h3>为何结束</h3>
+      <p class="diagnostic-ending">{{ endingLabel(result.stop_reason) }}</p>
+      <p v-if="result.mode === 'live'" class="muted">
+        {{ (result.budget.elapsed_ms / 1000).toFixed(1) }} 秒 · 模型调用 {{ result.budget.model_calls }} 次
+        <template v-if="result.budget.token_usage_source !== 'none'">
+          · {{ result.budget.token_usage_source === 'actual' ? '' : '约 ' }}{{ result.budget.input_tokens + result.budget.output_tokens }} Token
+        </template>
+      </p>
     </section>
   </aside>
 </template>

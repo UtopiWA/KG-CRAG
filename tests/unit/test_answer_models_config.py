@@ -83,12 +83,15 @@ def test_answer_config_defaults_and_hard_bounds() -> None:
     assert config.enabled is False
     assert config.web.enabled is False
     assert config.web.provider == "disabled"
+    assert config.prompts.answer_path == GroundedAnswerConfig().prompts.answer_path
+    assert config.prompts.answer_path == "prompts/grounded-answer-v2.txt"
     assert config.prompts.policy_version == "answer-policy-v3"
     assert config.generation.max_selected_evidence == 12
     assert config.generation.max_context_chars == 16_000
     assert config.budget.answer_calls == 2
     assert config.budget.input_tokens == 8800
     assert config.budget.output_tokens == 3200
+    assert config.budget.context_chars == 36_000
     assert config.budget.input_tokens + config.budget.output_tokens == 12_000
     with pytest.raises(ValidationError, match="non-disabled"):
         GroundedAnswerConfig.model_validate(
@@ -118,6 +121,13 @@ def test_structured_prompts_require_placeholders_and_are_versioned(tmp_path: Pat
         constraints="c",
     )
     assert "q" in rendered and len(answer.version) == 64
+    revised = load_structured_prompt(
+        Path(GroundedAnswerConfig().prompts.answer_path),
+        placeholders={"question", "facets", "evidence_context", "constraints"},
+    )
+    assert revised.version != answer.version
+    assert "不要在正文复述本轮系统的检索" in revised.template
+    assert "若问题询问论文中的检索方法，照常解释该方法" in revised.template
     changed = tmp_path / "changed.txt"
     changed.write_text(
         Path("prompts/grounded-answer-v1.txt").read_text(encoding="utf-8") + "\n",

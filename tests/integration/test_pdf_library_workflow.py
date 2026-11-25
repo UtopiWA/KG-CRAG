@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sqlite3
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -158,6 +159,46 @@ def test_pdf_upload_limits_and_interrupted_job_recovery(
         assert client.get(f"{LIBRARY}/documents").json()["total"] == 0
 
 
+def test_library_reports_snapshot_membership_in_replay(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    library = _library(tmp_path)
+    app = create_app(settings=library.settings, service=library.application, library=library)
+    with TestClient(app) as client:
+        indexed = _upload(client, _pdf("Indexed paper", "indexed marker"))
+        other = _upload(client, _pdf("Other paper", "other marker"))
+        assert client.get(f"{LIBRARY}/documents").json()["index_status"] == "missing"
+
+        baseline = LibrarySnapshot(
+            snapshot_id="a" * 64,
+            dense_prefix="papers",
+            sparse_root="data/processed/sparse-index",
+            sparse_version="b" * 64,
+            versions={indexed: "c" * 64},
+            managed=False,
+        )
+        monkeypatch.setattr(library.indexer, "baseline", lambda: baseline)
+        payload = client.get(f"{LIBRARY}/documents").json()
+        assert payload["index_status"] == "available"
+        assert payload["active_snapshot"] == baseline.snapshot_id
+        assert not payload["build_enabled"]
+        items = {item["paper_id"]: item for item in payload["items"]}
+        assert items[indexed]["indexed"] and not items[indexed]["searchable"]
+        assert items[other]["indexed"] is False
+        detail = client.get(f"{LIBRARY}/documents/by-id", params={"paper_id": indexed}).json()
+        assert detail["indexed"] and not detail["searchable"]
+
+        def broken_baseline() -> LibrarySnapshot:
+            raise sqlite3.DatabaseError("broken fixture index")
+
+        monkeypatch.setattr(library.indexer, "baseline", broken_baseline)
+        unavailable = client.get(f"{LIBRARY}/documents").json()
+        assert unavailable["index_status"] == "unverified"
+        assert unavailable["active_snapshot"] is None
+        assert all(item["pdf_available"] for item in unavailable["items"])
+        assert client.get(f"{LIBRARY}/documents/by-id/pdf", params={"paper_id": indexed}).is_success
+
+
 @pytest.mark.filterwarnings("ignore:Payload indexes have no effect")
 def test_pdf_candidate_does_not_change_live_until_activated(
     tmp_path: Path, monkeypatch: MonkeyPatch
@@ -204,7 +245,8 @@ def test_pdf_candidate_does_not_change_live_until_activated(
         assert client.get(f"{LIBRARY}/documents").json()["active_snapshot"] is None
         assert client.post(f"{LIBRARY}/snapshots/{snapshot}/activate").status_code == 200
         assert library.application.live_query is not original_live
-        assert client.get(f"{LIBRARY}/documents").json()["items"][0]["searchable"]
+        indexed = client.get(f"{LIBRARY}/documents").json()["items"][0]
+        assert indexed["indexed"] and indexed["searchable"]
         second = _upload(client, _pdf("Second paper", "second marker"))
         normal_build = library.indexer.build
 

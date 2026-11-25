@@ -1,44 +1,88 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ArrowLeft, ArrowRight, BookOpenText, Database, FileText, UploadCloud } from 'lucide-vue-next'
+import { ArrowLeft, ArrowRight, BookOpenText, FileText, UploadCloud } from 'lucide-vue-next'
 import { RequestError } from './api'
 import { activateSnapshot, createBuild, getDocument, listDocuments, loadBuild, stageLabel, uploadPdf } from './library'
-import type { Build, LibraryDocument, LibraryPage, ReaderTarget } from './library'
+import type { Build, LibraryDocument, LibraryPage } from './library'
+import { libraryPageCount, libraryPageOffset, libraryPageSize, parseLibraryPage } from './pagination'
+import { readerHref } from './reading'
 
-const emit = defineEmits<{ preview: [target: ReaderTarget]; activated: [] }>()
+const emit = defineEmits<{ activated: [] }>()
 const page = ref<LibraryPage>()
 const selected = ref<LibraryDocument>()
 const build = ref<Build>()
-const offset = ref(0)
-const size = 12
+const currentPage = ref(1)
+const pageInput = ref('1')
+const pageInputError = ref(false)
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
 const fileInput = ref<HTMLInputElement>()
 let polling: ReturnType<typeof setTimeout> | undefined
 let selection = 0
+let pageRequest = 0
+// 构建轮询刷新列表时跟随正在加载的页码。
+let requestedPage = 1
 
 const inProgress = computed(() => build.value && !['ready', 'failed', 'interrupted'].includes(build.value.stage))
+const totalPages = computed(() => libraryPageCount(page.value?.total ?? 0))
+
+function membership(document: LibraryDocument) {
+  if (document.indexed) return '已入索引'
+  if (page.value?.index_status === 'unverified') return '索引状态待确认'
+  if (page.value?.index_status === 'missing') return '尚无索引'
+  return '未入索引'
+}
 
 function showError(cause: unknown) {
   error.value = cause instanceof RequestError ? cause.message : '文献库请求失败。'
 }
 
-async function refresh() {
+async function refresh(target = requestedPage) {
+  requestedPage = target
+  const request = ++pageRequest
   loading.value = true
   try {
-    page.value = await listDocuments(offset.value, size)
+    const result = await listDocuments(libraryPageOffset(target), libraryPageSize)
+    if (request !== pageRequest) return
+    const visiblePage = Math.min(target, libraryPageCount(result.total))
+    const visibleResult = visiblePage === target
+      ? result
+      : await listDocuments(libraryPageOffset(visiblePage), libraryPageSize)
+    if (request !== pageRequest) return
+    page.value = visibleResult
+    currentPage.value = visiblePage
+    requestedPage = visiblePage
+    pageInput.value = String(visiblePage)
+    pageInputError.value = false
   } catch (cause) {
-    showError(cause)
+    if (request === pageRequest) {
+      requestedPage = currentPage.value
+      showError(cause)
+    }
   } finally {
-    loading.value = false
+    if (request === pageRequest) loading.value = false
   }
 }
 
-async function paginate(next: number) {
-  offset.value = next
+function paginate(next: number) {
+  if (loading.value) return
+  pageInputError.value = false
   error.value = ''
-  await refresh()
+  if (next === currentPage.value) {
+    pageInput.value = String(next)
+    return
+  }
+  void refresh(next)
+}
+
+function jumpToPage() {
+  const next = parseLibraryPage(pageInput.value, totalPages.value)
+  if (next === undefined) {
+    pageInputError.value = true
+    return
+  }
+  paginate(next)
 }
 
 async function observe(buildId: string, version: number) {
@@ -78,8 +122,7 @@ async function importFile(event: Event) {
   error.value = ''
   try {
     const document = await uploadPdf(file)
-    offset.value = 0
-    await refresh()
+    await refresh(1)
     await selectDocument(document)
   } catch (cause) {
     showError(cause)
@@ -122,6 +165,7 @@ async function activate(snapshot: string) {
 
 onMounted(refresh)
 onBeforeUnmount(() => {
+  pageRequest++
   selection++
   clearTimeout(polling)
 })
@@ -130,14 +174,12 @@ onBeforeUnmount(() => {
 <template>
   <section class="library-view" aria-labelledby="library-heading">
     <div class="library-heading">
-      <div><h2 id="library-heading">文献库</h2><p class="muted">浏览论文原文，或将本地 PDF 加入问答索引。</p></div>
-      <input ref="fileInput" type="file" accept="application/pdf,.pdf" aria-label="选择 PDF" hidden @change="importFile" />
-      <button class="primary-button" type="button" :disabled="busy" @click="fileInput?.click()"><UploadCloud :size="17" /> 上传 PDF</button>
-    </div>
-    <div v-if="page" class="snapshot-bar">
-      <Database :size="17" />
-      <div><strong>当前索引</strong><span :title="page.active_snapshot ?? ''">{{ page.active_snapshot ? page.active_snapshot.slice(0, 12) : '暂无已启用索引' }}</span></div>
-      <button v-if="page.previous_snapshot" class="secondary-button" type="button" :disabled="busy" @click="activate(page.previous_snapshot)">恢复上一版本</button>
+      <h2 id="library-heading">文献库</h2>
+      <div class="document-actions">
+        <button v-if="page?.build_enabled && page.previous_snapshot" class="secondary-button" type="button" :disabled="busy" @click="activate(page.previous_snapshot)">恢复上一版索引</button>
+        <input ref="fileInput" type="file" accept="application/pdf,.pdf" aria-label="选择 PDF" hidden @change="importFile" />
+        <button class="primary-button" type="button" :disabled="busy" @click="fileInput?.click()"><UploadCloud :size="17" /> 上传 PDF</button>
+      </div>
     </div>
     <p v-if="error" class="library-error" role="alert">{{ error }}</p>
     <div class="library-grid">
@@ -148,32 +190,40 @@ onBeforeUnmount(() => {
           :aria-pressed="selected?.paper_id === document.paper_id" @click="selectDocument(document)">
           <span class="citation-icon"><FileText :size="16" /></span>
           <div><strong>{{ document.title }}</strong><span>{{ document.source === 'upload' ? '本地上传' : '项目语料' }}</span></div>
-          <small>{{ document.searchable ? '可检索' : document.build_stage ? stageLabel[document.build_stage] : '未入索引' }}</small>
+          <small :class="{ indexed: document.indexed }">{{ membership(document) }}</small>
         </button>
-        <div v-if="page && page.total > size" class="pagination">
-          <button class="icon-button" type="button" aria-label="上一页文献" :disabled="offset === 0 || loading" @click="paginate(offset - size)"><ArrowLeft :size="17" /></button>
-          <span>{{ offset + 1 }}–{{ Math.min(offset + size, page.total) }} / {{ page.total }}</span>
-          <button class="icon-button" type="button" aria-label="下一页文献" :disabled="offset + size >= page.total || loading" @click="paginate(offset + size)"><ArrowRight :size="17" /></button>
-        </div>
+        <nav v-if="page && totalPages > 1" class="pagination" aria-label="文献分页">
+          <p class="page-count" aria-live="polite">共 {{ page.total }} 篇</p>
+          <div class="pagination-controls">
+            <button class="icon-button" type="button" aria-label="上一页文献" :disabled="currentPage === 1 || loading" @click="paginate(currentPage - 1)"><ArrowLeft :size="17" /></button>
+            <span aria-live="polite">第 {{ currentPage }} / {{ totalPages }} 页</span>
+            <button class="icon-button" type="button" aria-label="下一页文献" :disabled="currentPage === totalPages || loading" @click="paginate(currentPage + 1)"><ArrowRight :size="17" /></button>
+          </div>
+          <form class="pagination-jump" @submit.prevent="jumpToPage">
+            <input v-model.trim="pageInput" type="text" inputmode="numeric" aria-label="跳转页码"
+              :disabled="loading" :aria-invalid="pageInputError || undefined"
+              :aria-describedby="pageInputError ? 'pagination-error' : undefined" @input="pageInputError = false" />
+            <button class="secondary-button" type="submit" :disabled="loading">跳转</button>
+          </form>
+          <p v-if="pageInputError" id="pagination-error" class="pagination-error" role="alert">请输入 1 至 {{ totalPages }} 之间的整数页码。</p>
+        </nav>
       </div>
       <aside class="document-detail" aria-label="文献详情">
-        <p v-if="!selected" class="muted">选择一篇文献，查看原文和构建状态。</p>
+        <p v-if="!selected" class="muted">请选择文献。</p>
         <template v-else>
           <h3>{{ selected.title }}</h3>
-          <p class="muted">{{ selected.page_count ? `${selected.page_count} 页 · ` : '' }}{{ selected.searchable ? '在当前索引中' : '尚未进入当前索引' }}</p>
+          <p class="muted">{{ selected.page_count ? `${selected.page_count} 页 · ` : '' }}{{ membership(selected) }}</p>
           <div class="document-actions">
-            <button type="button" class="secondary-button" :disabled="!selected.pdf_available"
-              @click="emit('preview', { paperId: selected.paper_id, title: selected.title, page: 1 })"><BookOpenText :size="16" /> 预览原文</button>
-            <button type="button" class="primary-button" :disabled="!page?.build_enabled || busy || inProgress || !selected.pdf_available || selected.searchable"
+            <a v-if="selected.pdf_available" class="secondary-button" :href="readerHref({ paperId: selected.paper_id })"
+              target="_blank" rel="noopener noreferrer"><BookOpenText :size="16" /> 在新标签页打开 PDF</a>
+            <button v-if="page?.build_enabled" type="button" class="primary-button" :disabled="busy || inProgress || !selected.pdf_available || selected.indexed"
               @click="startBuild">{{ build?.retryable ? '重试构建' : '构建索引' }}</button>
           </div>
           <p v-if="!selected.pdf_available" class="muted">此文献没有可读取的本地原文。</p>
-          <p v-if="!page?.build_enabled" class="muted">已关闭实时问答。启用实时配置后可构建索引。</p>
           <div v-if="build" class="build-state" role="status">
-            <strong>{{ build.stage === 'ready' && !selected.searchable ? '待启用' : stageLabel[build.stage] }}</strong>
-            <p v-if="build.message">{{ build.message }}</p>
+            <strong>{{ build.stage === 'ready' && !selected.indexed ? '待启用' : stageLabel[build.stage] }}</strong>
             <progress v-if="inProgress" aria-label="正在构建索引"></progress>
-            <button v-if="build.stage === 'ready' && build.candidate_snapshot && !selected.searchable"
+            <button v-if="page?.build_enabled && build.stage === 'ready' && build.candidate_snapshot && !selected.indexed"
               type="button" class="primary-button" :disabled="busy" @click="activate(build.candidate_snapshot)">启用新索引</button>
           </div>
         </template>

@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from kg_crag.answering.budget import AnswerBudgetManager
+from kg_crag.answering.budget import AnswerBudgetManager, over_budget_dimensions
 from kg_crag.answering.checker import deterministic_check, merge_critic_findings
 from kg_crag.answering.config import GroundedAnswerConfig
 from kg_crag.answering.conservative import build_conservative_candidate
@@ -21,8 +21,10 @@ from kg_crag.answering.policy import decide_reflection
 from kg_crag.answering.prompt import StructuredPrompt
 from kg_crag.correction.config import CorrectiveWorkflowConfig
 from kg_crag.correction.executor import ActionExecutor
+from kg_crag.correction.identity import stable_digest
 from kg_crag.errors import KGCRAGError
 from kg_crag.models import (
+    AnswerBudgetLedger,
     AnswerBudgetUsage,
     AnswerCheckCode,
     AnswerFinding,
@@ -38,10 +40,12 @@ from kg_crag.models import (
     GroundedAnswerCandidate,
     GroundedAnswerResult,
     ReflectionAction,
+    ReflectionDecision,
     RetrievalStrategy,
     StopReason,
     TraceEvent,
 )
+from kg_crag.models.answer import ANSWER_PROMPT_CHAR_LIMIT
 from kg_crag.providers import (
     LLMGeneration,
     LLMProvider,
@@ -49,6 +53,8 @@ from kg_crag.providers import (
     UsageAwareLLMProvider,
 )
 from kg_crag.workflow.trace import append_trace
+
+GENERATION_BUDGET_EXHAUSTED = "answer_generation_budget_exhausted"
 
 
 @dataclass(frozen=True)
@@ -94,7 +100,11 @@ def prepare_answer_node(
     deps: AnswerWorkflowDependencies,
 ) -> AnswerWorkflowState:
     checked = CorrectionRunResult.model_validate(correction.model_dump(mode="json"))
-    state = AnswerWorkflowState(identity=identity, correction=checked)
+    state = AnswerWorkflowState(
+        identity=identity,
+        correction=checked,
+        budget=AnswerBudgetLedger(limit=deps.config.budget),
+    )
     return _validated(
         state,
         trace=_trace(
@@ -118,15 +128,6 @@ def render_generation_prompt(
     constraints: str,
 ) -> tuple[str, str, list[BoundEvidence]]:
     correction = state.correction.state
-    evidence = [*correction.selected_evidence, *state.external_evidence]
-    context_text, bindings = build_answer_context(
-        evidence,
-        internal_matrix=correction.coverage_matrix,
-        external_coverage=state.external_coverage,
-        config=deps.config.generation,
-    )
-    if not bindings:
-        raise ValueError("answer generation requires selected Evidence")
     facets = json.dumps(
         [
             {"facet_id": item.facet_id, "description": item.description, "required": item.required}
@@ -135,12 +136,26 @@ def render_generation_prompt(
         ensure_ascii=False,
         separators=(",", ":"),
     )
+    values = {"question": correction.question, "facets": facets, "constraints": constraints}
+    fixed = deps.answer_prompt.render(
+        max_chars=ANSWER_PROMPT_CHAR_LIMIT, evidence_context="", **values
+    )
+    context_limit = min(
+        deps.config.generation.max_context_chars, ANSWER_PROMPT_CHAR_LIMIT - len(fixed)
+    )
+    context_text, bindings = build_answer_context(
+        [*correction.selected_evidence, *state.external_evidence],
+        internal_matrix=correction.coverage_matrix,
+        external_coverage=state.external_coverage,
+        config=deps.config.generation,
+        max_chars=context_limit,
+    )
+    if not bindings:
+        raise ValueError("answer generation requires selected Evidence")
     prompt = deps.answer_prompt.render(
-        max_chars=16_000,
-        question=correction.question,
-        facets=facets,
+        max_chars=ANSWER_PROMPT_CHAR_LIMIT,
         evidence_context=context_text,
-        constraints=constraints,
+        **values,
     )
     return prompt, context_text, bindings
 
@@ -170,7 +185,7 @@ def _generation_usage(
             answer_calls=1,
             input_tokens=generation.input_tokens or 0,
             output_tokens=generation.output_tokens or 0,
-            context_chars=min(len(prompt), 16_000),
+            context_chars=len(prompt),
         )
         return actual, False
     estimated = AnswerBudgetUsage(
@@ -180,7 +195,7 @@ def _generation_usage(
             reserved.output_tokens,
             max(1, (len(generation.content) + 3) // 4),
         ),
-        context_chars=min(len(prompt), 16_000),
+        context_chars=len(prompt),
     )
     return estimated, True
 
@@ -189,10 +204,14 @@ async def generate_answer_node(
     state: AnswerWorkflowState,
     deps: AnswerWorkflowDependencies,
     *,
-    constraints: str = "仅输出可由 Evidence 直接支持的结论。",
+    constraints: str | None = None,
     stage: AnswerWorkflowStage = AnswerWorkflowStage.GENERATE,
 ) -> AnswerWorkflowState:
-    prompt, _context, bindings = render_generation_prompt(state, deps, constraints=constraints)
+    prompt, _context, bindings = render_generation_prompt(
+        state,
+        deps,
+        constraints="仅输出可由 Evidence 直接支持的结论。" if constraints is None else constraints,
+    )
     manager = AnswerBudgetManager(state.budget)
     provider_output_limit = getattr(deps.llm, "max_output_tokens", None)
     reserved_output_tokens = (
@@ -204,11 +223,38 @@ async def generate_answer_node(
         answer_calls=1,
         input_tokens=4000,
         output_tokens=reserved_output_tokens,
-        context_chars=min(len(prompt), 16_000),
+        context_chars=len(prompt),
     )
     token = manager.reserve(estimate)
     if token is None:
-        raise ValueError("answer generation exceeds remaining budget")
+        digest = stable_digest({"run": state.identity.run_id, "stage": stage.value})
+        dimensions = ",".join(over_budget_dimensions(state.budget, estimate))
+        return _validated(
+            state,
+            stage=AnswerWorkflowStage.DECIDE,
+            decision=ReflectionDecision(
+                decision_id=f"answer-decision-{digest[:16]}",
+                action=ReflectionAction.CONSERVATIVE_STOP,
+                reason_code=GENERATION_BUDGET_EXHAUSTED,
+                target_facet_ids=(
+                    state.decision.target_facet_ids
+                    if state.decision is not None
+                    else state.correction.stop.missing_facet_ids
+                ),
+            ),
+            trace=_trace(
+                state,
+                stage.value,
+                "answer_generation_skipped",
+                {
+                    "reason": GENERATION_BUDGET_EXHAUSTED,
+                    "budget_dimensions": dimensions,
+                },
+                max_events=deps.config.max_trace_events,
+            ),
+        )
+    # 只有实际开始生成时才丢弃上一版，预算不足时可保留通过验证的部分结论。
+    state = _validated(state, candidate=None, evaluation=None)
     try:
         generation = await _generate_with_usage(deps.llm, prompt)
     except Exception as error:
@@ -607,12 +653,6 @@ def finalize_answer_node(
             supported=_safe_candidate(state),
             missing_facet_ids=sorted(missing),
             reason=reason,
-            internal_evidence_count=len(state.correction.state.selected_evidence),
-            external_evidence_count=len(state.external_evidence),
-            budget_summary=CombinedBudgetSummary(
-                internal=state.correction.state.budget,
-                answer=state.budget,
-            ),
         )
         if reason == "answer_generation_failed":
             stop_reason = AnswerStopReason.GENERATION_FAILED

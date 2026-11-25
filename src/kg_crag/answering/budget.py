@@ -31,16 +31,24 @@ def subtract_answer_usage(left: AnswerBudgetUsage, right: AnswerBudgetUsage) -> 
 
 
 def can_reserve_answer(ledger: AnswerBudgetLedger, requested: AnswerBudgetUsage) -> bool:
-    combined_reserved = add_answer_usage(ledger.reserved, requested)
     try:
         AnswerBudgetLedger(
             limit=ledger.limit,
             used=ledger.used,
-            reserved=combined_reserved,
+            reserved=add_answer_usage(ledger.reserved, requested),
         )
     except ValueError:
         return False
     return True
+
+
+def over_budget_dimensions(ledger: AnswerBudgetLedger, requested: AnswerBudgetUsage) -> list[str]:
+    """返回超过本轮上限的维度，供脱敏诊断。"""
+
+    used, reserved, needed, limit = map(
+        _values, (ledger.used, ledger.reserved, requested, ledger.limit)
+    )
+    return [name for name in needed if used[name] + reserved[name] + needed[name] > limit[name]]
 
 
 class AnswerBudgetManager:

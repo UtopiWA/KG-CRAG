@@ -501,5 +501,14 @@ def test_decision_table_and_conservative_answer_are_bounded() -> None:
         missing_facet_ids=[facets[0].facet_id],
         reason=blocked.reason_code,
     )
-    assert "证据边界" in conservative.answer
+    assert conservative.answer == candidate.answer + "\n以上为本轮可确认的部分结论。"
     assert conservative.claims == candidate.claims
+    assert conservative.citations == candidate.citations
+
+    unanswered = build_conservative_candidate(
+        supported=None,
+        missing_facet_ids=[facets[0].facet_id],
+        reason=blocked.reason_code,
+    )
+    assert unanswered.answer == "现有证据不足，暂时无法确认结论。"
+    assert unanswered.citations == []

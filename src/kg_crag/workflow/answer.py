@@ -35,6 +35,7 @@ from kg_crag.web import (
 )
 from kg_crag.workflow.answer_artifacts import AnswerCheckpointStore
 from kg_crag.workflow.nodes.answer import (
+    GENERATION_BUDGET_EXHAUSTED,
     AnswerWorkflowDependencies,
     check_answer_node,
     decide_answer_node,
@@ -367,6 +368,27 @@ def _can_rewrite_remediation_answer(state: AnswerWorkflowState) -> bool:
     )
 
 
+def _generation_budget_exhausted(state: AnswerWorkflowState) -> bool:
+    return state.decision is not None and state.decision.reason_code == GENERATION_BUDGET_EXHAUSTED
+
+
+async def _generate_remediation_answer(
+    state: AnswerWorkflowState,
+    deps: AnswerWorkflowDependencies,
+    store: AnswerCheckpointStore | None,
+    sequence: int,
+    *,
+    constraints: str | None = None,
+) -> tuple[AnswerWorkflowState, int]:
+    # 调用前检查点须清除上一版候选，避免恢复时将它当作本次重写的结果。
+    prepared = _update(state, stage=AnswerWorkflowStage.GENERATE, candidate=None, evaluation=None)
+    sequence = _checkpoint(store, prepared, sequence)
+    generated = await generate_answer_node(
+        state, deps, constraints=constraints, stage=AnswerWorkflowStage.REMEDIATE
+    )
+    return generated, sequence
+
+
 async def _complete_decision(
     state: AnswerWorkflowState,
     deps: AnswerWorkflowDependencies,
@@ -380,6 +402,7 @@ async def _complete_decision(
     action = state.decision.action
     if action in {ReflectionAction.ACCEPT, ReflectionAction.CONSERVATIVE_STOP}:
         return state, sequence
+    constraints = None
     if action is ReflectionAction.WEB_SEARCH:
         state = await _web_remediation(state, deps)
         sequence = _checkpoint(checkpoint_store, state, sequence)
@@ -392,14 +415,6 @@ async def _complete_decision(
             )
             sequence = _checkpoint(checkpoint_store, state, sequence)
             return state, sequence
-        state = _update(
-            state,
-            stage=AnswerWorkflowStage.GENERATE,
-            candidate=None,
-            evaluation=None,
-        )
-        sequence = _checkpoint(checkpoint_store, state, sequence)
-        state = await generate_answer_node(state, deps, stage=AnswerWorkflowStage.REMEDIATE)
     elif action is ReflectionAction.RERETRIEVE:
         state = await _reretrieve(state, deps)
         sequence = _checkpoint(checkpoint_store, state, sequence)
@@ -415,14 +430,6 @@ async def _complete_decision(
             )
             sequence = _checkpoint(checkpoint_store, state, sequence)
             return state, sequence
-        state = _update(
-            state,
-            stage=AnswerWorkflowStage.GENERATE,
-            candidate=None,
-            evaluation=None,
-        )
-        sequence = _checkpoint(checkpoint_store, state, sequence)
-        state = await generate_answer_node(state, deps, stage=AnswerWorkflowStage.REMEDIATE)
     else:
         charged = _charge_reflection(state)
         if charged is None:
@@ -434,22 +441,16 @@ async def _complete_decision(
                     retryable=False,
                 ),
             ), sequence
-        state = _update(
-            charged,
-            stage=AnswerWorkflowStage.GENERATE,
-            candidate=None,
-            evaluation=None,
+        state = charged
+        constraints = (
+            "只能使用当前上下文已经绑定的 Evidence 和 facet；可以把复合句拆成原子句，"
+            "但不得引入新的来源、facet 或 Evidence 中不存在的事实。"
         )
-        sequence = _checkpoint(checkpoint_store, state, sequence)
-        state = await generate_answer_node(
-            state,
-            deps,
-            constraints=(
-                "只能使用当前上下文已经绑定的 Evidence 和 facet；可以把复合句拆成原子句，"
-                "但不得引入新的来源、facet 或 Evidence 中不存在的事实。"
-            ),
-            stage=AnswerWorkflowStage.REMEDIATE,
-        )
+    state, sequence = await _generate_remediation_answer(
+        state, deps, checkpoint_store, sequence, constraints=constraints
+    )
+    if _generation_budget_exhausted(state):
+        return state, _checkpoint(checkpoint_store, state, sequence)
     if action in {
         ReflectionAction.WEB_SEARCH,
         ReflectionAction.RERETRIEVE,
@@ -497,24 +498,20 @@ async def _complete_decision(
             retry_number=1,
             retry_reason="abstention_or_incomplete",
         )
-        state = _update(
-            state,
-            stage=AnswerWorkflowStage.GENERATE,
-            candidate=None,
-            evaluation=None,
-        )
-        sequence = _checkpoint(checkpoint_store, state, sequence)
-        state = await generate_answer_node(
+        state, sequence = await _generate_remediation_answer(
             state,
             deps,
+            checkpoint_store,
+            sequence,
             constraints=(
                 "上次回答遗漏了已有 Evidence 能支持的内容或错误拒答。必须直接提取"
                 "当前 Evidence 中能够回答问题的事实；只能使用现有 Evidence 与 facet，"
                 "不得增加外部知识。"
             ),
-            stage=AnswerWorkflowStage.REMEDIATE,
         )
         sequence = _checkpoint(checkpoint_store, state, sequence)
+        if _generation_budget_exhausted(state):
+            return state, sequence
         if state.candidate is not None:
             state = _update(state, stage=AnswerWorkflowStage.CHECK)
             state = await check_answer_node(
@@ -605,20 +602,21 @@ async def run_grounded_answer_workflow(
                 sequence = _checkpoint(checkpoint_store, state, sequence)
                 state = await check_answer_node(state, deps, use_critic=True)
                 sequence = _checkpoint(checkpoint_store, state, sequence)
-        state = decide_answer_node(
-            state,
-            deps,
-            allow_web=allow_web,
-            internal_can_retrieve=_can_reretrieve(state, deps),
-        )
-        sequence = _checkpoint(checkpoint_store, state, sequence)
-        state, sequence = await _complete_decision(
-            state,
-            deps,
-            allow_web=allow_web,
-            checkpoint_store=checkpoint_store,
-            sequence=sequence,
-        )
+        if not _generation_budget_exhausted(state):
+            state = decide_answer_node(
+                state,
+                deps,
+                allow_web=allow_web,
+                internal_can_retrieve=_can_reretrieve(state, deps),
+            )
+            sequence = _checkpoint(checkpoint_store, state, sequence)
+            state, sequence = await _complete_decision(
+                state,
+                deps,
+                allow_web=allow_web,
+                checkpoint_store=checkpoint_store,
+                sequence=sequence,
+            )
         forced_reason = None
     else:
         state = latest.state

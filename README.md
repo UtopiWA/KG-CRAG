@@ -10,7 +10,7 @@ KG-CRAG 是面向科研文献的知识缺口感知纠错 RAG Agent。Vue 工作�
 python scripts/start_workbench.py
 ```
 
-打开 <http://127.0.0.1:7860>，从侧栏选择回放案例，或在文献库上传和预览 PDF。按 `Ctrl+C` 停止，用 `--port` 改端口。真实检索和构建使用 `--live`，具体配置见[工作台手册](docs/application.md)。
+打开 <http://127.0.0.1:7860>，点击侧栏案例可运行离线演示。文献库可上传和预览 PDF。实时提问和构建使用 `--live`，模型与索引配置见[工作台手册](docs/application.md)。按 `Ctrl+C` 停止，用 `--port` 改端口。
 
 首次使用需要 Python 3.11 或 3.12。需要构建前端时，还需 Node.js 22.12+ 和 npm。
 
@@ -44,9 +44,9 @@ ruff check .
 ruff format --check .
 mypy
 python scripts/export_model_schemas.py --check
-npm --prefix ui test
-npm --prefix ui run build
-openspec validate --all --strict
+npm.cmd --prefix ui test
+npm.cmd --prefix ui run build
+openspec.cmd validate --all --strict
 ```
 
 默认测试使用离线替身。原始论文、运行缓存和数据库卷由本地环境维护，凭据配置在本地 `.env`。

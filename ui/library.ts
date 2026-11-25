@@ -12,19 +12,18 @@ export interface LibraryDocument {
   title: string
   source: 'corpus' | 'upload'
   pdf_available: boolean
-  searchable: boolean
+  indexed: boolean
   page_count: number | null
   size_bytes: number | null
-  build_stage: Stage | null
   latest_build_id: string | null
 }
 
 export interface LibraryPage {
   items: LibraryDocument[]
   total: number
-  active_snapshot: string | null
   previous_snapshot: string | null
   build_enabled: boolean
+  index_status: 'available' | 'missing' | 'unverified'
 }
 
 export interface Build {
@@ -32,15 +31,7 @@ export interface Build {
   paper_id: string
   stage: Stage
   candidate_snapshot: string | null
-  message: string | null
   retryable: boolean
-}
-
-export interface ReaderTarget {
-  paperId: string
-  title: string
-  page: number | null
-  citation?: boolean
 }
 
 const base = '/v1/library'

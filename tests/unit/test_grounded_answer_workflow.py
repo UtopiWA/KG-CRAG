@@ -1,6 +1,7 @@
 """回答反思工作流的离线分支、预算与恢复测试。"""
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -285,7 +286,7 @@ def _deps(
         config=selected,
         llm=llm,
         answer_prompt=load_structured_prompt(
-            Path("prompts/grounded-answer-v1.txt"),
+            Path(selected.prompts.answer_path),
             placeholders={"question", "facets", "evidence_context", "constraints"},
         ),
         critic=critic,  # type: ignore[arg-type]
@@ -386,6 +387,70 @@ async def test_abstention_claim_is_regenerated_instead_of_accepted() -> None:
         item.details.get("action") for item in result.trace if item.event == "reflection_decided"
     ]
     assert decisions == ["regenerate", "accept"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow_rewrite", [False, True])
+async def test_regeneration_with_long_context(tmp_path: Path, allow_rewrite: bool) -> None:
+    correction = _correction(StopReason.SUFFICIENT, evidence=[_evidence()])
+    supported_text = "The architecture uses a skill library."
+    response = json.loads(_answer_json(supported_text))
+    response["claims"].extend(json.loads(_answer_json("暂无可安全陈述的结论。"))["claims"])
+    llm = QueueLLM([json.dumps(response, ensure_ascii=False), _answer_json(supported_text)])
+    deps = _deps(llm)
+    if not allow_rewrite:
+        budget = deps.config.budget.model_copy(update={"context_chars": 16_000})
+        deps = replace(deps, config=deps.config.model_copy(update={"budget": budget}))
+    prompt_path = tmp_path / "long-prompt.txt"
+    prompt_path.write_text(deps.answer_prompt.template + "\n" + "x" * 8100, encoding="utf-8")
+    deps = replace(
+        deps,
+        answer_prompt=load_structured_prompt(
+            prompt_path, placeholders=set(deps.answer_prompt.placeholders)
+        ),
+    )
+
+    result = await run_grounded_answer_workflow(correction, deps)
+
+    if allow_rewrite:
+        assert len(llm.calls) == 2
+        assert all(len(prompt) <= 16_000 for prompt in llm.calls)
+        assert result.budget.answer.used.context_chars == sum(map(len, llm.calls))
+        assert result.budget.answer.used.context_chars > 16_000
+        assert result.stop_reason is AnswerStopReason.ACCEPTED
+        assert result.claims[0].text == supported_text
+        return
+    assert len(llm.calls) == 1
+    assert len(llm.calls[0]) > deps.config.budget.context_chars // 2
+    assert result.stop_reason is AnswerStopReason.BUDGET_EXHAUSTED
+    assert len(result.claims) == len(result.citations) == 1
+    assert result.claims[0].text == supported_text
+    assert result.answer == f"{supported_text} [E1]\n以上为本轮可确认的部分结论。"
+    assert result.budget.answer.used.answer_calls == 1
+    assert result.budget.answer.reserved.answer_calls == 0
+    skipped = next(item for item in result.trace if item.event == "answer_generation_skipped")
+    assert skipped.details == {
+        "reason": "answer_generation_budget_exhausted",
+        "budget_dimensions": "context_chars",
+    }
+
+
+@pytest.mark.asyncio
+async def test_configured_generation_budget_is_applied_before_first_call() -> None:
+    correction = _correction(StopReason.SUFFICIENT, evidence=[_evidence()])
+    llm = QueueLLM([])
+    deps = _deps(llm)
+    budget = deps.config.budget.model_copy(update={"answer_calls": 0})
+    deps = replace(deps, config=deps.config.model_copy(update={"budget": budget}))
+
+    result = await run_grounded_answer_workflow(correction, deps)
+
+    assert llm.calls == []
+    assert result.stop_reason is AnswerStopReason.BUDGET_EXHAUSTED
+    assert result.budget.answer.limit.answer_calls == 0
+    assert result.budget.answer.used.answer_calls == 0
+    skipped = next(item for item in result.trace if item.event == "answer_generation_skipped")
+    assert skipped.details["budget_dimensions"] == "answer_calls"
 
 
 @pytest.mark.asyncio

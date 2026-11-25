@@ -14,27 +14,18 @@ def build_conservative_candidate(
     external_evidence_count: int = 0,
     budget_summary: CombinedBudgetSummary | None = None,
 ) -> GroundedAnswerCandidate:
-    claims = list(supported.claims) if supported else []
-    citations = list(supported.citations) if supported else []
-    supported_text = (
-        supported.answer if supported and supported.claims else "暂无可安全陈述的结论。"
-    )
-    missing = "、".join(sorted(missing_facet_ids)) or "无可确认的完整证据范围"
-    budget_text = ""
-    if budget_summary is not None:
-        answer_usage = budget_summary.answer.used
-        budget_text = (
-            f" 阶段用量: model_calls={answer_usage.answer_calls + answer_usage.critic_calls}, "
-            f"web_calls={answer_usage.web_calls}, "
-            f"tokens={answer_usage.input_tokens + answer_usage.output_tokens}。"
+    """返回可验证结论和简短边界。保留旧调用参数以兼容既有调用者。"""
+
+    del reason, internal_evidence_count, external_evidence_count, budget_summary
+    if supported is not None and supported.claims:
+        answer = f"{supported.answer}\n以上为本轮可确认的部分结论。"
+        return GroundedAnswerCandidate(
+            answer=answer if len(answer) <= 12_000 else supported.answer,
+            claims=list(supported.claims),
+            citations=list(supported.citations),
+            confidence=min(supported.confidence, 0.5),
         )
-    answer = (
-        f"{supported_text}\n证据边界: {missing}。停止原因: {reason}。"
-        f"内部证据={internal_evidence_count}，外部证据={external_evidence_count}。{budget_text}"
+    notice = (
+        "现有证据不足，暂时无法确认结论。" if missing_facet_ids else "本轮暂未得到可验证的结论。"
     )
-    return GroundedAnswerCandidate(
-        answer=answer,
-        claims=claims,
-        citations=citations,
-        confidence=min(supported.confidence, 0.5) if supported else 0.0,
-    )
+    return GroundedAnswerCandidate(answer=notice, confidence=0.0)

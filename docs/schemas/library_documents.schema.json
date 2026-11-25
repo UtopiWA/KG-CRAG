@@ -25,6 +25,11 @@
           "default": null,
           "title": "Build Stage"
         },
+        "indexed": {
+          "default": false,
+          "title": "Indexed",
+          "type": "boolean"
+        },
         "latest_build_id": {
           "anyOf": [
             {
@@ -121,6 +126,16 @@
     "build_enabled": {
       "title": "Build Enabled",
       "type": "boolean"
+    },
+    "index_status": {
+      "default": "missing",
+      "enum": [
+        "available",
+        "missing",
+        "unverified"
+      ],
+      "title": "Index Status",
+      "type": "string"
     },
     "items": {
       "items": {

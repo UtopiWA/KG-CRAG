@@ -20,6 +20,9 @@ from kg_crag.models.domain import Evidence, EvidenceSourceType, RetrievalStrateg
 from kg_crag.models.foundation import ErrorDetail, TraceEvent
 from kg_crag.models.rag import ClaimType
 
+ANSWER_PROMPT_CHAR_LIMIT = 16_000
+ANSWER_STAGE_CONTEXT_CHAR_LIMIT = 36_000
+
 
 class WebSourceType(StrEnum):
     PAPER_SITE = "paper_site"
@@ -232,7 +235,7 @@ class AnswerBudgetUsage(StrictModel):
     input_tokens: int = Field(default=0, ge=0, le=12_000)
     output_tokens: int = Field(default=0, ge=0, le=12_000)
     web_results: int = Field(default=0, ge=0, le=5)
-    context_chars: int = Field(default=0, ge=0, le=16_000)
+    context_chars: int = Field(default=0, ge=0, le=ANSWER_STAGE_CONTEXT_CHAR_LIMIT)
     external_context_chars: int = Field(default=0, ge=0, le=8_000)
     latency_ms: int = Field(default=0, ge=0, le=3_600_000)
 
@@ -254,7 +257,9 @@ class AnswerBudgetLimit(AnswerBudgetUsage):
     input_tokens: int = Field(default=8800, ge=0, le=12_000)
     output_tokens: int = Field(default=3200, ge=0, le=12_000)
     web_results: int = Field(default=5, ge=0, le=5)
-    context_chars: int = Field(default=16_000, ge=1, le=16_000)
+    context_chars: int = Field(
+        default=ANSWER_STAGE_CONTEXT_CHAR_LIMIT, ge=1, le=ANSWER_STAGE_CONTEXT_CHAR_LIMIT
+    )
     external_context_chars: int = Field(default=8000, ge=0, le=8000)
     latency_ms: int = Field(default=30_000, ge=1, le=3_600_000)
 

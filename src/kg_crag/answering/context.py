@@ -106,6 +106,7 @@ def build_answer_context(
     external_coverage: list[ExternalFacetCoverage],
     config: AnswerGenerationConfig,
     citation_ids: set[str] | None = None,
+    max_chars: int | None = None,
 ) -> tuple[str, list[BoundEvidence]]:
     """在总字符上限内选择 Evidence，并可按原编号只保留已引用条目。
 
@@ -117,6 +118,9 @@ def build_answer_context(
     blocks: list[str] = []
     selected: list[BoundEvidence] = []
     used = 0
+    context_limit = (
+        config.max_context_chars if max_chars is None else min(config.max_context_chars, max_chars)
+    )
     matched_external_ids = {item.evidence_id for item in external_coverage if item.matched}
     eligible = [
         item
@@ -135,7 +139,7 @@ def build_answer_context(
             f"[{citation_id}] source={location} external={str(item.external).lower()} "
             f"facets={','.join(facets) or 'none'}{title_field}\n"
         )
-        remaining = config.max_context_chars - used - len(header)
+        remaining = context_limit - used - len(header)
         if remaining <= 0:
             break
         content = item.content[: min(config.max_chars_per_evidence, remaining)]
@@ -145,7 +149,7 @@ def build_answer_context(
         blocks.append(block)
         selected.append(BoundEvidence(citation_id, item.model_copy(deep=True), facets, content))
         used += len(block) + 2
-        if used >= config.max_context_chars:
+        if used >= context_limit:
             break
     return "\n\n".join(blocks), selected
 

@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import shutil
+import sqlite3
 import uuid
 from collections.abc import AsyncIterable
 from contextlib import suppress
@@ -29,6 +30,7 @@ from kg_crag.models import ApplicationErrorCode
 from kg_crag.models.domain import StrictModel
 from kg_crag.models.library import (
     BuildStage,
+    IndexStatus,
     LibraryActivation,
     LibraryBuild,
     LibraryDocument,
@@ -57,6 +59,7 @@ class LibraryOverview:
     documents: list[LibraryDocument]
     current: LibrarySnapshot | None
     previous: LibrarySnapshot | None
+    index_status: IndexStatus
 
 
 def _error(
@@ -133,11 +136,15 @@ class LibraryService:
         atomic_write(self.root / "jobs" / f"{job.build_id}.json", stable_json_bytes(job))
 
     def _overview(self) -> LibraryOverview:
+        active = None
+        index_status: IndexStatus
         try:
-            current = self._current()
-        except (KGCRAGError, OSError, ValueError, KeyError):
+            active = self._active()
+            current = active.current if active else self.indexer.baseline()
+            index_status = "available" if current else "missing"
+        except (KGCRAGError, OSError, ValueError, KeyError, sqlite3.Error):
             current = None
-        active = self._active()
+            index_status = "unverified"
         documents = [item[0] for item in self._legacy().values()]
         for item in self._upload_records():
             pdf = self.root / "pdf" / f"{item.sha256}.pdf"
@@ -153,6 +160,7 @@ class LibraryService:
         items = [
             item.model_copy(
                 update={
+                    "indexed": item.paper_id in versions,
                     "searchable": self.settings.enable_live_query and item.paper_id in versions,
                     "build_stage": latest_jobs[item.paper_id].stage
                     if item.paper_id in latest_jobs
@@ -164,7 +172,7 @@ class LibraryService:
             )
             for item in sorted(documents, key=lambda item: (item.source != "upload", item.title))
         ]
-        return LibraryOverview(items, current, active.previous if active else None)
+        return LibraryOverview(items, current, active.previous if active else None, index_status)
 
     async def list(self, offset: int, limit: int) -> LibraryDocuments:
         overview = await asyncio.to_thread(self._overview)
@@ -172,6 +180,7 @@ class LibraryService:
             items=overview.documents[offset : offset + limit],
             total=len(overview.documents),
             build_enabled=self.settings.enable_live_query,
+            index_status=overview.index_status,
             active_snapshot=overview.current.snapshot_id if overview.current else None,
             previous_snapshot=overview.previous.snapshot_id if overview.previous else None,
         )

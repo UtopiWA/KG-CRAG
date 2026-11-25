@@ -23,6 +23,11 @@
       "default": null,
       "title": "Build Stage"
     },
+    "indexed": {
+      "default": false,
+      "title": "Indexed",
+      "type": "boolean"
+    },
     "latest_build_id": {
       "anyOf": [
         {

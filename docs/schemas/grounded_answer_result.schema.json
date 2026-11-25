@@ -257,8 +257,8 @@
           "type": "integer"
         },
         "context_chars": {
-          "default": 16000,
-          "maximum": 16000,
+          "default": 36000,
+          "maximum": 36000,
           "minimum": 1,
           "title": "Context Chars",
           "type": "integer"
@@ -335,7 +335,7 @@
         },
         "context_chars": {
           "default": 0,
-          "maximum": 16000,
+          "maximum": 36000,
           "minimum": 0,
           "title": "Context Chars",
           "type": "integer"

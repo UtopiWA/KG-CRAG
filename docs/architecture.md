@@ -11,7 +11,7 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 | 能力 | 路径与职责 |
 |---|---|
-| 工作台 | `ui/` 包含 Vue、PDF.js 阅读器和 Vite 配置；`scripts/start_workbench.py` 在单端口运行本地工作台。 |
+| 工作台 | `ui/` 包含 Vue、检索摘要和独立 PDF.js 阅读页。详细 Trace 由 API 提供。`scripts/start_workbench.py` 在单端口运行本地工作台。 |
 | API 与应用 | `src/kg_crag/api/` 提供 HTTP 边界；`application/` 装配实时、回放与文献库，管理任务及活动快照。 |
 | 公共契约 | `models/` 定义严格模型，`docs/schemas/` 保存 JSON Schema。 |
 | 摄取与索引 | `ingestion/` 获取、解析、清洗和切分论文；`indexing/` 校验已发布 Chunk、规划及构建索引。 |
