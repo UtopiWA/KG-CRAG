@@ -10,7 +10,7 @@ import {
   createConversation, deleteConversation, describeError, fetchReadiness, getConversation,
   listConversations, postQuery, RequestError,
 } from './api'
-import type { ConversationSummary, QueryResult, Readiness } from './api'
+import type { ConversationSummary, QueryResult, QueryUpdate, Readiness } from './api'
 import { answerParts, citationGroups, citationHref, citationPosition } from './reading'
 
 interface Turn {
@@ -19,6 +19,8 @@ interface Turn {
   state: 'waiting' | 'answered' | 'failed' | 'stopped' | 'remote'
   result?: QueryResult
   error?: RequestError
+  stage?: string
+  streamedText?: string
 }
 
 const suggestions = [
@@ -26,6 +28,12 @@ const suggestions = [
   { icon: ListTree, label: '比较研究方法', question: 'CAMEL 和 MetaGPT 如何组织多智能体协作？' },
   { icon: Search, label: '查找实验依据', question: 'AgentBench 主要评估智能体的哪些能力？' },
 ]
+const stageLabels = {
+  preparing: '正在理解问题…',
+  retrieving: '正在查找和筛选证据…',
+  answering: '正在生成回答…',
+  checking: '正在检查回答和引用…',
+}
 
 const view = ref<'chat' | 'library'>('chat')
 const draft = ref('')
@@ -188,7 +196,10 @@ function stop() {
   if (!pending) return
   pending.controller.abort()
   const turn = turns.value.find(item => item.id === pending?.id)
-  if (turn) turn.state = 'stopped'
+  if (turn) {
+    turn.state = 'stopped'
+    turn.streamedText = undefined
+  }
   pending = undefined
   composer.value?.focus()
 }
@@ -236,13 +247,20 @@ async function submit(question: string) {
       question,
       conversation_id: conversationId.value,
       allow_web: allowWeb.value,
-    }, controller.signal)
+    }, controller.signal, (event: QueryUpdate) => {
+      if (pending?.id !== id) return
+      if (event.type === 'stage') turn.stage = stageLabels[event.stage]
+      else turn.streamedText = (turn.streamedText ?? '') + event.text
+      scrollToLatest()
+    })
     if (pending?.id !== id) return
     turn.result = result
+    turn.streamedText = undefined
     turn.state = 'answered'
   } catch (error) {
     if (pending?.id !== id) return
     turn.state = 'failed'
+    turn.streamedText = undefined
     turn.error = error instanceof RequestError ? error : new RequestError('问答请求未完成。', 'unknown')
   } finally {
     if (pending?.id === id) {
@@ -318,7 +336,10 @@ function onComposerKey(event: KeyboardEvent) {
               <span class="assistant-icon"><Boxes :size="18" /></span>
               <div class="assistant-content">
                 <div class="answer-label"><strong>KG-CRAG</strong></div>
-                <p v-if="turn.state === 'waiting'" class="status-message" role="status">正在检索并检查证据…</p>
+                <template v-if="turn.state === 'waiting'">
+                  <p v-if="turn.streamedText" class="answer-text">{{ turn.streamedText }}</p>
+                  <p v-else class="status-message" role="status">{{ turn.stage ?? '正在准备问答…' }}</p>
+                </template>
                 <p v-else-if="turn.state === 'stopped'" class="status-message">已停止此请求。</p>
                 <p v-else-if="turn.state === 'remote'" class="status-message">上次请求仍在处理，请稍后重新打开对话。</p>
                 <div v-else-if="turn.error" class="error-message" role="alert">

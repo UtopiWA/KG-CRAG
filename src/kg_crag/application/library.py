@@ -8,7 +8,7 @@ import json
 import shutil
 import sqlite3
 import uuid
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -170,7 +170,15 @@ class LibraryService:
                     else None,
                 }
             )
-            for item in sorted(documents, key=lambda item: (item.source != "upload", item.title))
+            for item in sorted(
+                documents,
+                key=lambda item: (
+                    item.paper_id not in versions,
+                    item.source != "upload",
+                    item.title.casefold(),
+                    item.paper_id,
+                ),
+            )
         ]
         return LibraryOverview(items, current, active.previous if active else None, index_status)
 
@@ -485,6 +493,40 @@ class LibraryService:
         if persist:
             atomic_write(self.root / "active.json", stable_json_bytes(active))
         self.application.replace_live_query(candidate)
+
+    async def resolve_existing_papers(self, paper_ids: Sequence[str]) -> tuple[RawPaperInput, ...]:
+        if not 1 <= len(paper_ids) <= 20 or len(set(paper_ids)) != len(paper_ids):
+            raise ValueError("select one to twenty distinct papers")
+        return await asyncio.to_thread(
+            lambda: tuple(self._input(paper_id) for paper_id in paper_ids)
+        )
+
+    async def expand_index(
+        self, raw: Sequence[RawPaperInput], stage: Callable[[BuildStage], None]
+    ) -> LibrarySnapshot:
+        """为本地批任务复用候选构建和启用，保留当前快照作为回退。"""
+        async with self._changes:
+            if self._build is not None and not self._build.done():
+                raise _error(ApplicationErrorCode.CONFLICT, "已有构建任务。", 409)
+            base = await asyncio.to_thread(self._current)
+            config_hash = self.indexer.configuration_hash()
+
+            def advance(next_stage: BuildStage) -> None:
+                self._space_check()
+                stage(next_stage)
+
+            candidate = await self.indexer.build_many(raw, base, advance)
+            if candidate == base:
+                return candidate
+            if self.indexer.configuration_hash() != config_hash or self._current() != base:
+                raise _error(ApplicationErrorCode.CONFLICT, "构建期间基准或配置已变化。", 409)
+            self._space_check()
+            atomic_write(
+                self.root / "snapshots" / f"{candidate.snapshot_id}.json",
+                stable_json_bytes(candidate),
+            )
+            await self._load_active(ActiveIndex(current=candidate, previous=base), persist=True)
+            return candidate
 
     async def activate(self, snapshot_id: str) -> LibraryActivation:
         if not self.settings.enable_live_query:

@@ -117,12 +117,13 @@ class RetryableQueueLLM(QueueLLM):
 
 
 class StubCritic:
-    def __init__(self) -> None:
+    def __init__(self, *, localized: bool = True) -> None:
         self.prompt = load_structured_prompt(
             Path("prompts/answer-critic-v2.txt"),
             placeholders={"question", "claims", "evidence_context", "facets", "conflicts"},
         )
         self.calls = 0
+        self.localized = localized
 
     async def evaluate(self, **values: object) -> list[AnswerFinding]:
         self.calls += 1
@@ -132,7 +133,7 @@ class StubCritic:
             AnswerFinding(
                 code=AnswerCheckCode.UNSUPPORTED,
                 reason="claim is broader than excerpt",
-                claim_ids=[claim.claim_id],
+                claim_ids=[claim.claim_id] if self.localized else [],
                 citation_ids=claim.citation_ids,
                 facet_ids=claim.facet_ids,
             )
@@ -347,14 +348,79 @@ async def test_disabled_workflow_returns_conservative_result_without_calls() -> 
 @pytest.mark.asyncio
 async def test_generation_failure_is_classified_without_exposing_raw_response() -> None:
     correction = _correction(StopReason.SUFFICIENT, evidence=[_evidence()])
-    result = await run_grounded_answer_workflow(correction, _deps(QueueLLM(["not-json"])))
+    llm = QueueLLM(["not-json", "still-not-json"])
+    result = await run_grounded_answer_workflow(correction, _deps(llm))
 
     assert result.stop_reason is AnswerStopReason.GENERATION_FAILED
     assert result.errors[-1].context == {"failure_category": "invalid_json"}
     failure = next(item for item in result.trace if item.event == "answer_generation_failed")
     assert failure.details["failure_category"] == "invalid_json"
     assert failure.details["usage_estimated"] is True
+    assert len(llm.calls) == 2
+    assert result.budget.answer.used.answer_calls == 2
     assert "not-json" not in result.model_dump_json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["invalid_json", "invalid_schema", "duplicate_identifier"])
+async def test_sufficient_evidence_gets_one_structured_repair(failure: str) -> None:
+    correction = _correction(StopReason.SUFFICIENT, evidence=[_evidence()])
+    malformed = json.loads(_answer_json())
+    if failure == "invalid_schema":
+        malformed["claims"][0]["citation_ids"] = []
+        malformed["claims"][0]["facet_ids"] = []
+    elif failure == "duplicate_identifier":
+        malformed["claims"].append(malformed["claims"][0])
+    raw = "{incomplete" if failure == "invalid_json" else json.dumps(malformed)
+    llm = QueueLLM([raw, _answer_json()])
+    search = MockSearchProvider([])
+    result = await run_grounded_answer_workflow(correction, _deps(llm, search=search))
+    retry = next(item for item in result.trace if item.event == "answer_generation_retry_scheduled")
+    assert retry.details["retry_reason"] == failure
+    assert result.stop_reason is AnswerStopReason.ACCEPTED
+    assert result.citations[0].evidence_id == "ev-1"
+    assert result.budget.internal.used.retrieval_rounds == 1
+    assert search.calls == []
+    assert len(llm.calls) == 2
+    assert "简短且合法的 JSON" in llm.calls[1]
+
+
+@pytest.mark.asyncio
+async def test_structured_repair_obeys_generation_budget() -> None:
+    correction = _correction(StopReason.SUFFICIENT, evidence=[_evidence()])
+    llm = QueueLLM(["{incomplete"])
+    deps = _deps(llm)
+    budget = deps.config.budget.model_copy(update={"answer_calls": 1})
+    result = await run_grounded_answer_workflow(
+        correction, replace(deps, config=deps.config.model_copy(update={"budget": budget}))
+    )
+    assert result.stop_reason is AnswerStopReason.GENERATION_FAILED
+    assert len(llm.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("localized", [True, False])
+async def test_failed_rewrite_only_recovers_verifiable_checked_claims(localized: bool) -> None:
+    correction = _correction(StopReason.SUFFICIENT, evidence=[_evidence()])
+    llm = QueueLLM([_two_claim_answer_json(), "{invalid rewrite"])
+    critic = StubCritic(localized=localized)
+    deps = _deps(llm, critic=critic)
+    config = deps.config.model_copy(
+        update={"critic": deps.config.critic.model_copy(update={"enabled": True})}
+    )
+    result = await run_grounded_answer_workflow(correction, replace(deps, config=config))
+
+    assert result.stop_reason is AnswerStopReason.GENERATION_FAILED
+    assert result.evaluation is not None and result.evaluation.critic_used
+    assert not result.evaluation.acceptable
+    assert "Broad unsupported claim." not in result.answer
+    assert [item.text for item in result.claims] == (
+        ["It uses a skill library."] if localized else []
+    )
+    assert [item.evidence_id for item in result.citations] == (["ev-1"] if localized else [])
+    assert len(llm.calls) == 2
+    assert critic.calls == 1
+    assert any(item.event == "checked_draft_restored_for_fallback" for item in result.trace)
 
 
 @pytest.mark.asyncio
@@ -687,7 +753,10 @@ async def test_critic_can_trigger_exactly_one_bounded_regeneration() -> None:
 
 
 @pytest.mark.asyncio
-async def test_critic_evidence_gap_can_trigger_web_without_second_critic_call() -> None:
+@pytest.mark.parametrize("valid_remediation", [True, False])
+async def test_critic_evidence_gap_can_trigger_web_without_second_critic_call(
+    valid_remediation: bool,
+) -> None:
     """Critic 指出的来源缺口应进入 Web，最终检查不得因重复 Critic 超预算。"""
 
     correction = _correction(StopReason.SUFFICIENT, evidence=[_evidence()])
@@ -712,11 +781,12 @@ async def test_critic_evidence_gap_can_trigger_web_without_second_critic_call() 
         enabled=True,
         web=WebSearchConfig(enabled=True, provider="mock"),
     )
+    replacement = _answer_json("Skill library.") if valid_remediation else "{invalid"
 
     result = await run_grounded_answer_workflow(
         correction,
         _deps(
-            QueueLLM([_two_claim_answer_json(), _answer_json("Skill library.")]),
+            QueueLLM([_two_claim_answer_json(), replacement]),
             config=config,
             search=search,
             critic=critic,
@@ -724,7 +794,14 @@ async def test_critic_evidence_gap_can_trigger_web_without_second_critic_call() 
         allow_web=True,
     )
 
-    assert result.stop_reason is AnswerStopReason.ACCEPTED
+    expected = (
+        AnswerStopReason.ACCEPTED if valid_remediation else AnswerStopReason.GENERATION_FAILED
+    )
+    assert result.stop_reason is expected
+    if not valid_remediation:
+        assert not result.claims
+        assert not result.citations
+        assert not any(item.event == "checked_draft_restored_for_fallback" for item in result.trace)
     assert result.used_external is True
     assert critic.calls == 1
     assert len(search.calls) == 1

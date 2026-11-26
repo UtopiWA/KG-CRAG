@@ -13,7 +13,7 @@ from typing import Annotated, TypeVar
 
 from fastapi import FastAPI, Path, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import RequestResponseEndpoint
 
@@ -25,6 +25,7 @@ from kg_crag.api.conversations import (
 )
 from kg_crag.api.library import create_library_router
 from kg_crag.api.origin import require_same_origin
+from kg_crag.api.query_stream import stream_query
 from kg_crag.application import (
     ApplicationService,
     ApplicationServiceError,
@@ -248,6 +249,32 @@ def create_app(
                 ),
             )
         return await with_timeout(runtime_service.query(payload, request_id=_request_id(request)))
+
+    @application.post("/v1/queries/stream", tags=["query"], response_class=StreamingResponse)
+    async def query_stream(payload: QueryRequest, request: Request) -> StreamingResponse:
+        if payload.mode != "live":
+            raise ApplicationServiceError(
+                ApplicationErrorCode.VALIDATION, "流式查询仅支持实时模式。", status_code=422
+            )
+        require_same_origin(request)
+        request_id = _request_id(request)
+
+        async def run() -> QueryResponse:
+            if payload.conversation_id is not None:
+                return await query_conversation(
+                    conversation_store,
+                    runtime_service,
+                    payload,
+                    request_id=request_id,
+                    rewriter=rewriter,
+                )
+            return await with_timeout(runtime_service.query(payload, request_id=request_id))
+
+        return StreamingResponse(
+            stream_query(run, active_queries, payload.conversation_id),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
 
     @application.get(
         "/v1/documents/{paper_id}",

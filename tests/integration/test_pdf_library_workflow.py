@@ -165,8 +165,8 @@ def test_library_reports_snapshot_membership_in_replay(
     library = _library(tmp_path)
     app = create_app(settings=library.settings, service=library.application, library=library)
     with TestClient(app) as client:
-        indexed = _upload(client, _pdf("Indexed paper", "indexed marker"))
-        other = _upload(client, _pdf("Other paper", "other marker"))
+        indexed = _upload(client, _pdf("Z indexed paper", "indexed marker"))
+        other = _upload(client, _pdf("A other paper", "other marker"))
         assert client.get(f"{LIBRARY}/documents").json()["index_status"] == "missing"
 
         baseline = LibrarySnapshot(
@@ -182,6 +182,10 @@ def test_library_reports_snapshot_membership_in_replay(
         assert payload["index_status"] == "available"
         assert payload["active_snapshot"] == baseline.snapshot_id
         assert not payload["build_enabled"]
+        first_page = client.get(f"{LIBRARY}/documents", params={"limit": 1}).json()
+        second_page = client.get(f"{LIBRARY}/documents", params={"offset": 1, "limit": 1}).json()
+        assert [item["paper_id"] for item in first_page["items"]] == [indexed]
+        assert [item["paper_id"] for item in second_page["items"]] == [other]
         items = {item["paper_id"]: item for item in payload["items"]}
         assert items[indexed]["indexed"] and not items[indexed]["searchable"]
         assert items[other]["indexed"] is False

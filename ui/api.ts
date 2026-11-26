@@ -125,7 +125,64 @@ export async function apiRequest<T>(
   }
 }
 
-export function postQuery(input: QueryInput, signal: AbortSignal) {
+export type QueryUpdate =
+  | { type: 'stage'; stage: 'preparing' | 'retrieving' | 'answering' | 'checking' }
+  | { type: 'delta'; text: string }
+
+async function readQueryStream(
+  init: RequestInit, signal: AbortSignal, update: (event: QueryUpdate) => void,
+): Promise<QueryResult> {
+  const deadline = AbortSignal.timeout(125_000)
+  const invalid = () => new RequestError('问答连接提前结束，请稍后重试。', 'invalid_response', true)
+  try {
+    const response = await fetch('/v1/queries/stream', {
+      ...init, signal: AbortSignal.any([signal, deadline]),
+    })
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null)
+      const error = payload?.schema_version === 'v1' ? payload.error : null
+      const code = typeof error?.code === 'string' ? error.code : 'invalid_response'
+      throw new RequestError(describeError(code), code, error?.retryable === true || response.status >= 500)
+    }
+    if (!response.body) throw invalid()
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+    let pending = ''
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const lines = (pending + value).split('\n')
+        pending = lines.pop() ?? ''
+        if (pending.length > 250_000) throw invalid()
+        for (const line of lines) {
+          if (!line) continue
+          if (line.length > 250_000) throw invalid()
+          const event = JSON.parse(line)
+          if (!event || typeof event !== 'object') throw invalid()
+          if (event.type === 'result' && typeof event.result?.answer === 'string') return event.result
+          if (event.type === 'error' && typeof event.code === 'string') {
+            throw new RequestError(describeError(event.code), event.code, event.retryable === true)
+          }
+          if ((event.type === 'stage' && typeof event.stage === 'string') ||
+              (event.type === 'delta' && typeof event.text === 'string')) update(event)
+        }
+      }
+      throw invalid()
+    } finally {
+      await reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
+  } catch (error) {
+    if (signal.aborted || error instanceof RequestError) throw error
+    if (deadline.aborted) throw new RequestError(errorMessages.timeout, 'timeout', true)
+    if (error instanceof SyntaxError) throw invalid()
+    throw new RequestError('暂时无法连接服务。', 'unavailable', true)
+  }
+}
+
+export function postQuery(
+  input: QueryInput, signal: AbortSignal, update?: (event: QueryUpdate) => void,
+) {
   const body = {
     question: input.question.trim(),
     mode: 'live',
@@ -133,12 +190,13 @@ export function postQuery(input: QueryInput, signal: AbortSignal) {
     include_trace: false,
     conversation_id: input.conversation_id,
   }
-  return apiRequest<QueryResult>('/v1/queries', {
+  const init = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal,
-  })
+  }
+  return update ? readQueryStream(init, signal, update) : apiRequest<QueryResult>('/v1/queries', init)
 }
 
 export function fetchReadiness() {

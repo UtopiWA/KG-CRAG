@@ -23,6 +23,7 @@ def parse_args() -> argparse.Namespace:
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--pilot", action="store_true", help="验证固定 pilot (默认)")
     selection.add_argument("--all", action="store_true", help="验证完整 raw 语料")
+    selection.add_argument("--paper-id", action="append", help="仅验证指定论文，可重复")
     parser.add_argument("--config", type=Path, default=PROJECT_ROOT / "configs/default.yaml")
     parser.add_argument("--interim-root", type=Path)
     parser.add_argument("--processed-root", type=Path)
@@ -39,6 +40,12 @@ def main() -> int:
     )
     if args.all:
         selected = raw
+    elif args.paper_id:
+        by_id = {item.paper_id: item for item in raw}
+        if set(args.paper_id) - by_id.keys():
+            print("selected paper ID is missing from the raw corpus")
+            return 1
+        selected = [by_id[paper_id] for paper_id in dict.fromkeys(args.paper_id)]
     else:
         selected = resolve_pilot_inputs(
             load_pilot_manifest(PROJECT_ROOT / config.paths.pilot_manifest), raw

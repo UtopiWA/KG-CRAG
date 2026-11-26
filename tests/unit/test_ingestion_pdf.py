@@ -8,6 +8,9 @@ import pytest
 
 from kg_crag.errors import KGCRAGError
 from kg_crag.ingestion.base import DocumentParser, MockDocumentParser
+from kg_crag.ingestion.chunking import chunk_document
+from kg_crag.ingestion.cleaning import clean_document
+from kg_crag.ingestion.config import ChunkingConfig, CleaningConfig
 from kg_crag.ingestion.pdf import PyMuPDFParser, _block_kind, _overlap_exists, _RawBlock
 from kg_crag.models import BlockKind, ParseRequest
 
@@ -138,6 +141,41 @@ def test_coordinates_are_rounded_and_sections_are_stable(tmp_path: Path) -> None
         for block in page.blocks
         for value in (block.bbox.x0, block.bbox.y0, block.bbox.x1, block.bbox.y1)
     )
+
+
+def test_grid_columns_and_caption_regions_are_indexable(tmp_path: Path) -> None:
+    path = tmp_path / "table-and-figure.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=600, height=800)
+        page.insert_text((54, 45), "Table 1: Task results", fontsize=11)
+        for x in (55, 160, 260):
+            page.draw_line((x, 65), (x, 155))
+        for y in (65, 95, 125, 155):
+            page.draw_line((55, y), (260, y))
+        for row, values in enumerate([("Model", "Score"), ("Alpha", "90"), ("Beta", "84")]):
+            for x, value in zip((65, 170), values, strict=True):
+                page.insert_text((x, 85 + row * 30), value, fontsize=11)
+        pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 20, 20), False)
+        pixmap.clear_with(120)
+        page.insert_image(pymupdf.Rect(58, 230, 243, 300), stream=pixmap.tobytes("png"))
+        page.insert_text((60, 321), "Figure 2: Overview of run stages", fontsize=11)
+        page.insert_text((60, 500), "Figure 3: Caption without a matching region", fontsize=11)
+        pdf.save(path)
+
+    parsed = PyMuPDFParser().parse(path, _request(path.read_bytes()))
+    table, image, unmatched = parsed.pages[0].structures
+    assert table.columns == ["Model", "Score"]
+    assert table.rows == [["Alpha", "90"], ["Beta", "84"]]
+    assert table.caption == "Table 1: Task results"
+    assert table.bbox is not None
+    assert image.caption == "Figure 2: Overview of run stages"
+    assert image.bbox is not None and image.bbox.y1 == 300
+    assert unmatched.bbox is None and unmatched.caption_bbox is not None
+    assert any("Model: Alpha; Score: 90" in block.text for block in parsed.pages[0].blocks)
+    cleaned = clean_document(parsed, CleaningConfig())
+    assert cleaned.pages[0].structures == parsed.pages[0].structures
+    chunks = chunk_document(cleaned, ChunkingConfig(), processing_version="v2")
+    assert any("Alpha" in chunk.text and "Score" in chunk.text for chunk in chunks.chunks)
 
 
 def test_complex_layout_emits_controlled_warnings(tmp_path: Path) -> None:

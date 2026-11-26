@@ -12,9 +12,9 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 | 能力 | 路径与职责 |
 |---|---|
 | 工作台 | `ui/` 包含 Vue、检索摘要和独立 PDF.js 阅读页。详细 Trace 由 API 提供。`scripts/start_workbench.py` 在单端口运行本地工作台。 |
-| API 与应用 | `src/kg_crag/api/` 提供 HTTP 边界。调度和持久化位于 `application/`，包括实时、回放、文献库和会话追问。 |
+| API 与应用 | `src/kg_crag/api/` 提供普通查询、NDJSON 查询流及其他 HTTP 接口。调度和持久化位于 `application/`，包括实时、回放、文献库、会话记忆和追问改写。 |
 | 公共契约 | `models/` 定义严格模型，`docs/schemas/` 保存 JSON Schema。 |
-| 摄取与索引 | `ingestion/` 获取、解析、清洗和切分论文；`indexing/` 校验已发布 Chunk、规划及构建索引。 |
+| 摄取与索引 | `ingestion/` 获取、解析、清洗和切分论文，`pdf_layout.py` 处理表格与图注；`indexing/` 校验已发布 Chunk，规划和构建索引。工作台支持单篇构建和本地批量启用。 |
 | 检索与存储 | `retrieval/` 实现 Dense、BM25、融合、重排及图检索；`vector_store/`、`sparse_store/`、`graph_store/` 隔离后端。 |
 | 证据充分性与 Agent | `correction/` 定义 facet、覆盖、动作和预算；`workflow/` 使用固定状态图及结构化条件边。 |
 | 回答、图和外部证据 | `generation/`、`answering/` 管理上下文、回答与引用；`graph/` 管理事实及来源；`web/` 管理受控 Web Evidence。 |

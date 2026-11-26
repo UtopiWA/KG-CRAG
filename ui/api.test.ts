@@ -30,6 +30,37 @@ test('错误只展示固定提示，忽略响应中的原始内容和请求标�
   )
 })
 
+test('分块读取流式阶段和正文，只有终结结果才完成查询', async (context) => {
+  const encoder = new TextEncoder()
+  const segments = [
+    '{"type":"stage","stage":"ret',
+    'rieving"}\n{"type":"delta","text":"论',
+    '文"}\n{"type":"result","result":{"answer":"论文"}}\n',
+  ]
+  context.mock.method(globalThis, 'fetch', async (path: string) => {
+    assert.equal(path, '/v1/queries/stream')
+    return new Response(new ReadableStream({
+      start(controller) {
+        for (const segment of segments) controller.enqueue(encoder.encode(segment))
+        controller.close()
+      },
+    }))
+  })
+  const events: unknown[] = []
+  const result = await postQuery(
+    { question: '问题', allow_web: false },
+    new AbortController().signal,
+    event => events.push(event),
+  )
+  assert.deepEqual(events, [{ type: 'stage', stage: 'retrieving' }, { type: 'delta', text: '论文' }])
+  assert.equal(result.answer, '论文')
+  segments.pop()
+  await assert.rejects(
+    postQuery({ question: '问题', allow_web: false }, new AbortController().signal, () => {}),
+    { code: 'invalid_response' },
+  )
+})
+
 test('未识别的错误码与文件大小限制使用固定提示', async (context) => {
   context.mock.method(globalThis, 'fetch', async (_path: string, _options: RequestInit) => Response.json({
     schema_version: 'v1', error: { code: '__proto__', message: 'untrusted detail' },

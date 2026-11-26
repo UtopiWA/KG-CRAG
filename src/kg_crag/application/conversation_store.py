@@ -147,7 +147,9 @@ class ConversationStore:
             if not removed.rowcount:
                 raise conversation_not_found()
 
-    def begin(self, conversation_id: str, question: str) -> tuple[str, list[ConversationTurn]]:
+    def begin(
+        self, conversation_id: str, question: str
+    ) -> tuple[str, list[ConversationTurn], list[str]]:
         turn_id = uuid4().hex
         now = datetime.now(UTC).isoformat()
         with self._connect() as db:
@@ -177,6 +179,16 @@ class ConversationStore:
                 "AND status = 'completed' ORDER BY sequence DESC LIMIT ?",
                 (conversation_id, self.settings.conversation_context_turns),
             ).fetchall()
+            # 旧轮次只取原问。复用旧数据库，避免读取与主题解析无关的大段答复。
+            older = db.execute(
+                "SELECT question FROM conversation_turns WHERE conversation_id = ? "
+                "AND status = 'completed' ORDER BY sequence DESC LIMIT ? OFFSET ?",
+                (
+                    conversation_id,
+                    self.settings.conversation_max_turns,
+                    self.settings.conversation_context_turns,
+                ),
+            ).fetchall()
             db.execute(
                 "INSERT INTO conversation_turns "
                 "(turn_id, conversation_id, question, status, started_at) "
@@ -188,7 +200,7 @@ class ConversationStore:
                 "updated_at = ? WHERE conversation_id = ?",
                 (total, " ".join(question.split())[:80], now, conversation_id),
             )
-            return turn_id, [_turn(row) for row in recent]
+            return turn_id, [_turn(row) for row in recent], [row["question"] for row in older]
 
     def finish(
         self,

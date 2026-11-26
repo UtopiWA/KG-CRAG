@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from kg_crag.api.app import create_app
+from kg_crag.api.query_stream import stream_query
 from kg_crag.application.conversation_rewrite import ConversationRewriter
 from kg_crag.application.conversation_store import ConversationStore
 from kg_crag.application.services import ApplicationServiceError, build_default_application_service
@@ -22,6 +23,7 @@ from kg_crag.models import (
 )
 from kg_crag.providers import MockLLMProvider
 from kg_crag.settings import Settings
+from kg_crag.workflow.progress import report_query_stage
 
 BASE = "/v1/conversations"
 
@@ -50,6 +52,7 @@ class StubLive:
     async def query(self, request: QueryRequest, *, request_id: str) -> QueryResponse:
         assert request.conversation_id is None
         self.questions.append(request.question)
+        report_query_stage("retrieving")
         if request.question == "失败":
             raise ApplicationServiceError(
                 ApplicationErrorCode.DEPENDENCY_UNAVAILABLE,
@@ -239,6 +242,65 @@ def test_model_rewrite_uses_only_own_user_clues_and_preserves_original(tmp_path:
         model.response = "invalid JSON"
         assert client.post("/v1/queries", json=_question("它还有哪些局限?", owner)).is_success
         assert stub.questions[-1] == "《CAMEL paper》本身还有哪些局限?"
+
+
+def test_stream_returns_verified_text_once_and_keeps_history(tmp_path: Path) -> None:
+    app, _ = _app(tmp_path / "stream.sqlite3")
+    with TestClient(app) as client:
+        owner = _create(client)
+        response = client.post("/v1/queries/stream", json=_question("介绍 Voyager", owner))
+        assert response.headers["content-type"].startswith("application/x-ndjson")
+        events = [json.loads(line) for line in response.text.splitlines()]
+        assert [(event["type"], event.get("stage")) for event in events[:2]] == [
+            ("stage", "preparing"),
+            ("stage", "retrieving"),
+        ]
+        assert events[-1]["type"] == "result"
+        answer = "".join(event["text"] for event in events if event["type"] == "delta")
+        assert answer == events[-1]["result"]["answer"]
+        turns = client.get(f"{BASE}/{owner}").json()["turns"]
+        assert len(turns) == 1
+        assert turns[0]["result"] == events[-1]["result"]
+        failure = client.post("/v1/queries/stream", json=_question("失败", owner))
+        terminal = json.loads(failure.text.splitlines()[-1])
+        assert terminal == {"type": "error", "code": "dependency_unavailable", "retryable": True}
+
+
+@pytest.mark.asyncio
+async def test_closing_stream_cancels_running_producer() -> None:
+    cancelled = asyncio.Event()
+
+    async def work() -> QueryResponse:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+        raise AssertionError
+
+    active: dict[str, set[asyncio.Task[QueryResponse]]] = {}
+    events = stream_query(work, active, "one")
+    assert json.loads(await anext(events))["stage"] == "preparing"
+    assert "one" in active
+    await events.aclose()
+    assert cancelled.is_set()
+    assert not active
+
+
+def test_model_receives_bounded_older_topic_clues(tmp_path: Path) -> None:
+    model = MockLLMProvider('{"kind":"standalone"}')
+    rewriter = ConversationRewriter(model, "rewrite", 1)
+    app, stub = _app(tmp_path / "long.sqlite3", rewriter=rewriter)
+    with TestClient(app) as client:
+        owner = _create(client)
+        for question in ["介绍 AgentBench", "介绍 CAMEL", "问题一", "问题二", "问题三"]:
+            assert client.post("/v1/queries", json=_question(question, owner)).is_success
+        model.response = '{"kind":"resolved","question":"AgentBench 有哪些局限?"}'
+        followup = "回到先前的 AgentBench，它有什么局限?"
+        assert client.post("/v1/queries", json=_question(followup, owner)).is_success
+        prompt = json.loads(str(model.calls[-1]["prompt"]))
+        assert prompt["recent_user_questions"] == ["问题三", "问题二", "问题一"]
+        assert prompt["earlier_user_clues"] == ["介绍 AgentBench", "介绍 CAMEL"]
+        assert stub.questions[-1] == "AgentBench 有哪些局限?"
 
 
 @pytest.mark.asyncio

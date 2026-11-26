@@ -53,6 +53,7 @@ from kg_crag.providers import (
     SearchProvider,
     UsageAwareLLMProvider,
 )
+from kg_crag.workflow.progress import report_query_stage
 from kg_crag.workflow.trace import append_trace
 
 GENERATION_BUDGET_EXHAUSTED = "answer_generation_budget_exhausted"
@@ -408,6 +409,7 @@ async def check_answer_node(
 ) -> AnswerWorkflowState:
     if state.candidate is None or state.correction.state.sufficiency is None:
         raise ValueError("answer check requires a candidate and sufficiency assessment")
+    report_query_stage("checking")
     evaluation = deterministic_check(
         state.candidate,
         state.correction.state.facets,
@@ -592,16 +594,27 @@ def decide_answer_node(
 
 
 def _safe_candidate(state: AnswerWorkflowState) -> GroundedAnswerCandidate | None:
-    if state.candidate is None:
+    if state.candidate is None or state.evaluation is None:
         return None
-    bad_claims: set[str] = set()
-    if state.evaluation is not None:
-        bad_claims = {
-            claim_id
-            for finding in state.evaluation.findings
-            if finding.severity is FindingSeverity.ERROR
-            for claim_id in finding.claim_ids
+    errors = [
+        finding
+        for finding in state.evaluation.findings
+        if finding.severity is FindingSeverity.ERROR
+        or finding.code
+        in {
+            AnswerCheckCode.UNSUPPORTED,
+            AnswerCheckCode.WRONG_ATTRIBUTION,
+            AnswerCheckCode.CRITIC_FAILED,
         }
+    ]
+    # 缺少某个维度不影响其他结论。无法定位的语义或验证错误则不能局部放行。
+    if any(
+        finding.code is AnswerCheckCode.CRITIC_FAILED
+        or (not finding.claim_ids and finding.code is not AnswerCheckCode.INCOMPLETE)
+        for finding in errors
+    ):
+        return None
+    bad_claims = {claim_id for finding in errors for claim_id in finding.claim_ids}
     claims = [item for item in state.candidate.claims if item.claim_id not in bad_claims]
     if not claims:
         return None

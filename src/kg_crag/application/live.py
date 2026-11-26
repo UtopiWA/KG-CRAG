@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -80,6 +81,7 @@ from kg_crag.workflow.answer import run_grounded_answer_workflow
 from kg_crag.workflow.corrective import run_corrective_workflow
 from kg_crag.workflow.nodes.answer import AnswerWorkflowDependencies
 from kg_crag.workflow.nodes.corrective import WorkflowDependencies
+from kg_crag.workflow.progress import report_query_stage
 
 
 class LiveQueryRuntime:
@@ -138,6 +140,7 @@ class LiveQueryRuntime:
             system_prompt=self.requirement_prompt,
             cache=self.requirement_cache,
         )
+        report_query_stage("retrieving")
         retrieval = await self.hybrid.retrieve(question)
         initial_evidence = await self._expand_paper_context(
             facets,
@@ -170,6 +173,7 @@ class LiveQueryRuntime:
             initial_evidence=tuple(initial_evidence),
         )
         correction = await run_corrective_workflow(initial, dependencies)
+        report_query_stage("answering")
         answer = await run_grounded_answer_workflow(
             correction,
             self.answer_dependencies,
@@ -510,8 +514,9 @@ async def build_live_query_runtime(
     graph_tool = None
     graph_version: str | None = None
     if settings.live_enable_graph:
-        graph_tool, graph_version = await _build_graph_tool(workspace_root, settings)
-        enabled_actions.append(CorrectionAction.GRAPH)
+        graph_tool, graph_version = await _build_graph_tool(workspace_root, db_path)
+        if graph_tool is not None:
+            enabled_actions.append(CorrectionAction.GRAPH)
     correction_payload = correction_config.model_dump(mode="python")
     correction_payload["actions"]["enabled"] = enabled_actions
     correction_config = type(correction_config).model_validate(correction_payload)
@@ -648,24 +653,45 @@ def _build_search(
     raise ValueError("unsupported Web search provider")
 
 
+def indexed_paper_versions(db_path: Path) -> dict[str, str]:
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        records = conn.execute(
+            "SELECT DISTINCT paper_id, processing_version FROM chunks ORDER BY paper_id LIMIT 201"
+        ).fetchall()
+    versions: dict[str, str] = dict(records)
+    if not records or len(records) > 200 or len(versions) != len(records):
+        raise ValueError("invalid indexed paper versions")
+    return versions
+
+
 async def _build_graph_tool(
     workspace_root: Path,
-    settings: Settings,
-) -> tuple[GraphTool, str]:
+    db_path: Path,
+) -> tuple[GraphTool | None, str | None]:
     """可选图在首次实时请求时从已发布小语料构建，不影响默认 Hybrid。"""
 
-    del settings
     from kg_crag.graph.config import load_graph_config
     from kg_crag.graph.metadata import plan_metadata_graph
     from kg_crag.graph_store import InMemoryGraphStore
-    from kg_crag.indexing.processed import discover_processed, select_processed
+    from kg_crag.indexing.processed import discover_processed
+    from kg_crag.models.ingestion import PilotManifest
 
     config = load_graph_config(workspace_root / "configs/retrieval.yaml")
-    papers = select_processed(
-        discover_processed(workspace_root / "data/processed"),
-        pilot_manifest=workspace_root / "configs/pilot_corpus.json",
-        max_papers=config.selection.max_papers,
+    manifest = PilotManifest.model_validate_json(
+        (workspace_root / "configs/pilot_corpus.json").read_bytes()
     )
+    indexed = indexed_paper_versions(db_path)
+    versions = {
+        item.paper_id: indexed[item.paper_id]
+        for item in manifest.papers
+        if item.paper_id in indexed
+    }
+    if not versions:
+        return None, None
+    papers = discover_processed(workspace_root / "data/processed", versions=versions)
+    if len(papers) != len(versions):
+        raise ValueError("indexed graph sources are unavailable")
+    papers = papers[: config.selection.max_papers]
     plan = plan_metadata_graph(papers, config, model="offline-metadata")
     store = InMemoryGraphStore()
     await store.ensure_graph(plan.identity)

@@ -44,9 +44,10 @@ class Settings(BaseSettings):
     library_storage_limit_bytes: int = Field(default=4_294_967_296, gt=0, le=4_294_967_296)
     library_build_timeout_seconds: int = Field(default=1800, gt=0, le=3600)
     conversation_max_sessions: int = Field(default=30, ge=1, le=50)
-    conversation_max_turns: int = Field(default=80, ge=1, le=100)
+    conversation_max_turns: int = Field(default=200, ge=1, le=300)
     conversation_context_turns: int = Field(default=3, ge=1, le=5)
     conversation_context_chars: int = Field(default=1500, ge=100, le=2000)
+    conversation_memory_chars: int = Field(default=600, ge=100, le=1000)
     conversation_rewrite_enabled: bool = True
     conversation_rewrite_model: str | None = Field(default=None, min_length=1)
     conversation_rewrite_reasoning_effort: Literal["provider-default", "low"] = "low"

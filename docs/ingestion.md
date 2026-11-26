@@ -56,6 +56,8 @@ python scripts/verify_ingestion_outputs.py --all
 
 人工复核必须同时检查原 PDF 与 parsed/cleaned/chunk，至少覆盖普通文本、双栏、表格、公式、跨栏元素和异常版面。`scripts/render_pilot_candidates.py` 可把指定 arXiv ID 的代表页渲染到 `tmp/pdfs/`；这些临时 PNG 检查后应删除。
 
+`adapter-v2` 尝试恢复数字 PDF 的可识别网格表。页内 `structures` 保存行列、表注及原页矩形，索引文本在每行保留列标签。图注可关联近邻、横向重叠且匹配明确的同页图片，未可靠匹配的图注仍保留文字和坐标。复杂无框表、矢量图和扫描页继续使用原文本层。已有版本可读取，新建或重新解析时会生成新版产物。
+
 ## 最近验收记录
 
 工作台上传使用独立的已校验 PDF 存储，随后通过同一 `IngestionPipeline` 生成 Paper 与 Chunk。页面还负责候选索引的显式启用。[PDF 文献库与构建](application.md#pdf-文献库与构建)

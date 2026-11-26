@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import sqlite3
 import time
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from pydantic import Field
 
-from kg_crag.application.live import _dense_manifest_identity, _select_sparse_identity
+from kg_crag.application.live import (
+    _dense_manifest_identity,
+    _select_sparse_identity,
+    indexed_paper_versions,
+)
 from kg_crag.indexing.pipeline import DenseIndexPipeline
 from kg_crag.indexing.processed import ProcessedPaper, discover_processed
 from kg_crag.indexing.sparse import SparseIndexPipeline
@@ -45,7 +47,6 @@ class LibrarySnapshot(StrictModel):
             live_sparse_index_root=self.sparse_root,
             live_sparse_index_version=self.sparse_version,
             live_corpus_snapshot=self.snapshot_id,
-            live_enable_graph=settings.live_enable_graph and not self.managed,
         )
         return Settings.model_validate(payload)
 
@@ -101,14 +102,7 @@ class LibraryIndexer:
             collection_name=identity.collection_name,
             manifest_root=config.dense.indexing.manifest_root,
         )
-        with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-            records = conn.execute(
-                "SELECT DISTINCT paper_id, processing_version FROM chunks "
-                "ORDER BY paper_id LIMIT 201"
-            ).fetchall()
-        versions: dict[str, str] = dict(records)
-        if not records or len(records) > 200 or len(versions) != len(records):
-            raise ValueError("invalid baseline members")
+        versions = indexed_paper_versions(db_path)
         return LibrarySnapshot(
             snapshot_id=sparse.corpus_snapshot_hash,
             dense_prefix=dense.collection.prefix,
@@ -118,24 +112,29 @@ class LibraryIndexer:
             managed=False,
         )
 
-    def _parse(self, raw: RawPaperInput, base: LibrarySnapshot | None) -> list[ProcessedPaper]:
+    def _parse(
+        self, raw_papers: Sequence[RawPaperInput], base: LibrarySnapshot | None
+    ) -> list[ProcessedPaper]:
         config = load_ingestion_config(self.workspace / self.settings.live_workflow_config_path)
         store = ArtifactStore(
             self.workspace / config.paths.interim_root,
             self.workspace / config.paths.processed_root,
         )
         versions = dict(base.versions) if base else {}
-        if len(versions | {raw.paper_id: ""}) > min(config.limits.max_papers, 200):
+        if len(versions | {raw.paper_id: "" for raw in raw_papers}) > min(
+            config.limits.max_papers, 200
+        ):
             raise ValueError("candidate exceeds paper limit")
         if base:
             baseline = discover_processed(store.processed_root, versions=versions)
             if len(baseline) != len(versions) or _snapshot(baseline) != base.snapshot_id:
                 raise ValueError("baseline processed artifacts do not match the active index")
         pipeline = IngestionPipeline(config, PyMuPDFParser(config.parsing), store)
-        item = pipeline.process(raw)
-        if item.processing_version is None:
-            raise ValueError("ingestion did not produce a verifiable version")
-        versions[raw.paper_id] = item.processing_version
+        for raw in raw_papers:
+            item = pipeline.process(raw)
+            if item.processing_version is None:
+                raise ValueError("ingestion did not produce a verifiable version")
+            versions[raw.paper_id] = item.processing_version
         papers = discover_processed(store.processed_root, versions=versions)
         if len(papers) != len(versions):
             raise ValueError("candidate processed artifacts are incomplete")
@@ -147,9 +146,21 @@ class LibraryIndexer:
         base: LibrarySnapshot | None,
         stage: Callable[[BuildStage], None],
     ) -> LibrarySnapshot:
+        return await self.build_many([raw], base, stage)
+
+    async def build_many(
+        self,
+        raw_papers: Sequence[RawPaperInput],
+        base: LibrarySnapshot | None,
+        stage: Callable[[BuildStage], None],
+    ) -> LibrarySnapshot:
+        if not 1 <= len(raw_papers) <= 20 or len({item.paper_id for item in raw_papers}) != len(
+            raw_papers
+        ):
+            raise ValueError("select one to twenty distinct papers")
         deadline = time.monotonic() + self.settings.library_build_timeout_seconds
         stage("parsing")
-        papers = await asyncio.to_thread(self._parse, raw, base)
+        papers = await asyncio.to_thread(self._parse, raw_papers, base)
         snapshot = await asyncio.to_thread(_snapshot, papers)
         config = load_hybrid_retrieval_config(
             self.workspace / self.settings.live_retrieval_config_path

@@ -227,6 +227,7 @@ def parse_grounded_answer(
     by_id = {item.citation_id: item for item in bindings}
     known_facets = {item.facet_id for item in facets}
     claims: list[GroundedClaim] = []
+    claim_ids: set[str] = set()
     used_citations: list[str] = []
     for item in payload.claims:
         citation_ids = list(dict.fromkeys(item.citation_ids))
@@ -248,7 +249,14 @@ def parse_grounded_answer(
             "citation_ids": citation_ids,
             "facet_ids": facet_ids,
         }
-        claims.append(GroundedClaim(claim_id=_claim_id(claim_payload), **claim_payload))
+        claim_id = _claim_id(claim_payload)
+        if claim_id in claim_ids:
+            raise AnswerResponseError(AnswerResponseFailure.DUPLICATE_IDENTIFIER)
+        claim_ids.add(claim_id)
+        try:
+            claims.append(GroundedClaim(claim_id=claim_id, **claim_payload))
+        except ValidationError as error:
+            raise AnswerResponseError(AnswerResponseFailure.INVALID_SCHEMA) from error
         used_citations.extend(value for value in citation_ids if value not in used_citations)
     citations = [_citation(by_id[item]) for item in used_citations]
     return GroundedAnswerCandidate(

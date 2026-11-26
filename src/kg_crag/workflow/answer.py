@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from kg_crag.answering import build_answer_identity
 from kg_crag.answering.budget import AnswerBudgetManager
 from kg_crag.answering.config import grounded_answer_config_hash
+from kg_crag.answering.context import AnswerResponseFailure
 from kg_crag.correction.actions import action_catalog, build_action_request
 from kg_crag.correction.budget import BudgetManager
 from kg_crag.correction.coverage import build_coverage_matrix
@@ -45,6 +46,12 @@ from kg_crag.workflow.nodes.answer import (
 )
 from kg_crag.workflow.trace import append_trace
 
+_STRUCTURE_RETRY_CONSTRAINTS = (
+    "上次输出未通过结构或引用校验。只返回一个简短且合法的 JSON 对象，"
+    "按需合并重复结论，严格复制支持每个结论的 Evidence 编号和 facet_id。"
+    "不得输出 Markdown、解释或推理过程。"
+)
+
 
 def _update(state: AnswerWorkflowState, **updates: object) -> AnswerWorkflowState:
     payload = state.model_dump(mode="python")
@@ -72,22 +79,16 @@ def _can_retry_provider_generation(state: AnswerWorkflowState) -> bool:
     return state.budget.used.answer_calls < state.budget.limit.answer_calls
 
 
-def _can_retry_remediation_generation(state: AnswerWorkflowState) -> bool:
-    """Web/补检已完成后，允许用剩余生成预算修复一次结构化输出。"""
+def _can_retry_structured_generation(state: AnswerWorkflowState) -> bool:
+    """首次结构失败可以就地修复一次，仍须预留下一次调用的预算。"""
 
-    if not state.remediation_used or state.candidate is not None:
+    if state.candidate is not None or state.budget.used.answer_calls != 1:
         return False
     failures = [item for item in state.trace if item.event == "answer_generation_failed"]
     if not failures:
         return False
     category = failures[-1].details.get("failure_category")
-    retryable_categories = {
-        "invalid_json",
-        "invalid_schema",
-        "unknown_citation",
-        "unknown_facet",
-        "unsupported_facet_binding",
-    }
+    retryable_categories = {failure.value for failure in AnswerResponseFailure}
     return bool(
         category in retryable_categories
         and state.budget.used.answer_calls < state.budget.limit.answer_calls
@@ -379,6 +380,7 @@ async def _generate_remediation_answer(
     sequence: int,
     *,
     constraints: str | None = None,
+    preserve_checked_draft: bool = False,
 ) -> tuple[AnswerWorkflowState, int]:
     # 调用前检查点须清除上一版候选，避免恢复时将它当作本次重写的结果。
     prepared = _update(state, stage=AnswerWorkflowStage.GENERATE, candidate=None, evaluation=None)
@@ -386,6 +388,20 @@ async def _generate_remediation_answer(
     generated = await generate_answer_node(
         state, deps, constraints=constraints, stage=AnswerWorkflowStage.REMEDIATE
     )
+    if (
+        preserve_checked_draft
+        and generated.candidate is None
+        and state.candidate is not None
+        and state.evaluation is not None
+    ):
+        # 同一证据重写失败后只供最终保守回退，不能重新检查首稿或用它作完整回答。
+        generated = _update(
+            generated,
+            stage=AnswerWorkflowStage.DECIDE,
+            candidate=state.candidate,
+            evaluation=state.evaluation,
+        )
+        generated = _trace(generated, deps, "remediate", "checked_draft_restored_for_fallback")
     return generated, sequence
 
 
@@ -447,14 +463,19 @@ async def _complete_decision(
             "但不得引入新的来源、facet 或 Evidence 中不存在的事实。"
         )
     state, sequence = await _generate_remediation_answer(
-        state, deps, checkpoint_store, sequence, constraints=constraints
+        state,
+        deps,
+        checkpoint_store,
+        sequence,
+        constraints=constraints,
+        preserve_checked_draft=action is ReflectionAction.REGENERATE,
     )
-    if _generation_budget_exhausted(state):
+    if state.stage is AnswerWorkflowStage.DECIDE:
         return state, _checkpoint(checkpoint_store, state, sequence)
     if action in {
         ReflectionAction.WEB_SEARCH,
         ReflectionAction.RERETRIEVE,
-    } and _can_retry_remediation_generation(state):
+    } and _can_retry_structured_generation(state):
         failure = next(
             item for item in reversed(state.trace) if item.event == "answer_generation_failed"
         )
@@ -470,10 +491,7 @@ async def _complete_decision(
         state = await generate_answer_node(
             state,
             deps,
-            constraints=(
-                "上次输出未通过结构校验；只返回单个合法 JSON 对象，严格复制现有 "
-                "Evidence 编号与 facet_id，不要输出 Markdown 或额外说明。"
-            ),
+            constraints=_STRUCTURE_RETRY_CONSTRAINTS,
             stage=AnswerWorkflowStage.REMEDIATE,
         )
     sequence = _checkpoint(checkpoint_store, state, sequence)
@@ -508,9 +526,10 @@ async def _complete_decision(
                 "当前 Evidence 中能够回答问题的事实；只能使用现有 Evidence 与 facet，"
                 "不得增加外部知识。"
             ),
+            preserve_checked_draft=True,
         )
         sequence = _checkpoint(checkpoint_store, state, sequence)
-        if _generation_budget_exhausted(state):
+        if state.stage is AnswerWorkflowStage.DECIDE:
             return state, sequence
         if state.candidate is not None:
             state = _update(state, stage=AnswerWorkflowStage.CHECK)
@@ -582,19 +601,29 @@ async def run_grounded_answer_workflow(
         if correction.stop.reason is StopReason.SUFFICIENT:
             state = await generate_answer_node(state, deps)
             sequence = _checkpoint(checkpoint_store, state, sequence)
-            if state.candidate is None and _can_retry_provider_generation(state):
+            retry_structure = _can_retry_structured_generation(state)
+            if retry_structure or (
+                state.candidate is None and _can_retry_provider_generation(state)
+            ):
+                failure = next(
+                    item
+                    for item in reversed(state.trace)
+                    if item.event == "answer_generation_failed"
+                )
                 state = _trace(
                     state,
                     deps,
                     "generate",
                     "answer_generation_retry_scheduled",
                     retry_number=1,
+                    retry_reason=failure.details.get("failure_category"),
                 )
-                sequence = _checkpoint(checkpoint_store, state, sequence)
-                state = await generate_answer_node(
+                state, sequence = await _generate_remediation_answer(
                     state,
                     deps,
-                    stage=AnswerWorkflowStage.REMEDIATE,
+                    checkpoint_store,
+                    sequence,
+                    constraints=_STRUCTURE_RETRY_CONSTRAINTS if retry_structure else None,
                 )
                 sequence = _checkpoint(checkpoint_store, state, sequence)
             if state.candidate is not None:

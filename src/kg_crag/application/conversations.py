@@ -133,10 +133,43 @@ def resolve_question(
     return ContextResolution("clarification", question, len(recent))
 
 
+def _compact_older_questions(
+    question: str, older: list[str], recent: list[str], max_chars: int
+) -> list[str]:
+    # 明确提到的旧主题优先。对同主题只留一个用户原问，作为线索而非事实。
+    def topics(text: str) -> tuple[str, ...]:
+        return tuple(
+            value.casefold()
+            for value in (*_NAMED_TOPIC.findall(text), *explicit_entity_names(text))
+        )
+
+    ranked = sorted(
+        (item for item in older if not _is_followup(item)),
+        key=lambda item: not any(_mentions(question, name) for name in topics(item)),
+    )
+    seen = {topics(item) or (item.casefold(),) for item in recent}
+    clues: list[str] = []
+    remaining = max_chars
+    for item in ranked:
+        text = " ".join(item.split())
+        key = topics(text) or (text.casefold(),)
+        if not text or key in seen:
+            continue
+        clue = text[: min(180, remaining)]
+        clues.append(clue)
+        seen.add(key)
+        remaining -= len(clue)
+        if len(clues) == 4 or remaining == 0:
+            break
+    return clues
+
+
 async def _rewrite_question(
     question: str,
     recent: list[ConversationTurn],
+    older: list[str],
     max_chars: int,
+    memory_chars: int,
     rewriter: ConversationRewriter | None,
 ) -> tuple[ContextResolution, RewriteAttempt | None]:
     attempt = None
@@ -152,12 +185,13 @@ async def _rewrite_question(
                 remaining -= len(clue)
             if remaining == 0:
                 break
-        if clues:
-            attempt = await rewriter.rewrite(question, clues)
+        earlier = _compact_older_questions(question, older, clues, memory_chars)
+        if clues or earlier:
+            attempt = await rewriter.rewrite(question, clues, earlier_clues=earlier)
             decision = attempt.decision
             if decision is not None:
                 return ContextResolution(
-                    decision.kind, decision.question or question, len(clues)
+                    decision.kind, decision.question or question, len(clues) + len(earlier)
                 ), attempt
     return resolve_question(question, recent, max_chars=max_chars), attempt
 
@@ -198,17 +232,22 @@ async def query_conversation(
         )
     reservation = asyncio.create_task(asyncio.to_thread(store.begin, conversation_id, question))
     try:
-        turn_id, recent = await asyncio.shield(reservation)
+        turn_id, recent, older = await asyncio.shield(reservation)
     except asyncio.CancelledError:
         with suppress(ApplicationServiceError):
-            turn_id, _ = await reservation
+            turn_id, _, _ = await reservation
             await asyncio.to_thread(store.finish, turn_id, "cancelled")
         raise
 
     try:
         deadline = asyncio.get_running_loop().time() + store.settings.api_request_timeout_seconds
         resolution, attempt = await _rewrite_question(
-            question, recent, store.settings.conversation_context_chars, rewriter
+            question,
+            recent,
+            older,
+            store.settings.conversation_context_chars,
+            store.settings.conversation_memory_chars,
+            rewriter,
         )
         trace_id = _TRACE_PREFIX + turn_id
         source_trace_id = None

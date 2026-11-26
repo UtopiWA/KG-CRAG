@@ -237,13 +237,25 @@
 
 #### Scenario: 回答生成无法解析
 
-- **WHEN** Provider 已返回内容但该内容不是合法 JSON
+- **WHEN** Provider 已返回非法 JSON，且结构重试未成功或无法预留预算
 - **THEN** 最终停止类型为 `generation_failed`，Trace 记录 `invalid_json` 和用量来源，公共结果不包含原始内容
 
 #### Scenario: 回答阶段二次检索更新状态
 
 - **WHEN** 回答反思执行内部二次检索并更新覆盖矩阵、冲突、选定 Evidence 或动作历史
 - **THEN** 最终结果保存更新后的状态，使 API 和 UI 能展示与停止原因一致的 facet 和动作
+
+#### Scenario: 内部证据充分但首稿结构不合法
+
+- **WHEN** 已有足够内部证据，首个回答的 JSON、Schema 或引用结构不合法，且下一次调用仍可预留
+- **THEN** SHALL 对同一证据尝试一次简短的结构修复并记录安全分类
+- **AND** 不得追加检索或超过两次生成的阶段上限
+
+#### Scenario: 重写失败时仅保留首稿中的可核实部分
+
+- **WHEN** 首稿已经检查，且同证据重写因模型请求或结构错误未得到候选
+- **THEN** SHALL 保留安全可核实的首稿子集和原引用，并保留 `generation_failed` 停止类型
+- **AND** 无法定位的语义错误不得让受影响结论进入保守结果
 
 ### Requirement: 默认离线且资源有界的回答与 Web 评测
 

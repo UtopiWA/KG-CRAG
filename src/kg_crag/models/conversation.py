@@ -31,4 +31,4 @@ class ConversationTurn(StrictModel):
 
 
 class ConversationDetail(ConversationSummary):
-    turns: list[ConversationTurn] = Field(max_length=100)
+    turns: list[ConversationTurn] = Field(max_length=300)

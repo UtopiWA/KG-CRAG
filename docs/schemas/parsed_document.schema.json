@@ -131,6 +131,14 @@
           "title": "Page Number",
           "type": "integer"
         },
+        "structures": {
+          "items": {
+            "$ref": "#/$defs/PageStructure"
+          },
+          "maxItems": 12,
+          "title": "Structures",
+          "type": "array"
+        },
         "width": {
           "exclusiveMinimum": 0.0,
           "title": "Width",
@@ -185,6 +193,79 @@
         "block_ids"
       ],
       "title": "DocumentSection",
+      "type": "object"
+    },
+    "PageStructure": {
+      "additionalProperties": false,
+      "properties": {
+        "bbox": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundingBox"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "caption": {
+          "anyOf": [
+            {
+              "maxLength": 800,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Caption"
+        },
+        "caption_bbox": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundingBox"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Columns",
+          "type": "array"
+        },
+        "kind": {
+          "enum": [
+            "table",
+            "figure"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "maxItems": 80,
+          "title": "Rows",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "PageStructure",
       "type": "object"
     },
     "ParseWarning": {

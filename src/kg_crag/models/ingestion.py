@@ -116,11 +116,34 @@ class DocumentBlock(StrictModel):
     source_block_ids: list[str] = Field(default_factory=list)
 
 
+class PageStructure(StrictModel):
+    kind: Literal["table", "figure"]
+    bbox: BoundingBox | None = None
+    caption: str | None = Field(default=None, min_length=1, max_length=800)
+    caption_bbox: BoundingBox | None = None
+    columns: list[str] = Field(default_factory=list, max_length=20)
+    rows: list[list[str]] = Field(default_factory=list, max_length=80)
+
+    @model_validator(mode="after")
+    def table_cells_and_provenance_match(self) -> PageStructure:
+        if self.kind == "table":
+            if self.bbox is None or len(self.columns) < 2 or not self.rows:
+                raise ValueError("digital tables require a region and rows")
+            if any(len(row) != len(self.columns) for row in self.rows):
+                raise ValueError("table row width must match the columns")
+        elif self.columns or self.rows or self.caption is None:
+            raise ValueError("figures require a caption and cannot have table cells")
+        if (self.caption is None) != (self.caption_bbox is None):
+            raise ValueError("captions require their original position")
+        return self
+
+
 class DocumentPage(StrictModel):
     page_number: int = Field(ge=1)
     width: float = Field(gt=0)
     height: float = Field(gt=0)
     blocks: list[DocumentBlock] = Field(default_factory=list)
+    structures: list[PageStructure] = Field(default_factory=list, max_length=12)
 
     @model_validator(mode="after")
     def block_order_is_valid(self) -> DocumentPage:

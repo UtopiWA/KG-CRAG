@@ -577,7 +577,7 @@
       "items": {
         "$ref": "#/$defs/ConversationTurn"
       },
-      "maxItems": 100,
+      "maxItems": 300,
       "title": "Turns",
       "type": "array"
     },

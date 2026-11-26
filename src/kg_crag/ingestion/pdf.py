@@ -14,6 +14,7 @@ import pymupdf
 
 from kg_crag.errors import KGCRAGError
 from kg_crag.ingestion.config import ParsingConfig
+from kg_crag.ingestion.pdf_layout import Box, coordinates, extract_page_structures, table_text
 from kg_crag.models import (
     BlockKind,
     BoundingBox,
@@ -40,7 +41,7 @@ _KNOWN_HEADING = re.compile(
 @dataclass(frozen=True)
 class _RawBlock:
     index: int
-    bbox: tuple[float, float, float, float]
+    bbox: Box
     text: str
     font_size: float | None
     bold: bool
@@ -71,13 +72,13 @@ def _block_kind(text: str, *, line_count: int, span_count: int) -> BlockKind:
     return BlockKind.TEXT
 
 
-def _extract_raw_blocks(page: pymupdf.Page) -> tuple[list[_RawBlock], int]:
-    payload: dict[str, Any] = page.get_text("dict", sort=False)
+def _extract_raw_blocks(page: pymupdf.Page) -> list[_RawBlock]:
+    payload: dict[str, Any] = page.get_text(
+        "dict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES, sort=False
+    )
     blocks: list[_RawBlock] = []
-    image_count = 0
     for index, raw in enumerate(payload.get("blocks", [])):
         if raw.get("type") != 0:
-            image_count += 1
             continue
         lines = raw.get("lines", [])
         line_texts: list[str] = []
@@ -109,7 +110,7 @@ def _extract_raw_blocks(page: pymupdf.Page) -> tuple[list[_RawBlock], int]:
                 kind=_block_kind(text, line_count=len(line_texts), span_count=span_count),
             )
         )
-    return blocks, image_count
+    return blocks
 
 
 def _sort_blocks(
@@ -239,7 +240,7 @@ class PyMuPDFParser:
     """不向公共模型泄漏 PyMuPDF 对象的同步解析器。"""
 
     name = "pymupdf"
-    version = f"{pymupdf.__version__}+adapter-v1"
+    version = f"{pymupdf.__version__}+adapter-v2"
 
     def __init__(self, config: ParsingConfig | None = None) -> None:
         self.config = config or ParsingConfig()
@@ -263,9 +264,25 @@ class PyMuPDFParser:
             character_count = 0
             for page_index in range(document.page_count):
                 source_page = document.load_page(page_index)
-                raw_blocks, image_count = _extract_raw_blocks(source_page)
+                raw_blocks = _extract_raw_blocks(source_page)
+                structures, image_count = extract_page_structures(
+                    source_page, [(block.text, block.bbox) for block in raw_blocks]
+                )
+                native_overlap = _overlap_exists(raw_blocks)
+                structure_blocks = [
+                    _RawBlock(
+                        -position - 1,
+                        coordinates(item.bbox),
+                        table_text(item),
+                        None,
+                        False,
+                        BlockKind.TABLE,
+                    )
+                    for position, item in enumerate(structures)
+                    if item.kind == "table" and item.bbox
+                ]
                 ordered, multi_column = _sort_blocks(
-                    raw_blocks,
+                    [*raw_blocks, *structure_blocks],
                     float(source_page.rect.width),
                     request.full_width_ratio,
                 )
@@ -318,7 +335,7 @@ class PyMuPDFParser:
                             details={"image_count": image_count},
                         )
                     )
-                if _overlap_exists(raw_blocks):
+                if native_overlap:
                     warnings.append(
                         ParseWarning(
                             code=ParseWarningCode.COMPLEX_LAYOUT,
@@ -335,7 +352,7 @@ class PyMuPDFParser:
                                 severity=WarningSeverity.INFO,
                                 page_number=page_number,
                                 block_id=block.block_id,
-                                message="疑似表格文本已按普通块保留。",
+                                message="已保留表格文本。可靠网格另含结构化行列。",
                             )
                         )
                     elif block.kind is BlockKind.FORMULA:
@@ -354,6 +371,7 @@ class PyMuPDFParser:
                         width=round(float(source_page.rect.width), 3),
                         height=round(float(source_page.rect.height), 3),
                         blocks=blocks,
+                        structures=structures,
                     )
                 )
             if character_count < request.min_document_chars:
