@@ -18,12 +18,24 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import RequestResponseEndpoint
 
 from kg_crag import __version__
+from kg_crag.api.conversations import (
+    ActiveQueries,
+    create_conversation_router,
+    run_until_disconnect,
+)
 from kg_crag.api.library import create_library_router
+from kg_crag.api.origin import require_same_origin
 from kg_crag.application import (
     ApplicationService,
     ApplicationServiceError,
     build_default_application_service,
 )
+from kg_crag.application.conversation_rewrite import (
+    ConversationRewriter,
+    build_conversation_rewriter,
+)
+from kg_crag.application.conversation_store import ConversationStore
+from kg_crag.application.conversations import get_conversation_trace, query_conversation
 from kg_crag.application.library import LibraryService
 from kg_crag.application.services import PROJECT_ROOT, DefaultApplicationService
 from kg_crag.models import (
@@ -78,12 +90,22 @@ def create_app(
     settings: Settings | None = None,
     service: ApplicationService | None = None,
     library: LibraryService | None = None,
+    conversations: ConversationStore | None = None,
+    conversation_rewriter: ConversationRewriter | None = None,
     workbench_dir: FilePath | None = None,
 ) -> FastAPI:
     """构造可注入替身的应用；默认装配不会创建外部客户端。"""
 
     runtime_settings = settings or get_settings()
     runtime_service = service or build_default_application_service(runtime_settings)
+    rewriter = conversation_rewriter
+    if rewriter is None and service is None:
+        rewriter = build_conversation_rewriter(runtime_settings, PROJECT_ROOT)
+    conversation_store = conversations or ConversationStore(
+        PROJECT_ROOT / runtime_settings.library_data_root / "conversations.sqlite3",
+        runtime_settings,
+    )
+    active_queries: ActiveQueries = {}
     if (
         library is None
         and service is None
@@ -211,6 +233,20 @@ def create_app(
         },
     )
     async def query(payload: QueryRequest, request: Request) -> QueryResponse:
+        if payload.conversation_id is not None:
+            require_same_origin(request)
+            return await run_until_disconnect(
+                request,
+                payload.conversation_id,
+                active_queries,
+                query_conversation(
+                    conversation_store,
+                    runtime_service,
+                    payload,
+                    request_id=_request_id(request),
+                    rewriter=rewriter,
+                ),
+            )
         return await with_timeout(runtime_service.query(payload, request_id=_request_id(request)))
 
     @application.get(
@@ -242,7 +278,19 @@ def create_app(
         response_model=TraceSummary,
         responses={404: {"model": ApplicationErrorResponse}},
     )
-    async def trace(trace_id: TraceId) -> TraceSummary:
+    async def trace(trace_id: TraceId, request: Request) -> TraceSummary:
+        if trace_id.startswith("conversation-"):
+            require_same_origin(request)
+        conversation_trace = await with_timeout(
+            get_conversation_trace(
+                conversation_store,
+                runtime_service,
+                trace_id,
+                limit=runtime_settings.api_max_trace_events,
+            )
+        )
+        if conversation_trace is not None:
+            return conversation_trace
         return await with_timeout(
             runtime_service.get_trace(
                 trace_id,
@@ -252,6 +300,7 @@ def create_app(
 
     if library is not None:
         application.include_router(create_library_router(library))
+    application.include_router(create_conversation_router(conversation_store, active_queries))
     if workbench_dir is not None:
         # API 路由优先，静态服务只读取 Vue 的构建目录。
         # Windows 的 MIME 映射可能把 PDF.js 的模块 worker 判为纯文本。

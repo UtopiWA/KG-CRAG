@@ -67,8 +67,8 @@ grounded_answer:
   schema_version: v1
   enabled: false
   prompts:
-    answer_path: prompts/grounded-answer-v2.txt
-    critic_path: prompts/answer-critic-v2.txt
+    answer_path: prompts/grounded-answer-v3.txt
+    critic_path: prompts/answer-critic-v3.txt
     checker_version: answer-checker-v1
     policy_version: answer-policy-v3
   generation:

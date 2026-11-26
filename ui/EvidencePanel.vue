@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ArrowUpRight, BookOpenText, FileText, Globe2, X } from 'lucide-vue-next'
 import type { QueryResult } from './api'
 import { actionLabel, endingLabel, reasonLabel, sourceLabel, statusLabel } from './diagnostics'
-import { citationHref } from './reading'
+import { citationGroups, citationHref, citationPosition } from './reading'
 
 const props = defineProps<{
   result: QueryResult
@@ -13,7 +13,7 @@ const emit = defineEmits<{ close: [] }>()
 const tab = ref<'citations' | 'details'>('citations')
 const facetState = { covered: '有证据', missing: '缺少证据', conflicting: '证据冲突' }
 const facetLabels = computed(() => new Map(props.result.facets.map(facet => [facet.facet_id, facet.label])))
-const citationLinks = computed(() => props.result.citations.map(item => citationHref(props.result.mode, item)))
+const groups = computed(() => citationGroups(props.result.citations))
 watch(() => props.selectedCitation, () => { tab.value = 'citations' })
 
 function targets(ids: string[]) {
@@ -33,20 +33,22 @@ function targets(ids: string[]) {
     </div>
     <section v-if="tab === 'citations'" class="evidence-body">
       <p v-if="!result.citations.length" class="muted">本轮没有可引用的证据。</p>
-      <article v-for="(item, index) in result.citations" :key="item.citation_id" class="citation-card" :class="{ selected: selectedCitation === item.citation_id }">
-        <div class="citation-heading">
-          <span class="citation-icon"><component :is="item.external ? Globe2 : FileText" :size="16" /></span>
-          <span class="muted">引用 {{ index + 1 }}</span>
-        </div>
-        <strong>{{ item.title }}</strong>
-        <p v-if="result.mode === 'replay'" class="muted">示例引用，无对应原文。</p>
-        <p v-else-if="item.section || item.page" class="muted">{{ [item.section, item.page ? `第 ${item.page} 页` : null].filter(Boolean).join(' · ') }}</p>
-        <div class="tags"><span v-for="channel in item.source_channels" :key="channel">{{ sourceLabel(channel) }}</span></div>
-        <a v-if="citationLinks[index]" :href="citationLinks[index]" target="_blank" rel="noopener noreferrer">
-          {{ item.external ? '在新标签页打开网页' : '在新标签页打开 PDF' }} <ArrowUpRight :size="14" />
-        </a>
-        <p v-else-if="result.mode === 'live'" class="muted">此引用没有可打开的原文链接。</p>
-      </article>
+      <section v-for="group in groups" :key="group.key" class="evidence-citation-group">
+        <h3>{{ group.title }}</h3>
+        <article v-for="item in group.citations" :key="item.citation_id" class="citation-card" :class="{ selected: selectedCitation === item.citation_id }">
+          <div class="citation-heading">
+            <span class="citation-icon"><component :is="item.external ? Globe2 : FileText" :size="16" /></span>
+            <strong>{{ item.citation_id }}</strong>
+            <span v-if="citationPosition(item)" class="muted">{{ citationPosition(item) }}</span>
+          </div>
+          <blockquote v-if="item.excerpt" class="citation-excerpt">{{ item.excerpt }}</blockquote>
+          <div class="tags"><span v-for="channel in item.source_channels" :key="channel">{{ sourceLabel(channel) }}</span></div>
+          <a v-if="citationHref(item)" :href="citationHref(item)" target="_blank" rel="noopener noreferrer">
+            {{ item.external ? '在新标签页打开网页' : '在新标签页打开 PDF' }} <ArrowUpRight :size="14" />
+          </a>
+          <p v-else class="muted">此引用没有可打开的原文链接。</p>
+        </article>
+      </section>
     </section>
     <section v-else class="evidence-body diagnostic">
       <h3>查了哪些来源</h3>
@@ -74,7 +76,7 @@ function targets(ids: string[]) {
       <p v-else class="muted">本轮没有记录补查动作。</p>
       <h3>为何结束</h3>
       <p class="diagnostic-ending">{{ endingLabel(result.stop_reason) }}</p>
-      <p v-if="result.mode === 'live'" class="muted">
+      <p class="muted">
         {{ (result.budget.elapsed_ms / 1000).toFixed(1) }} 秒 · 模型调用 {{ result.budget.model_calls }} 次
         <template v-if="result.budget.token_usage_source !== 'none'">
           · {{ result.budget.token_usage_source === 'actual' ? '' : '约 ' }}{{ result.budget.input_tokens + result.budget.output_tokens }} Token

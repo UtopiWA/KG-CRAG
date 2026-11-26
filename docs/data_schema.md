@@ -1,6 +1,6 @@
 # 数据模式
 
-契约集中在 `src/kg_crag/models/`。其中 `domain.py` 定义公共领域类型，`ingestion.py`、`retrieval.py`、`graph.py` 分别定义摄取、检索和图契约，`application.py` 与 `library.py` 定义问答、Trace 和文献库接口。JSON Schema 快照位于 `docs/schemas/`。
+契约集中在 `src/kg_crag/models/`。其中 `domain.py` 定义公共领域类型，`ingestion.py`、`retrieval.py`、`graph.py` 分别定义摄取、检索和图契约，`application.py`、`library.py` 和 `conversation.py` 定义问答、Trace、文献库和会话接口。JSON Schema 快照位于 `docs/schemas/`。
 
 ## 数据分层
 

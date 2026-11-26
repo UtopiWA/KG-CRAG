@@ -1,0 +1,598 @@
+{
+  "$defs": {
+    "ActionSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Action",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "sequence": {
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "status": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Status",
+          "type": "string"
+        },
+        "target_facet_ids": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Target Facet Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "sequence",
+        "action",
+        "reason",
+        "status"
+      ],
+      "title": "ActionSummary",
+      "type": "object"
+    },
+    "ApplicationBudgetSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "elapsed_ms": {
+          "default": 0,
+          "maximum": 600000,
+          "minimum": 0,
+          "title": "Elapsed Ms",
+          "type": "integer"
+        },
+        "input_tokens": {
+          "default": 0,
+          "maximum": 100000,
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "model_calls": {
+          "default": 0,
+          "maximum": 20,
+          "minimum": 0,
+          "title": "Model Calls",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "default": 0,
+          "maximum": 100000,
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "stop_reason": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stop Reason"
+        },
+        "stopped": {
+          "default": false,
+          "title": "Stopped",
+          "type": "boolean"
+        },
+        "token_usage_source": {
+          "$ref": "#/$defs/TokenUsageSource",
+          "default": "none"
+        },
+        "tool_calls": {
+          "default": 0,
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Tool Calls",
+          "type": "integer"
+        },
+        "web_calls": {
+          "default": 0,
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Web Calls",
+          "type": "integer"
+        }
+      },
+      "title": "ApplicationBudgetSummary",
+      "type": "object"
+    },
+    "ApplicationErrorCode": {
+      "enum": [
+        "validation_error",
+        "not_found",
+        "conflict",
+        "dependency_unavailable",
+        "budget_stopped",
+        "timeout",
+        "cancelled",
+        "internal_error"
+      ],
+      "title": "ApplicationErrorCode",
+      "type": "string"
+    },
+    "ApplicationMode": {
+      "description": "调用方可选择的有限运行模式。",
+      "enum": [
+        "live",
+        "replay"
+      ],
+      "title": "ApplicationMode",
+      "type": "string"
+    },
+    "CitationSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "citation_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Citation Id",
+          "type": "string"
+        },
+        "evidence_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Evidence Id",
+          "type": "string"
+        },
+        "excerpt": {
+          "anyOf": [
+            {
+              "maxLength": 180,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Excerpt"
+        },
+        "external": {
+          "default": false,
+          "title": "External",
+          "type": "boolean"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page"
+        },
+        "paper_id": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Paper Id"
+        },
+        "section": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section"
+        },
+        "source_channels": {
+          "items": {
+            "$ref": "#/$defs/PublicSourceType"
+          },
+          "maxItems": 5,
+          "minItems": 1,
+          "title": "Source Channels",
+          "type": "array"
+        },
+        "title": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "format": "uri",
+              "maxLength": 2083,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        }
+      },
+      "required": [
+        "citation_id",
+        "evidence_id",
+        "title",
+        "source_channels"
+      ],
+      "title": "CitationSummary",
+      "type": "object"
+    },
+    "ConversationTurn": {
+      "additionalProperties": false,
+      "properties": {
+        "error_code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApplicationErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "question": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueryResponse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "retryable": {
+          "default": false,
+          "title": "Retryable",
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "completed",
+            "clarification",
+            "failed",
+            "cancelled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "turn_id": {
+          "pattern": "^[a-f0-9]{32}$",
+          "title": "Turn Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "turn_id",
+        "question",
+        "status"
+      ],
+      "title": "ConversationTurn",
+      "type": "object"
+    },
+    "FacetStatus": {
+      "enum": [
+        "covered",
+        "missing",
+        "conflicting"
+      ],
+      "title": "FacetStatus",
+      "type": "string"
+    },
+    "FacetSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "conflict_ids": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Conflict Ids",
+          "type": "array"
+        },
+        "evidence_ids": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "facet_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Facet Id",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "status": {
+          "$ref": "#/$defs/FacetStatus"
+        }
+      },
+      "required": [
+        "facet_id",
+        "label",
+        "status"
+      ],
+      "title": "FacetSummary",
+      "type": "object"
+    },
+    "PublicSourceType": {
+      "enum": [
+        "internal",
+        "dense",
+        "sparse",
+        "graph",
+        "web"
+      ],
+      "title": "PublicSourceType",
+      "type": "string"
+    },
+    "QueryResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionSummary"
+          },
+          "maxItems": 20,
+          "title": "Actions",
+          "type": "array"
+        },
+        "answer": {
+          "maxLength": 12000,
+          "minLength": 1,
+          "title": "Answer",
+          "type": "string"
+        },
+        "budget": {
+          "$ref": "#/$defs/ApplicationBudgetSummary"
+        },
+        "citations": {
+          "items": {
+            "$ref": "#/$defs/CitationSummary"
+          },
+          "maxItems": 20,
+          "title": "Citations",
+          "type": "array"
+        },
+        "facets": {
+          "items": {
+            "$ref": "#/$defs/FacetSummary"
+          },
+          "maxItems": 40,
+          "title": "Facets",
+          "type": "array"
+        },
+        "mode": {
+          "$ref": "#/$defs/ApplicationMode"
+        },
+        "replay_fixture_version": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replay Fixture Version"
+        },
+        "replay_notice": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replay Notice"
+        },
+        "request_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Request Id",
+          "type": "string"
+        },
+        "retrieval_path": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10,
+          "title": "Retrieval Path",
+          "type": "array"
+        },
+        "runtime_identity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeIdentitySummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "schema_version": {
+          "const": "v1",
+          "default": "v1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "stop_reason": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Stop Reason",
+          "type": "string"
+        },
+        "trace_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Trace Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "request_id",
+        "trace_id",
+        "answer",
+        "stop_reason"
+      ],
+      "title": "QueryResponse",
+      "type": "object"
+    },
+    "RuntimeIdentitySummary": {
+      "additionalProperties": false,
+      "description": "公开运行身份只包含可复现版本，不包含路径或连接信息。",
+      "properties": {
+        "corpus_snapshot": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Corpus Snapshot",
+          "type": "string"
+        },
+        "dense_version": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Dense Version",
+          "type": "string"
+        },
+        "graph_version": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Graph Version"
+        },
+        "sparse_version": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Sparse Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "corpus_snapshot",
+        "dense_version",
+        "sparse_version"
+      ],
+      "title": "RuntimeIdentitySummary",
+      "type": "object"
+    },
+    "TokenUsageSource": {
+      "enum": [
+        "none",
+        "actual",
+        "estimated",
+        "mixed"
+      ],
+      "title": "TokenUsageSource",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "conversation_id": {
+      "pattern": "^[a-f0-9]{32}$",
+      "title": "Conversation Id",
+      "type": "string"
+    },
+    "title": {
+      "maxLength": 80,
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    },
+    "turns": {
+      "items": {
+        "$ref": "#/$defs/ConversationTurn"
+      },
+      "maxItems": 100,
+      "title": "Turns",
+      "type": "array"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "conversation_id",
+    "title",
+    "updated_at",
+    "turns"
+  ],
+  "title": "ConversationDetail",
+  "type": "object"
+}

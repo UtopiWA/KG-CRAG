@@ -12,7 +12,7 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 | 能力 | 路径与职责 |
 |---|---|
 | 工作台 | `ui/` 包含 Vue、检索摘要和独立 PDF.js 阅读页。详细 Trace 由 API 提供。`scripts/start_workbench.py` 在单端口运行本地工作台。 |
-| API 与应用 | `src/kg_crag/api/` 提供 HTTP 边界；`application/` 装配实时、回放与文献库，管理任务及活动快照。 |
+| API 与应用 | `src/kg_crag/api/` 提供 HTTP 边界。调度和持久化位于 `application/`，包括实时、回放、文献库和会话追问。 |
 | 公共契约 | `models/` 定义严格模型，`docs/schemas/` 保存 JSON Schema。 |
 | 摄取与索引 | `ingestion/` 获取、解析、清洗和切分论文；`indexing/` 校验已发布 Chunk、规划及构建索引。 |
 | 检索与存储 | `retrieval/` 实现 Dense、BM25、融合、重排及图检索；`vector_store/`、`sparse_store/`、`graph_store/` 隔离后端。 |
@@ -29,7 +29,7 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 |---|---|
 | `data/raw/` | 不可变论文与获取元数据 |
 | `data/interim/`、`data/processed/` | 解析、Paper/Chunk、索引清单、检查点和模型缓存 |
-| `data/workbench/` | 上传原文、任务、活动与候选快照 |
+| `data/workbench/` | 上传原文、任务、活动与候选快照、本地会话数据库 |
 | `data/evaluation/` | 冻结标注与最小 fixture；`results/` 保存本地报告和正式运行锁 |
 | `.docker-data/` | 默认数据库卷与日志 |
 

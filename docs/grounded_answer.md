@@ -17,7 +17,7 @@
 
 运行参数位于 `configs/default.yaml` 的 `grounded_answer` 节。真实模型和搜索密钥只通过 `.env` 或进程环境传入；Tavily 还需设置 `KG_CRAG_WEB_SEARCH_PROVIDER=tavily`、`KG_CRAG_WEB_SEARCH_API_KEY` 和 `KG_CRAG_ENABLE_WEB_FALLBACK=true`。`glm-5.3-flash` 不能关闭思考，建议设置 `KG_CRAG_LLM_REASONING_EFFORT=low`；否则大量 `reasoning_content` 可能在结构化正文生成前耗尽输出额度。
 
-默认回答模板为 `prompts/grounded-answer-v2.txt`，约束 Claim 正文聚焦问题。复现使用旧模板的实验时，通过 `grounded_answer.prompts.answer_path` 固定为 `prompts/grounded-answer-v1.txt`。
+默认模板为 `prompts/grounded-answer-v3.txt` 和 `prompts/answer-critic-v3.txt`。生成按用户的问题组织证据和结论，语义检查在启用时补充核查主体和范围。渲染将同主题的有效结论排在同一段内，并保留显式枚举和各句引用。复现旧实验时，按冻结配置指定对应版本的 Prompt。
 
 ## 检查与失败语义
 

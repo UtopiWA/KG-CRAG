@@ -174,10 +174,9 @@ def _is_structured_entity_token(token: str) -> bool:
     )
 
 
-def entity_anchor_terms(facet: EvidenceRequirement) -> tuple[str, ...]:
-    """提取可定位目标工作的显式实体名，并优先采用结构化项目名。"""
+def explicit_entity_names(source: str) -> tuple[str, ...]:
+    """提取可定位目标工作的显式实体名，保留书写形式并优先采用结构化名称。"""
 
-    source = " ".join(value for value in (facet.description, facet.target_entity or "") if value)
     tokens = re.findall(r"[A-Za-z][A-Za-z0-9_.+-]{2,}", source)
     candidates = [
         token
@@ -189,8 +188,15 @@ def entity_anchor_terms(facet: EvidenceRequirement) -> tuple[str, ...]:
     structured = [token for token in candidates if _is_structured_entity_token(token)]
     # 存在 ACEBench、MLR-Bench 之类强名称时，不再把 Normal、Special 等
     # 普通英文标签当作实体；没有结构化名称时仍兼容 Voyager 这类标题式名称。
-    selected = structured or candidates
-    return tuple(dict.fromkeys(token.casefold() for token in selected))
+    names: dict[str, str] = {}
+    for token in structured or candidates:
+        names.setdefault(token.casefold(), token)
+    return tuple(names.values())
+
+
+def entity_anchor_terms(facet: EvidenceRequirement) -> tuple[str, ...]:
+    source = " ".join(value for value in (facet.description, facet.target_entity or "") if value)
+    return tuple(token.casefold() for token in explicit_entity_names(source))
 
 
 def _anchor_pattern(anchor: str) -> re.Pattern[str]:

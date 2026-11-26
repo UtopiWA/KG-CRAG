@@ -125,6 +125,15 @@ def _source_channels(evidence: Evidence | None, *, external: bool) -> list[Publi
     return channels or [PublicSourceType.INTERNAL]
 
 
+def _citation_excerpt(evidence: Evidence | None) -> str | None:
+    if evidence is None or evidence.external:
+        return None
+    normalized = " ".join(evidence.content.split())
+    if len(normalized) > 180:
+        return normalized[:179].rstrip() + "…"
+    return normalized or None
+
+
 class GroundedAnswerQueryAdapter:
     """把现有 GroundedAnswerResult 工作流投影为公共查询响应。"""
 
@@ -163,6 +172,7 @@ class GroundedAnswerQueryAdapter:
                 paper_id=item.paper_id,
                 section=item.section,
                 page=item.page,
+                excerpt=_citation_excerpt(evidence_by_id.get(item.evidence_id)),
                 url=item.url,
                 external=item.external,
             )

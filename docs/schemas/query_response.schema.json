@@ -140,6 +140,20 @@
           "title": "Evidence Id",
           "type": "string"
         },
+        "excerpt": {
+          "anyOf": [
+            {
+              "maxLength": 180,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Excerpt"
+        },
         "external": {
           "default": false,
           "title": "External",

@@ -84,7 +84,8 @@ def test_answer_config_defaults_and_hard_bounds() -> None:
     assert config.web.enabled is False
     assert config.web.provider == "disabled"
     assert config.prompts.answer_path == GroundedAnswerConfig().prompts.answer_path
-    assert config.prompts.answer_path == "prompts/grounded-answer-v2.txt"
+    assert config.prompts.answer_path == "prompts/grounded-answer-v3.txt"
+    assert config.prompts.critic_path == "prompts/answer-critic-v3.txt"
     assert config.prompts.policy_version == "answer-policy-v3"
     assert config.generation.max_selected_evidence == 12
     assert config.generation.max_context_chars == 16_000
@@ -128,6 +129,13 @@ def test_structured_prompts_require_placeholders_and_are_versioned(tmp_path: Pat
     assert revised.version != answer.version
     assert "不要在正文复述本轮系统的检索" in revised.template
     assert "若问题询问论文中的检索方法，照常解释该方法" in revised.template
+    assert "按问题组织回答" in revised.template
+    assert "不另行总结它们的缺点" in revised.template
+    critic = load_structured_prompt(
+        Path(GroundedAnswerConfig().prompts.critic_path),
+        placeholders={"question", "claims", "evidence_context", "facets", "conflicts"},
+    )
+    assert "单独总结受测模型的短板属于越界" in critic.template
     changed = tmp_path / "changed.txt"
     changed.write_text(
         Path("prompts/grounded-answer-v1.txt").read_text(encoding="utf-8") + "\n",

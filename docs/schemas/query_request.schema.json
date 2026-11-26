@@ -17,6 +17,19 @@
       "title": "Allow Web",
       "type": "boolean"
     },
+    "conversation_id": {
+      "anyOf": [
+        {
+          "pattern": "^[a-f0-9]{32}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Conversation Id"
+    },
     "include_trace": {
       "default": false,
       "title": "Include Trace",

@@ -1,31 +1,26 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
-  ArrowUp, BookOpen, BookOpenText, Boxes, ChevronUp, CircleAlert, FlaskConical,
-  ListTree, Menu, MessageSquare, Plus, Search, Settings2, Square, X,
+  ArrowUp, BookOpen, BookOpenText, Boxes, ChevronUp, CircleAlert,
+  ListTree, Menu, MessageSquare, Plus, Search, Settings2, Square, Trash2, X,
 } from 'lucide-vue-next'
 import EvidencePanel from './EvidencePanel.vue'
 import LibraryView from './LibraryView.vue'
-import { fetchReadiness, postQuery, RequestError } from './api'
-import type { Mode, QueryResult, Readiness, ReplayCase } from './api'
-import { answerParts, citationHref } from './reading'
+import {
+  createConversation, deleteConversation, describeError, fetchReadiness, getConversation,
+  listConversations, postQuery, RequestError,
+} from './api'
+import type { ConversationSummary, QueryResult, Readiness } from './api'
+import { answerParts, citationGroups, citationHref, citationPosition } from './reading'
 
 interface Turn {
   id: number
   question: string
-  mode: Mode
-  replay?: ReplayCase
-  state: 'waiting' | 'answered' | 'failed' | 'stopped'
+  state: 'waiting' | 'answered' | 'failed' | 'stopped' | 'remote'
   result?: QueryResult
   error?: RequestError
 }
 
-const replayCases = [
-  { id: 'sufficient', title: '证据充分，直接回答', question: '一个证据充分的科研问题如何被回答？' },
-  { id: 'corrected-gap', title: '发现缺口，补查后回答', question: '首次检索遗漏一个比较侧时如何纠错？' },
-  { id: 'conservative-stop', title: '证据不足，停止推断', question: '外部依赖不可用且内部证据不足时如何处理？' },
-] as const
-type ReplayExample = typeof replayCases[number]
 const suggestions = [
   { icon: BookOpen, label: '理解一篇论文', question: 'Voyager 的技能库如何支持持续学习？' },
   { icon: ListTree, label: '比较研究方法', question: 'CAMEL 和 MetaGPT 如何组织多智能体协作？' },
@@ -36,6 +31,11 @@ const view = ref<'chat' | 'library'>('chat')
 const draft = ref('')
 const allowWeb = ref(false)
 const turns = ref<Turn[]>([])
+const history = ref<ConversationSummary[]>([])
+const conversationId = ref<string>()
+const historyError = ref('')
+const historyLoading = ref(false)
+const deleting = ref<string>()
 const readiness = ref<Readiness>()
 const readinessFailed = ref(false)
 const settingsOpen = ref(false)
@@ -46,6 +46,8 @@ const composer = ref<HTMLTextAreaElement>()
 const transcript = ref<HTMLElement>()
 const settingsButton = ref<HTMLButtonElement>()
 let sequence = 0
+let historyRequest = 0
+let historySelection = 0
 let pending: { id: number; controller: AbortController } | undefined
 let returnFocus: HTMLElement | undefined
 let readinessTimer: ReturnType<typeof setTimeout> | undefined
@@ -79,10 +81,13 @@ async function refreshReadiness() {
 onMounted(() => {
   mounted = true
   void refreshReadiness()
+  void refreshHistory()
 })
 
 onBeforeUnmount(() => {
   mounted = false
+  historySelection++
+  historyRequest++
   clearTimeout(readinessTimer)
   pending?.controller.abort()
 })
@@ -119,9 +124,64 @@ function scrollToLatest() {
   void nextTick(() => transcript.value?.scrollTo({ top: transcript.value.scrollHeight }))
 }
 
-function runReplay(example: ReplayExample) {
+async function refreshHistory() {
+  const generation = ++historyRequest
+  try {
+    const response = await listConversations()
+    if (generation === historyRequest) history.value = response.items
+  } catch {
+    if (generation === historyRequest) historyError.value = '无法读取对话历史。'
+  }
+}
+
+async function selectHistory(id: string) {
+  const generation = ++historySelection
+  stop()
   showView('chat')
-  void submit(example.question, example.id)
+  historyError.value = ''
+  historyLoading.value = true
+  try {
+    const detail = await getConversation(id)
+    if (generation !== historySelection) return
+    conversationId.value = detail.conversation_id
+    turns.value = detail.turns.map(item => ({
+      id: ++sequence,
+      question: item.question,
+      state: item.result ? 'answered' : item.status === 'cancelled' ? 'stopped'
+        : item.status === 'running' ? 'remote' : 'failed',
+      result: item.result ?? undefined,
+      error: item.status === 'failed'
+        ? new RequestError(describeError(item.error_code ?? ''), item.error_code ?? '', item.retryable)
+        : undefined,
+    }))
+    activeEvidence.value = undefined
+    activeCitation.value = undefined
+    draft.value = ''
+    scrollToLatest()
+  } catch (error) {
+    if (generation === historySelection) {
+      historyError.value = error instanceof RequestError ? error.message : '无法打开此对话。'
+    }
+  } finally {
+    if (generation === historySelection) historyLoading.value = false
+  }
+}
+
+async function removeHistory(item: ConversationSummary) {
+  if (deleting.value || !window.confirm(`删除对话「${item.title}」？`)) return
+  deleting.value = item.conversation_id
+  historyError.value = ''
+  if (conversationId.value === item.conversation_id) stop()
+  try {
+    await deleteConversation(item.conversation_id)
+    if (conversationId.value === item.conversation_id) clearChat()
+    history.value = history.value.filter(entry => entry.conversation_id !== item.conversation_id)
+    await refreshHistory()
+  } catch (error) {
+    historyError.value = error instanceof RequestError ? error.message : '无法删除此对话。'
+  } finally {
+    deleting.value = undefined
+  }
 }
 
 function stop() {
@@ -134,8 +194,11 @@ function stop() {
 }
 
 function clearChat() {
+  historySelection++
+  historyLoading.value = false
   showView('chat')
   stop()
+  conversationId.value = undefined
   turns.value = []
   activeEvidence.value = undefined
   activeCitation.value = undefined
@@ -148,29 +211,30 @@ function submitDraft() {
   void submit(draft.value.trim())
 }
 
-function retryTurn(turn: Turn) {
-  if (turn.replay) {
-    void submit(turn.question, turn.replay)
-  } else {
-    draft.value = turn.question
-    composer.value?.focus()
-  }
+function editQuestion(question: string) {
+  draft.value = question
+  composer.value?.focus()
 }
 
-async function submit(question: string, replay?: ReplayCase) {
-  if (!question || working.value) return
+async function submit(question: string) {
+  if (!question || working.value || historyLoading.value) return
   const id = ++sequence
   const controller = new AbortController()
-  turns.value.push({ id, question, mode: replay ? 'replay' : 'live', replay, state: 'waiting' })
+  turns.value.push({ id, question, state: 'waiting' })
   const turn = turns.value[turns.value.length - 1]
   pending = { id, controller }
-  if (!replay) draft.value = ''
+  draft.value = ''
   scrollToLatest()
   try {
+    if (!conversationId.value) {
+      const created = await createConversation(controller.signal)
+      if (pending?.id !== id) return
+      conversationId.value = created.conversation_id
+      void refreshHistory()
+    }
     const result = await postQuery({
       question,
-      mode: turn.mode,
-      replay_case_id: replay,
+      conversation_id: conversationId.value,
       allow_web: allowWeb.value,
     }, controller.signal)
     if (pending?.id !== id) return
@@ -183,6 +247,7 @@ async function submit(question: string, replay?: ReplayCase) {
   } finally {
     if (pending?.id === id) {
       pending = undefined
+      void refreshHistory()
       scrollToLatest()
     }
   }
@@ -194,12 +259,6 @@ function onComposerKey(event: KeyboardEvent) {
   submitDraft()
 }
 
-function displayedAnswer(result: QueryResult) {
-  const answer = result.mode === 'replay'
-    ? result.answer.replaceAll(' facet', '要点').replaceAll('Sparse 补检', '关键词补查').replaceAll('；', '。')
-    : result.answer
-  return answerParts(answer, result.citations)
-}
 </script>
 
 <template>
@@ -213,12 +272,19 @@ function displayedAnswer(result: QueryResult) {
         <button class="nav-item" :class="{ current: view === 'chat' }" :aria-current="view === 'chat' ? 'page' : undefined" type="button" @click="showView('chat')"><MessageSquare :size="17" /> 文献问答</button>
         <button class="nav-item" :class="{ current: view === 'library' }" :aria-current="view === 'library' ? 'page' : undefined" type="button" @click="showView('library')"><BookOpen :size="17" /> 文献库</button>
       </nav>
-      <nav class="nav-list examples-nav" aria-label="回放案例">
-        <span class="nav-section">回放案例</span>
-        <button v-for="item in replayCases" :key="item.id" type="button" class="nav-item" :disabled="working"
-          @click="runReplay(item)">
-          <FlaskConical :size="16" /> {{ item.title }}
-        </button>
+      <nav class="history-nav" aria-label="对话历史">
+        <span class="nav-section">对话历史</span>
+        <p v-if="historyError" class="history-error" role="alert">{{ historyError }}</p>
+        <div v-for="item in history" :key="item.conversation_id" class="history-item">
+          <button type="button" class="nav-item"
+            :class="{ current: conversationId === item.conversation_id && view === 'chat' }"
+            :aria-current="conversationId === item.conversation_id && view === 'chat' ? 'page' : undefined"
+            @click="selectHistory(item.conversation_id)">
+            <span>{{ item.title }}</span>
+          </button>
+          <button type="button" class="icon-button history-delete" :disabled="!!deleting || historyLoading"
+            :aria-label="`删除对话 ${item.title}`" @click="removeHistory(item)"><Trash2 :size="15" /></button>
+        </div>
       </nav>
       <div class="sidebar-status" role="status"><span :class="{ online: liveReady }"></span>{{ serviceLabel }}</div>
     </aside>
@@ -238,7 +304,7 @@ function displayedAnswer(result: QueryResult) {
           <h2>想从论文中了解什么？</h2>
           <div class="suggestions">
             <button v-for="item in suggestions" :key="item.label" type="button"
-              @click="draft = item.question; composer?.focus()">
+              @click="editQuestion(item.question)">
               <component :is="item.icon" :size="18" />
               <strong>{{ item.label }}</strong><span>{{ item.question }}</span>
             </button>
@@ -251,33 +317,41 @@ function displayedAnswer(result: QueryResult) {
             <div class="assistant-message">
               <span class="assistant-icon"><Boxes :size="18" /></span>
               <div class="assistant-content">
-                <div class="answer-label"><strong>KG-CRAG</strong><span v-if="turn.mode === 'replay'">固定回放</span></div>
-                <p v-if="turn.state === 'waiting'" class="status-message" role="status">{{ turn.mode === 'replay' ? '正在读取固定示例…' : '正在检索并检查证据…' }}</p>
+                <div class="answer-label"><strong>KG-CRAG</strong></div>
+                <p v-if="turn.state === 'waiting'" class="status-message" role="status">正在检索并检查证据…</p>
                 <p v-else-if="turn.state === 'stopped'" class="status-message">已停止此请求。</p>
+                <p v-else-if="turn.state === 'remote'" class="status-message">上次请求仍在处理，请稍后重新打开对话。</p>
                 <div v-else-if="turn.error" class="error-message" role="alert">
                   <CircleAlert :size="18" />
                   <p>{{ turn.error.message }}</p>
-                  <button v-if="turn.error.retryable" type="button" :disabled="working" @click="retryTurn(turn)">{{ turn.replay ? '重试' : '重新编辑' }}</button>
+                  <button v-if="turn.error.retryable" type="button" :disabled="working" @click="editQuestion(turn.question)">重新编辑</button>
                 </div>
                 <template v-else-if="turn.result">
-                  <p class="answer-text"><template v-for="(part, index) in displayedAnswer(turn.result)" :key="index"><a
-                    v-if="part.citation && citationHref(turn.result.mode, part.citation)" class="inline-citation"
-                    :href="citationHref(turn.result.mode, part.citation)" target="_blank" rel="noopener noreferrer"
-                    :aria-label="`${part.citation.title}，在新标签页打开原文`">{{ part.text }}</a><button v-else-if="part.citation"
+                  <p class="answer-text"><template v-for="(part, index) in answerParts(turn.result.answer, turn.result.citations)" :key="index"><a
+                    v-if="part.citation && citationHref(part.citation)" class="inline-citation"
+                    :href="citationHref(part.citation)" target="_blank" rel="noopener noreferrer"
+                    :aria-label="[part.citation.citation_id, part.citation.title, citationPosition(part.citation), '在新标签页打开原文'].filter(Boolean).join('，')">{{ part.text }}</a><button v-else-if="part.citation"
                     class="inline-citation" type="button" @click="openEvidence(turn, $event, part.citation.citation_id)"
                   >{{ part.text }}</button><template v-else>{{ part.text }}</template></template></p>
                   <div v-if="turn.result.citations.length" class="answer-citations">
-                    <template v-for="(citation, index) in turn.result.citations" :key="citation.citation_id">
-                      <a v-if="citationHref(turn.result.mode, citation)" :href="citationHref(turn.result.mode, citation)"
-                        target="_blank" rel="noopener noreferrer">
-                        <span>{{ index + 1 }}</span>{{ citation.title }}<small>{{ citation.external ? '外部网页 ↗' : 'PDF ↗' }}</small>
-                      </a>
-                      <button v-else type="button" @click="openEvidence(turn, $event, citation.citation_id)">
-                        <span>{{ index + 1 }}</span>{{ citation.title }}<small>{{ turn.result.mode === 'replay' ? '示例' : '证据' }}</small>
-                      </button>
-                    </template>
+                    <div v-for="group in citationGroups(turn.result.citations)" :key="group.key" class="answer-citation-group">
+                      <strong>{{ group.title }}</strong>
+                      <div class="answer-citation-links">
+                        <template v-for="citation in group.citations" :key="citation.citation_id">
+                          <a v-if="citationHref(citation)" :href="citationHref(citation)" :title="citationPosition(citation)"
+                            target="_blank" rel="noopener noreferrer">
+                            <span>{{ citation.citation_id }}</span>
+                            <small>{{ citation.external ? '外部网页' : citation.page ? `第 ${citation.page} 页` : 'PDF' }} ↗</small>
+                          </a>
+                          <button v-else type="button" @click="openEvidence(turn, $event, citation.citation_id)">
+                            <span>{{ citation.citation_id }}</span><small>证据</small>
+                          </button>
+                        </template>
+                      </div>
+                    </div>
                   </div>
-                  <button type="button" class="show-evidence" @click="openEvidence(turn, $event)"><ListTree :size="16" /> 查看证据与检索过程</button>
+                  <button v-if="turn.result.stop_reason !== 'clarification_needed'" type="button" class="show-evidence"
+                    @click="openEvidence(turn, $event)"><ListTree :size="16" /> 查看证据与检索过程</button>
                 </template>
               </div>
             </div>
@@ -297,13 +371,13 @@ function displayedAnswer(result: QueryResult) {
                 </button>
                 <div v-if="settingsOpen" id="workbench-query-settings" class="settings-popover">
                   <div class="popover-heading"><strong>问答设置</strong><button type="button" class="icon-button" aria-label="关闭问答设置" @click="closeSettings"><X :size="16" /></button></div>
-                  <label class="check"><input v-model="allowWeb" type="checkbox" /> 允许补查外部网页</label>
+                  <label class="check"><input v-model="allowWeb" type="checkbox" /> 允许联网补充搜索</label>
                 </div>
               </div>
-              <span v-if="allowWeb">已允许网页补查</span>
+              <span v-if="allowWeb">已允许联网搜索</span>
             </div>
             <button v-if="working" type="button" class="send-button" aria-label="停止请求" @click="stop"><Square :size="15" fill="currentColor" /></button>
-            <button v-else type="submit" class="send-button" aria-label="发送问题" :disabled="!draft.trim()"><ArrowUp :size="20" /></button>
+            <button v-else type="submit" class="send-button" aria-label="发送问题" :disabled="!draft.trim() || historyLoading"><ArrowUp :size="20" /></button>
           </div>
         </div>
       </form>

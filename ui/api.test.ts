@@ -2,21 +2,20 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { apiRequest, postQuery, RequestError } from './api.ts'
 
-test('查询仅提交当前问题，回放忽略 Web，界面查询不请求 Trace', async (context) => {
+test('工作台只发实时查询，提交当前问题、会话和网页补查许可', async (context) => {
   const bodies: unknown[] = []
   context.mock.method(globalThis, 'fetch', async (path: string, options: RequestInit) => {
     assert.equal(path, '/v1/queries')
     assert.equal(options.method, 'POST')
     bodies.push(JSON.parse(String(options.body)))
-    return Response.json({ mode: 'replay' })
+    return Response.json({ mode: 'live' })
   })
-  const base = { question: '  问题一 ', allow_web: true, replay_case_id: 'sufficient' } as const
   const signal = new AbortController().signal
-  await postQuery({ ...base, mode: 'replay' }, signal)
-  await postQuery({ ...base, mode: 'live', question: '问题二' }, signal)
+  await postQuery({ question: '  问题一 ', allow_web: false }, signal)
+  await postQuery({ question: '它的局限呢', conversation_id: 'a'.repeat(32), allow_web: true }, signal)
   assert.deepEqual(bodies, [
-    { question: '问题一', mode: 'replay', replay_case_id: 'sufficient', allow_web: false, include_trace: false },
-    { question: '问题二', mode: 'live', allow_web: true, include_trace: false },
+    { question: '问题一', mode: 'live', allow_web: false, include_trace: false },
+    { question: '它的局限呢', mode: 'live', conversation_id: 'a'.repeat(32), allow_web: true, include_trace: false },
   ])
 })
 

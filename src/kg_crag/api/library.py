@@ -8,6 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import FileResponse
 
+from kg_crag.api.origin import require_same_origin
 from kg_crag.application.library import LibraryService
 from kg_crag.application.services import ApplicationServiceError
 from kg_crag.models import ApplicationErrorCode
@@ -22,17 +23,6 @@ from kg_crag.models.library import (
 PaperKey = Annotated[str, Query(min_length=1, max_length=160)]
 BuildKey = Annotated[str, Path(pattern=r"^[a-f0-9]{32}$")]
 SnapshotKey = Annotated[str, Path(pattern=r"^[a-f0-9]{64}$")]
-
-
-def _require_same_origin(request: Request) -> None:
-    origin = request.headers.get("origin")
-    expected = f"{request.url.scheme}://{request.headers.get('host', '')}"
-    if (origin and origin != expected) or request.headers.get("sec-fetch-site") == "cross-site":
-        raise ApplicationServiceError(
-            ApplicationErrorCode.VALIDATION,
-            "工作台只接受同源浏览器写入。",
-            status_code=403,
-        )
 
 
 def create_library_router(library: LibraryService) -> APIRouter:
@@ -73,7 +63,7 @@ def create_library_router(library: LibraryService) -> APIRouter:
     async def upload(
         request: Request, filename: Annotated[str, Query(min_length=1, max_length=255)]
     ) -> LibraryDocument:
-        _require_same_origin(request)
+        require_same_origin(request)
         if request.headers.get("content-type", "").split(";", 1)[0] != "application/pdf":
             raise ApplicationServiceError(
                 ApplicationErrorCode.VALIDATION,
@@ -93,7 +83,7 @@ def create_library_router(library: LibraryService) -> APIRouter:
 
     @router.post("/builds", status_code=202)
     async def build(payload: LibraryBuildRequest, request: Request) -> LibraryBuild:
-        _require_same_origin(request)
+        require_same_origin(request)
         return await library.create_build(payload.paper_id)
 
     @router.get("/builds/{build_id}")
@@ -102,7 +92,7 @@ def create_library_router(library: LibraryService) -> APIRouter:
 
     @router.post("/snapshots/{snapshot_id}/activate")
     async def activate(snapshot_id: SnapshotKey, request: Request) -> LibraryActivation:
-        _require_same_origin(request)
+        require_same_origin(request)
         return await library.activate(snapshot_id)
 
     return router

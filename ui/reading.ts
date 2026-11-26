@@ -1,4 +1,4 @@
-import type { Citation, Mode } from './api'
+import type { Citation } from './api'
 
 export interface ReaderTarget {
   paperId: string
@@ -25,8 +25,7 @@ export function readerTarget(hash: string): ReaderTarget | undefined {
   return { paperId, page: Number.isSafeInteger(page) ? page : null, citation: query.get('citation') === '1' }
 }
 
-export function citationHref(mode: Mode, citation: Citation): string | undefined {
-  if (mode !== 'live') return
+export function citationHref(citation: Citation): string | undefined {
   if (!citation.external) {
     if (citation.paper_id) return readerHref({ paperId: citation.paper_id, page: citation.page, citation: true })
     return
@@ -38,6 +37,23 @@ export function citationHref(mode: Mode, citation: Citation): string | undefined
   } catch {
     return
   }
+}
+
+export function citationGroups(citations: Citation[]) {
+  const groups = new Map<string, { key: string; title: string; citations: Citation[] }>()
+  for (const citation of citations) {
+    const key = !citation.external && citation.paper_id
+      ? `paper:${citation.paper_id}`
+      : `citation:${citation.citation_id}`
+    const group = groups.get(key)
+    if (group) group.citations.push(citation)
+    else groups.set(key, { key, title: citation.title, citations: [citation] })
+  }
+  return [...groups.values()]
+}
+
+export function citationPosition(citation: Citation): string {
+  return [citation.page ? `第 ${citation.page} 页` : null, citation.section].filter(Boolean).join(' · ')
 }
 
 export function answerParts(answer: string, citations: Citation[]) {

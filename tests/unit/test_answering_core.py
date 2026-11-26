@@ -14,6 +14,7 @@ from kg_crag.answering import (
     parse_grounded_answer,
 )
 from kg_crag.answering.config import AnswerGenerationConfig
+from kg_crag.answering.context import render_answer_claims
 from kg_crag.answering.prompt import load_structured_prompt
 from kg_crag.correction.coverage import build_coverage_matrix
 from kg_crag.correction.sufficiency import assess_sufficiency
@@ -141,6 +142,20 @@ def test_critic_context_keeps_only_cited_evidence_with_original_numbering() -> N
     assert context.startswith("[E2]")
     assert "[E1]" not in context
     assert [item.citation_id for item in bindings] == ["E2"]
+
+
+def test_answer_claims_flow_within_a_topic_and_keep_citations_and_enumeration() -> None:
+    candidate, _, _, _, _ = _candidate()
+    first = candidate.claims[0]
+    second = first.model_copy(update={"text": "This lets the agent reuse routines."})
+    next_topic = first.model_copy(
+        update={"text": "The benchmark measures task success.", "facet_ids": ["facet-evaluation"]}
+    )
+    bullet = next_topic.model_copy(update={"text": "1. Count completed tasks."})
+    assert render_answer_claims([first, second, next_topic, bullet]) == (
+        "It uses a skill library. [E1] This lets the agent reuse routines. [E1]\n\n"
+        "The benchmark measures task success. [E1]\n1. Count completed tasks. [E1]"
+    )
 
 
 def test_parser_accepts_only_a_single_markdown_json_fence_wrapper() -> None:

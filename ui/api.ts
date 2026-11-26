@@ -1,10 +1,6 @@
-export type Mode = 'live' | 'replay'
-export type ReplayCase = 'sufficient' | 'corrected-gap' | 'conservative-stop'
-
 export interface QueryInput {
   question: string
-  mode: Mode
-  replay_case_id?: ReplayCase
+  conversation_id?: string
   allow_web: boolean
 }
 
@@ -16,12 +12,12 @@ export interface Citation {
   paper_id: string | null
   section: string | null
   page: number | null
+  excerpt?: string | null
   url: string | null
   external: boolean
 }
 
 export interface QueryResult {
-  mode: Mode
   answer: string
   citations: Citation[]
   retrieval_path: string[]
@@ -49,8 +45,25 @@ export interface QueryResult {
 }
 
 export interface Readiness {
-  available_modes: Mode[]
+  available_modes: string[]
   components: { component: string; status: 'ready' | 'warming' | 'degraded' | 'disabled' }[]
+}
+
+export interface ConversationSummary {
+  conversation_id: string
+  title: string
+  updated_at: string
+}
+
+export interface ConversationDetail extends ConversationSummary {
+  turns: {
+    turn_id: string
+    question: string
+    status: 'running' | 'completed' | 'clarification' | 'failed' | 'cancelled'
+    result: QueryResult | null
+    error_code: string | null
+    retryable: boolean
+  }[]
 }
 
 export class RequestError extends Error {
@@ -78,6 +91,12 @@ const errorMessages = {
   cancelled: '本次请求已取消。',
 }
 
+export function describeError(code: string): string {
+  return Object.hasOwn(errorMessages, code)
+    ? errorMessages[code as keyof typeof errorMessages]
+    : '操作未完成，请稍后重试。'
+}
+
 export async function apiRequest<T>(
   path: string,
   init: RequestInit = {},
@@ -87,17 +106,15 @@ export async function apiRequest<T>(
   const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline
   try {
     const response = await fetch(path, { ...init, signal })
+    if (response.status === 204) return undefined as T
     const payload = await response.json().catch(() => null)
     if (response.ok && payload && typeof payload === 'object' && !Array.isArray(payload)) {
       return payload as T
     }
     const error = payload?.schema_version === 'v1' ? payload.error : null
     const code = typeof error?.code === 'string' ? error.code : 'invalid_response'
-    const message = Object.hasOwn(errorMessages, code)
-      ? errorMessages[code as keyof typeof errorMessages]
-      : '操作未完成，请稍后重试。'
     throw new RequestError(
-      response.status === 413 ? '提交的内容超过大小限制。' : message,
+      response.status === 413 ? '提交的内容超过大小限制。' : describeError(code),
       code,
       typeof error?.retryable === 'boolean' ? error.retryable : response.status >= 500,
     )
@@ -109,14 +126,13 @@ export async function apiRequest<T>(
 }
 
 export function postQuery(input: QueryInput, signal: AbortSignal) {
-  const { question, mode, replay_case_id, allow_web } = input
-  const body: QueryInput & { include_trace: boolean } = {
-    question: question.trim(),
-    mode,
-    allow_web: mode === 'live' && allow_web,
+  const body = {
+    question: input.question.trim(),
+    mode: 'live',
+    allow_web: input.allow_web,
     include_trace: false,
+    conversation_id: input.conversation_id,
   }
-  if (mode === 'replay' && replay_case_id) body.replay_case_id = replay_case_id
   return apiRequest<QueryResult>('/v1/queries', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -127,4 +143,22 @@ export function postQuery(input: QueryInput, signal: AbortSignal) {
 
 export function fetchReadiness() {
   return apiRequest<Readiness>('/ready', {}, 5000)
+}
+
+const conversationPath = '/v1/conversations'
+
+export function listConversations() {
+  return apiRequest<{ items: ConversationSummary[] }>(conversationPath, {}, 8000)
+}
+
+export function createConversation(signal: AbortSignal) {
+  return apiRequest<ConversationSummary>(conversationPath, { method: 'POST', signal }, 8000)
+}
+
+export function getConversation(id: string) {
+  return apiRequest<ConversationDetail>(`${conversationPath}/${encodeURIComponent(id)}`, {}, 8000)
+}
+
+export function deleteConversation(id: string) {
+  return apiRequest<void>(`${conversationPath}/${encodeURIComponent(id)}`, { method: 'DELETE' }, 8000)
 }

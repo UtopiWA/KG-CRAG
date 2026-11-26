@@ -15,6 +15,7 @@ from kg_crag.answering.context import (
     BoundEvidence,
     build_answer_context,
     parse_grounded_answer,
+    render_answer_claims,
 )
 from kg_crag.answering.critic import SemanticCritic
 from kg_crag.answering.policy import decide_reflection
@@ -606,12 +607,8 @@ def _safe_candidate(state: AnswerWorkflowState) -> GroundedAnswerCandidate | Non
         return None
     used_citations = {value for item in claims for value in item.citation_ids}
     citations = [item for item in state.candidate.citations if item.citation_id in used_citations]
-    answer = "\n".join(
-        f"{item.text} {' '.join(f'[{value}]' for value in item.citation_ids)}".rstrip()
-        for item in claims
-    )
     return GroundedAnswerCandidate(
-        answer=answer,
+        answer=render_answer_claims(claims),
         claims=claims,
         citations=citations,
         confidence=min(state.candidate.confidence, 0.5),

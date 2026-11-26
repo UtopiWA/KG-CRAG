@@ -1,16 +1,16 @@
 # KG-CRAG
 
-KG-CRAG 是面向科研文献的知识缺口感知纠错 RAG Agent。Vue 工作台提供论文问答、证据诊断、PDF 文献库和引用跳页。实时问答使用 Dense/Sparse Hybrid，按配置使用图检索与受控 Web 补证。
+KG-CRAG 是面向科研文献的知识缺口感知纠错 RAG Agent。Vue 工作台提供论文问答、会话历史、证据诊断、PDF 文献库和引用跳页。实时问答使用 Dense/Sparse Hybrid，按配置使用图检索与受控 Web 补证。
 
 ## 本地启动
 
 在仓库根目录运行：
 
 ```powershell
-python scripts/start_workbench.py
+python scripts/start_workbench.py --live
 ```
 
-打开 <http://127.0.0.1:7860>，点击侧栏案例可运行离线演示。文献库可上传和预览 PDF。实时提问和构建使用 `--live`，模型与索引配置见[工作台手册](docs/application.md)。按 `Ctrl+C` 停止，用 `--port` 改端口。
+打开 <http://127.0.0.1:7860>，待侧栏显示实时问答就绪后，选择首页的真实论文问题或输入自己的问题。文献库可上传和预览 PDF。模型与索引配置见[工作台手册](docs/application.md)。按 `Ctrl+C` 停止，用 `--port` 改端口。
 
 首次使用需要 Python 3.11 或 3.12。需要构建前端时，还需 Node.js 22.12+ 和 npm。
 

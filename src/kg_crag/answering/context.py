@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -22,6 +23,8 @@ from kg_crag.models import (
     GroundedClaim,
 )
 from kg_crag.models.domain import StrictModel
+
+_LIST_ITEM = re.compile(r"^(?:[-*•]\s+|\d+(?:\.(?!\d)|[)、]))")
 
 
 class _GeneratedClaim(StrictModel):
@@ -173,6 +176,25 @@ def _claim_id(payload: dict[str, Any]) -> str:
     return "claim-" + stable_digest(payload)[:16]
 
 
+def render_answer_claims(claims: list[GroundedClaim]) -> str:
+    """按结论主题组织正文，同时将原引用留在各自支持的句子后。"""
+
+    parts: list[str] = []
+    previous: GroundedClaim | None = None
+    for claim in claims:
+        if previous is not None:
+            if _LIST_ITEM.match(claim.text) or _LIST_ITEM.match(previous.text):
+                parts.append("\n")
+            elif set(previous.facet_ids).isdisjoint(claim.facet_ids):
+                parts.append("\n\n")
+            else:
+                parts.append(" ")
+        citations = " ".join(f"[{value}]" for value in claim.citation_ids)
+        parts.append(f"{claim.text} {citations}".rstrip())
+        previous = claim
+    return "".join(parts)
+
+
 def parse_grounded_answer(
     raw: str,
     bindings: list[BoundEvidence],
@@ -229,12 +251,8 @@ def parse_grounded_answer(
         claims.append(GroundedClaim(claim_id=_claim_id(claim_payload), **claim_payload))
         used_citations.extend(value for value in citation_ids if value not in used_citations)
     citations = [_citation(by_id[item]) for item in used_citations]
-    answer = "\n".join(
-        f"{item.text} {' '.join(f'[{value}]' for value in item.citation_ids)}".rstrip()
-        for item in claims
-    )
     return GroundedAnswerCandidate(
-        answer=answer,
+        answer=render_answer_claims(claims),
         claims=claims,
         citations=citations,
         confidence=payload.confidence,

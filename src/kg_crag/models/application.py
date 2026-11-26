@@ -64,6 +64,7 @@ class QueryRequest(StrictModel):
     replay_case_id: str | None = Field(default=None, pattern=r"^[a-z0-9-]{3,64}$")
     allow_web: bool = False
     include_trace: bool = False
+    conversation_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
     @model_validator(mode="after")
     def replay_case_matches_mode(self) -> QueryRequest:
@@ -71,6 +72,8 @@ class QueryRequest(StrictModel):
             raise ValueError("replay_case_id is only valid in replay mode")
         if self.mode is ApplicationMode.REPLAY and self.allow_web:
             raise ValueError("allow_web is only valid in live mode")
+        if self.mode is ApplicationMode.REPLAY and self.conversation_id is not None:
+            raise ValueError("conversation context is only valid in live mode")
         return self
 
 
@@ -82,6 +85,7 @@ class CitationSummary(StrictModel):
     paper_id: str | None = Field(default=None, max_length=160)
     section: str | None = Field(default=None, max_length=200)
     page: int | None = Field(default=None, ge=1)
+    excerpt: str | None = Field(default=None, min_length=1, max_length=180)
     url: HttpUrl | None = None
     external: bool = False
 

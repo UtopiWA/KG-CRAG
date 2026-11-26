@@ -32,8 +32,8 @@ def _default_source_types() -> list[WebSourceType]:
 
 
 class AnswerPromptConfig(StrictModel):
-    answer_path: str = "prompts/grounded-answer-v2.txt"
-    critic_path: str = "prompts/answer-critic-v2.txt"
+    answer_path: str = "prompts/grounded-answer-v3.txt"
+    critic_path: str = "prompts/answer-critic-v3.txt"
     checker_version: str = "answer-checker-v1"
     policy_version: str = "answer-policy-v3"
 

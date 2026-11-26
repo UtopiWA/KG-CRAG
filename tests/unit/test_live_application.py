@@ -236,7 +236,7 @@ async def test_voyager_live_question_returns_grounded_answer_without_false_confl
             ),
             llm=llm,
             answer_prompt=load_structured_prompt(
-                Path("prompts/grounded-answer-v1.txt"),
+                Path("prompts/grounded-answer-v3.txt"),
                 placeholders={"question", "facets", "evidence_context", "constraints"},
             ),
             correction_config=corrective,
@@ -260,6 +260,7 @@ async def test_voyager_live_question_returns_grounded_answer_without_false_confl
     assert response.stop_reason == "accepted"
     assert "自动课程" in response.answer
     assert len(response.citations) == 1
+    assert response.citations[0].excerpt == evidence[0].content[:179].rstrip() + "…"
     assert response.facets[0].status is FacetStatus.COVERED
     assert response.facets[0].reason == "threshold_met"
     assert response.actions == []
