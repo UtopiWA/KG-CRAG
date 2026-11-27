@@ -2,9 +2,10 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   ArrowUp, BookOpen, BookOpenText, Boxes, ChevronUp, CircleAlert,
-  ListTree, Menu, MessageSquare, Plus, Search, Settings2, Square, Trash2, X,
+  ListTree, LoaderCircle, Menu, MessageSquare, Plus, Search, Settings2, Square, Trash2, X,
 } from 'lucide-vue-next'
 import EvidencePanel from './EvidencePanel.vue'
+import { questionTime, showQuestionTime } from './conversation'
 import LibraryView from './LibraryView.vue'
 import {
   createConversation, deleteConversation, describeError, fetchReadiness, getConversation,
@@ -16,6 +17,7 @@ import { answerParts, citationGroups, citationHref, citationPosition } from './r
 interface Turn {
   id: number
   question: string
+  startedAt?: string | null
   state: 'waiting' | 'answered' | 'failed' | 'stopped' | 'remote'
   result?: QueryResult
   error?: RequestError
@@ -56,13 +58,15 @@ const settingsButton = ref<HTMLButtonElement>()
 let sequence = 0
 let historyRequest = 0
 let historySelection = 0
-let pending: { id: number; controller: AbortController } | undefined
+let pending: { id: number; controller: AbortController; conversationId?: string; turn: Turn; turns: Turn[] } | undefined
+const runningConversation = ref<string>()
+const runningTurn = ref<Turn>()
+let historyTimer: ReturnType<typeof setTimeout> | undefined
 let returnFocus: HTMLElement | undefined
 let readinessTimer: ReturnType<typeof setTimeout> | undefined
 let mounted = false
 
-const latest = computed(() => turns.value.at(-1))
-const working = computed(() => latest.value?.state === 'waiting')
+const working = computed(() => !!runningTurn.value || history.value.some(item => item.running))
 const evidenceTurn = computed(() => turns.value.find(turn => turn.id === activeEvidence.value))
 const liveReady = computed(() => readiness.value?.available_modes.includes('live') ?? false)
 const serviceLabel = computed(() => {
@@ -97,6 +101,7 @@ onBeforeUnmount(() => {
   historySelection++
   historyRequest++
   clearTimeout(readinessTimer)
+  clearTimeout(historyTimer)
   pending?.controller.abort()
 })
 
@@ -133,28 +138,40 @@ function scrollToLatest() {
 }
 
 async function refreshHistory() {
+  clearTimeout(historyTimer)
   const generation = ++historyRequest
   try {
     const response = await listConversations()
     if (generation === historyRequest) history.value = response.items
   } catch {
     if (generation === historyRequest) historyError.value = '无法读取对话历史。'
+  } finally {
+    if (mounted && generation === historyRequest) historyTimer = setTimeout(refreshHistory, 4000)
   }
 }
 
 async function selectHistory(id: string) {
   const generation = ++historySelection
-  stop()
   showView('chat')
   historyError.value = ''
   historyLoading.value = true
   try {
+    if (pending?.conversationId === id) {
+      conversationId.value = id
+      turns.value = pending.turns
+      activeEvidence.value = undefined
+      activeCitation.value = undefined
+      draft.value = ''
+      scrollToLatest()
+      return
+    }
     const detail = await getConversation(id)
     if (generation !== historySelection) return
     conversationId.value = detail.conversation_id
     turns.value = detail.turns.map(item => ({
       id: ++sequence,
       question: item.question,
+      startedAt: item.started_at,
       state: item.result ? 'answered' : item.status === 'cancelled' ? 'stopped'
         : item.status === 'running' ? 'remote' : 'failed',
       result: item.result ?? undefined,
@@ -179,7 +196,7 @@ async function removeHistory(item: ConversationSummary) {
   if (deleting.value || !window.confirm(`删除对话「${item.title}」？`)) return
   deleting.value = item.conversation_id
   historyError.value = ''
-  if (conversationId.value === item.conversation_id) stop()
+  if (pending?.conversationId === item.conversation_id) stop()
   try {
     await deleteConversation(item.conversation_id)
     if (conversationId.value === item.conversation_id) clearChat()
@@ -195,12 +212,8 @@ async function removeHistory(item: ConversationSummary) {
 function stop() {
   if (!pending) return
   pending.controller.abort()
-  const turn = turns.value.find(item => item.id === pending?.id)
-  if (turn) {
-    turn.state = 'stopped'
-    turn.streamedText = undefined
-  }
-  pending = undefined
+  pending.turn.state = 'stopped'
+  pending.turn.streamedText = undefined
   composer.value?.focus()
 }
 
@@ -208,7 +221,6 @@ function clearChat() {
   historySelection++
   historyLoading.value = false
   showView('chat')
-  stop()
   conversationId.value = undefined
   turns.value = []
   activeEvidence.value = undefined
@@ -231,43 +243,52 @@ async function submit(question: string) {
   if (!question || working.value || historyLoading.value) return
   const id = ++sequence
   const controller = new AbortController()
-  turns.value.push({ id, question, state: 'waiting' })
+  const selectedGeneration = historySelection
+  let owner = conversationId.value
+  turns.value.push({ id, question, startedAt: new Date().toISOString(), state: 'waiting' })
   const turn = turns.value[turns.value.length - 1]
-  pending = { id, controller }
+  pending = { id, controller, conversationId: owner, turn, turns: turns.value }
+  runningTurn.value = turn
+  runningConversation.value = owner
   draft.value = ''
   scrollToLatest()
   try {
-    if (!conversationId.value) {
+    if (!owner) {
       const created = await createConversation(controller.signal)
       if (pending?.id !== id) return
-      conversationId.value = created.conversation_id
+      owner = created.conversation_id
+      pending.conversationId = owner
+      runningConversation.value = owner
+      if (selectedGeneration === historySelection) conversationId.value = owner
       void refreshHistory()
     }
     const result = await postQuery({
       question,
-      conversation_id: conversationId.value,
+      conversation_id: owner,
       allow_web: allowWeb.value,
     }, controller.signal, (event: QueryUpdate) => {
-      if (pending?.id !== id) return
+      if (pending?.id !== id || controller.signal.aborted) return
       if (event.type === 'stage') turn.stage = stageLabels[event.stage]
       else if (event.type === 'draft') turn.streamedText = event.text
       else turn.streamedText = (turn.streamedText ?? '') + event.text
-      scrollToLatest()
+      if (conversationId.value === owner && view.value === 'chat') scrollToLatest()
     })
-    if (pending?.id !== id) return
+    if (pending?.id !== id || controller.signal.aborted) return
     turn.result = result
     turn.streamedText = undefined
     turn.state = 'answered'
   } catch (error) {
     if (pending?.id !== id) return
-    turn.state = 'failed'
+    turn.state = controller.signal.aborted ? 'stopped' : 'failed'
     turn.streamedText = undefined
     turn.error = error instanceof RequestError ? error : new RequestError('问答请求未完成。', 'unknown')
   } finally {
     if (pending?.id === id) {
       pending = undefined
+      runningTurn.value = undefined
+      runningConversation.value = undefined
       void refreshHistory()
-      scrollToLatest()
+      if (conversationId.value === owner && view.value === 'chat') scrollToLatest()
     }
   }
 }
@@ -299,6 +320,7 @@ function onComposerKey(event: KeyboardEvent) {
             :class="{ current: conversationId === item.conversation_id && view === 'chat' }"
             :aria-current="conversationId === item.conversation_id && view === 'chat' ? 'page' : undefined"
             @click="selectHistory(item.conversation_id)">
+            <LoaderCircle v-if="runningConversation === item.conversation_id || item.running" class="running-spinner" :size="15" role="status" aria-label="正在生成回答" />
             <span>{{ item.title }}</span>
           </button>
           <button type="button" class="icon-button history-delete" :disabled="!!deleting || historyLoading"
@@ -331,8 +353,9 @@ function onComposerKey(event: KeyboardEvent) {
         </div>
 
         <div v-else class="messages">
-          <article v-for="turn in turns" :key="turn.id" class="turn">
-            <p class="user-message">{{ turn.question }}</p>
+          <article v-for="(turn, turnIndex) in turns" :key="turn.id" class="turn">
+            <time v-if="showQuestionTime(turn.startedAt, turns[turnIndex - 1]?.startedAt)" class="question-time" :datetime="turn.startedAt ?? undefined">{{ questionTime(turn.startedAt) }}</time>
+            <p class="user-message" :title="questionTime(turn.startedAt)">{{ turn.question }}</p>
             <div class="assistant-message">
               <span class="assistant-icon"><Boxes :size="18" /></span>
               <div class="assistant-content">
@@ -382,6 +405,8 @@ function onComposerKey(event: KeyboardEvent) {
       </div>
 
       <form v-show="view === 'chat'" class="composer-region" @submit.prevent="submitDraft">
+        <p v-if="working && runningConversation && conversationId !== runningConversation" class="running-notice">另一会话正在生成。<button type="button" @click="selectHistory(runningConversation)">查看运行中的会话</button></p>
+        <p v-else-if="working && !runningTurn" class="running-notice">已有会话正在生成，请等待完成。</p>
         <div class="composer">
           <textarea ref="composer" v-model="draft" aria-label="输入科研问题" placeholder="关于科研文献，问一个问题…" rows="2" maxlength="2000" @keydown="onComposerKey"></textarea>
           <div class="composer-actions">
@@ -398,7 +423,7 @@ function onComposerKey(event: KeyboardEvent) {
               </div>
               <span v-if="allowWeb">已允许联网搜索</span>
             </div>
-            <button v-if="working" type="button" class="send-button" aria-label="停止请求" @click="stop"><Square :size="15" fill="currentColor" /></button>
+            <button v-if="working" type="button" class="send-button" :disabled="!runningTurn" aria-label="停止请求" @click="stop"><Square :size="15" fill="currentColor" /></button>
             <button v-else type="submit" class="send-button" aria-label="发送问题" :disabled="!draft.trim() || historyLoading"><ArrowUp :size="20" /></button>
           </div>
         </div>

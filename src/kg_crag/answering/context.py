@@ -180,6 +180,14 @@ def _citation(binding: BoundEvidence) -> GroundedCitation:
         source_type=item.source_type,
         external=item.external,
         excerpt=excerpt if not item.external else None,
+        highlight_text=(
+            str(item.metadata.get("highlight_text") or raw_excerpt or binding.rendered_content)[
+                :8000
+            ]
+            or None
+        )
+        if not item.external
+        else None,
         paper_id=item.paper_id,
         section=item.location.section,
         page=item.location.page,

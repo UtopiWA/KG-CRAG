@@ -17,9 +17,9 @@ from kg_crag.retrieval.planning import QueryPlanningConfig
 
 
 class FacetRulesConfig(StrictModel):
-    version: str = "facet-rules-v3"
-    prompt_version: str = "facet-prompt-v3"
-    prompt_path: str = "prompts/facet-requirements-v3.txt"
+    version: str = "facet-rules-v4"
+    prompt_version: str = "facet-prompt-v4"
+    prompt_path: str = "prompts/facet-requirements-v4.txt"
     confidence_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
     max_facets: int = Field(default=12, ge=1, le=20)
     max_description_chars: int = Field(default=300, ge=20, le=500)

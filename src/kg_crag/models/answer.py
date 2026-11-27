@@ -116,6 +116,7 @@ class GroundedCitation(StrictModel):
     source_type: EvidenceSourceType
     external: bool
     excerpt: str | None = Field(default=None, min_length=1, max_length=180)
+    highlight_text: str | None = Field(default=None, min_length=1, max_length=8000)
     paper_id: str | None = None
     section: str | None = None
     page: int | None = Field(default=None, ge=1)

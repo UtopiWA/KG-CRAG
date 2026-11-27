@@ -1,15 +1,16 @@
-"""按问题挑选原文窗口并自动执行可验证的表格运算。"""
+"""按问题挑选原文窗口并提供有来源的原始表格数值。"""
 
 import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
+from itertools import zip_longest
 from pathlib import Path
-from typing import Annotated, Any, Literal, cast
+from typing import Any
 
 from pydantic import Field
 
-from kg_crag.application.tables import calculate_table, locate_pdf_quote, read_page_tables
+from kg_crag.application.tables import locate_pdf_quote, read_page_tables
 from kg_crag.indexing.processed import ProcessedPaper
 from kg_crag.ingestion.pdf_layout import table_text
 from kg_crag.models import Evidence, EvidenceLocation, EvidenceSourceType
@@ -20,7 +21,6 @@ from kg_crag.providers import LLMGeneration, LLMProvider, UsageAwareLLMProvider
 from kg_crag.providers.structured import json_body
 from kg_crag.retrieval.context_windows import (
     broad_question,
-    needs_table_data,
     query_windows,
     source_quote,
 )
@@ -31,23 +31,8 @@ class SourceWindow(StrictModel):
     quote: str = Field(min_length=1, max_length=6000)
 
 
-class TableOperation(StrictModel):
-    table_id: str
-    operation: Literal["sort", "difference", "ratio", "relative_change", "mean", "sum"]
-    column: int = Field(ge=0, le=19)
-    first: int = Field(default=0, ge=0, le=79)
-    second: int = Field(default=1, ge=0, le=79)
-    descending: bool = True
-    row_indices: list[Annotated[int, Field(ge=0, le=79)]] | None = Field(
-        default=None,
-        min_length=1,
-        max_length=80,
-    )
-
-
 class ResearchPlan(StrictModel):
     windows: list[SourceWindow] = Field(default_factory=list, max_length=20)
-    calculations: list[TableOperation] = Field(default_factory=list, max_length=8)
 
 
 @dataclass
@@ -56,7 +41,7 @@ class ResearchResult:
     input_tokens: int = 0
     output_tokens: int = 0
     calls: int = 0
-    calculations: int = 0
+    tables: int = 0
     rejected: int = 0
     status: str = "disabled"
     estimated: bool = False
@@ -169,7 +154,7 @@ class ResearchAssistant:
             result.status = "no_sources"
             return result
         sources = self.expand_sources(evidence)
-        broad = broad_question(question) or needs_table_data(question)
+        broad = broad_question(question)
         source_limit = (
             self.config.max_sources
             if broad
@@ -182,11 +167,7 @@ class ResearchAssistant:
             else min(self.config.max_input_chars, self.config.simple_input_chars)
         )
         try:
-            tables = (
-                await asyncio.to_thread(self.collect_tables, sources)
-                if needs_table_data(question)
-                else {}
-            )
+            tables = await asyncio.to_thread(self.collect_tables, sources)
         except (OSError, ValueError, RuntimeError):
             tables = {}
         payload: dict[str, Any] = {
@@ -202,28 +183,40 @@ class ResearchAssistant:
                 }
                 for e in sources
             ],
-            "tables": [
-                {
-                    "table_id": key,
-                    "paper_id": e.paper_id,
-                    "page": e.location.page,
-                    "caption": t.caption,
-                    "columns": t.columns,
-                    "rows": t.rows,
-                }
-                for key, (e, t) in tables.items()
-            ],
         }
+        table_evidence = [
+            original.model_copy(
+                update={
+                    "evidence_id": key,
+                    "content": table_text(table),
+                    "metadata": {
+                        **original.metadata,
+                        "table_id": key,
+                        "original_table": True,
+                        "highlight_text": table_text(table)[:8000],
+                    },
+                }
+            )
+            for key, (original, table) in tables.items()
+        ]
+        result.tables = len(table_evidence)
+
+        def include_tables(texts: list[Evidence]) -> list[Evidence]:
+            # 两类来源交替，避免后续来源上限把排在正文末尾的原表全部截掉。
+            return [
+                item
+                for pair in zip_longest(texts[: self.config.max_sources], table_evidence)
+                for item in pair
+                if item is not None
+            ]
+
+        result.evidence = include_tables(evidence)
         serialized = json.dumps(payload, ensure_ascii=False)
         while len(serialized) > input_limit:
             if len(payload["sources"]) > max(4, len(evidence)):
                 payload["sources"].pop()
-            elif len(payload["tables"]) > 1:
-                payload["tables"].pop()
             elif len(payload["sources"]) > 1:
                 payload["sources"].pop()
-            elif payload["tables"]:
-                payload["tables"].pop()
             else:
                 result.status = "input_limit"
                 return result
@@ -259,7 +252,6 @@ class ResearchAssistant:
             return result
         allowed_sources = {entry["evidence_id"] for entry in payload["sources"]}
         by_id = {e.evidence_id: e for e in sources if e.evidence_id in allowed_sources}
-        allowed_tables = {entry["table_id"] for entry in payload["tables"]}
         selected: list[Evidence] = []
         seen: set[str] = set()
         for window in plan.windows:
@@ -309,83 +301,23 @@ class ResearchAssistant:
                             "location": location,
                             "metadata": {
                                 **original.metadata,
+                                "highlight_text": window.quote[:8000],
                                 "original_evidence_id": original.evidence_id,
                             },
                         }
                     )
                 )
                 seen.add(identity)
-        for operation in plan.calculations:
-            if operation.table_id not in allowed_tables:
-                result.rejected += 1
-                continue
-            original, table = tables[operation.table_id]
-            try:
-                calculation = calculate_table(
-                    table,
-                    operation=operation.operation,
-                    column=operation.column,
-                    first=operation.first,
-                    second=operation.second,
-                    descending=operation.descending,
-                    row_indices=operation.row_indices,
-                )
-            except ValueError:
-                result.rejected += 1
-                continue
-            if operation.operation == "sort":
-                order = cast(list[int], calculation["row_order"])
-                calculation["ranked_rows"] = [
-                    {"row": i, "label": table.rows[i][0], "value": table.rows[i][operation.column]}
-                    for i in order[:20]
-                ]
-                calculation["shown_rows"] = min(20, len(order))
-            elif operation.operation in {"difference", "ratio", "relative_change"}:
-                calculation["first_row"] = table.rows[operation.first]
-                calculation["second_row"] = table.rows[operation.second]
-            text = (
-                f"Paper: {original.metadata.get('title', original.paper_id)}\n"
-                + table_text(table)[:180]
-                + "\nVerified calculation: "
-                + json.dumps(calculation, ensure_ascii=False)
-            )
-            if len(text) > 10000:
-                result.rejected += 1
-                continue
-            identity = (
-                "calculation-"
-                + hashlib.sha256(
-                    (operation.table_id + operation.model_dump_json()).encode()
-                ).hexdigest()[:24]
-            )
-            selected.append(
-                original.model_copy(
-                    update={
-                        "evidence_id": identity,
-                        "content": text,
-                        "metadata": {
-                            **original.metadata,
-                            "verified_calculation": True,
-                            "table_id": operation.table_id,
-                            "citation_excerpt": table_text(table)[:180],
-                        },
-                    }
-                )
-            )
-            result.calculations += 1
-        result.evidence = selected or list(evidence)
+        if selected:
+            result.evidence = include_tables(selected)
         result.status = "refined" if selected else "original_fallback"
         repairs = self.config.max_repairs if remaining_repairs is None else remaining_repairs
-        if (
-            repairs
-            and result.rejected
-            and (not selected or (plan.calculations and not result.calculations))
-        ):
+        if repairs and result.rejected and not selected:
             repaired = await self.refine(
                 question,
                 evidence,
                 remaining_repairs=repairs - 1,
-                feedback="先前选择未通过程序校验。核对原文逐字摘录、table_id、数值列、原表行号和单位后重新规划。不要重复无效操作。",
+                feedback="先前选择未通过程序校验。核对原文逐字摘录后重新规划。不要重复无效选择。",
             )
             repaired.calls += result.calls
             repaired.input_tokens += result.input_tokens

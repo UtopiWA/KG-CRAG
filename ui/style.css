@@ -216,3 +216,10 @@ button svg, .brand svg, .evidence-header svg { flex-shrink: 0; }
 .table-scroll th { background: #edf4ff; position: sticky; top: 0; }
 .textLayer span.evidence-highlight { background-color: #ffdd5588; box-shadow: 0 0 0 1px #e4b62b; }
 .pdf-evidence-region { position: absolute; pointer-events: none; background: #ffdd5533; outline: 2px solid #dba720; z-index: 3; }
+
+.running-spinner { flex-shrink: 0; color: var(--blue); animation: running-spin 1s linear infinite; }
+@keyframes running-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .running-spinner { animation-duration: 3s; } }
+.question-time { display: block; margin: 18px 0; text-align: center; color: var(--muted); font-size: .75rem; }
+.running-notice { padding: 0 8px 8px; color: var(--muted); font-size: .8rem; }
+.running-notice button { border: 0; background: none; color: var(--blue); }

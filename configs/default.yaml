@@ -29,7 +29,7 @@ corrective_workflow:
     timeout_seconds: 60
     max_output_tokens: 4000
     max_repairs: 1
-    prompt_path: prompts/research-evidence-v1.txt
+    prompt_path: prompts/research-evidence-v2.txt
   semantic_assessment:
     enabled: true
     max_sources: 16
@@ -40,15 +40,15 @@ corrective_workflow:
     prompt_path: prompts/semantic-support-v1.txt
   queries:
     enabled: true
-    prompt_path: prompts/retrieval-query-v3.txt
+    prompt_path: prompts/retrieval-query-v4.txt
     max_query_chars: 600
     max_input_chars: 6000
     max_output_tokens: 768
     timeout_seconds: 12
   facets:
-    version: facet-rules-v3
-    prompt_version: facet-prompt-v3
-    prompt_path: prompts/facet-requirements-v3.txt
+    version: facet-rules-v4
+    prompt_version: facet-prompt-v4
+    prompt_path: prompts/facet-requirements-v4.txt
     confidence_threshold: 0.75
     max_facets: 12
     max_description_chars: 300
@@ -96,8 +96,8 @@ grounded_answer:
   schema_version: v1
   enabled: false
   prompts:
-    answer_path: prompts/grounded-answer-v4.txt
-    critic_path: prompts/answer-critic-v3.txt
+    answer_path: prompts/grounded-answer-v5.txt
+    critic_path: prompts/answer-critic-v4.txt
     checker_version: answer-checker-v1
     policy_version: answer-policy-v4
   generation:

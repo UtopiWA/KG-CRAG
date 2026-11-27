@@ -9,6 +9,19 @@
           "title": "Action",
           "type": "string"
         },
+        "dense_query": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dense Query"
+        },
         "reason": {
           "maxLength": 300,
           "minLength": 1,
@@ -20,6 +33,19 @@
           "minimum": 0,
           "title": "Sequence",
           "type": "integer"
+        },
+        "sparse_query": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sparse Query"
         },
         "status": {
           "maxLength": 100,
@@ -166,6 +192,20 @@
           "default": false,
           "title": "External",
           "type": "boolean"
+        },
+        "highlight_text": {
+          "anyOf": [
+            {
+              "maxLength": 8000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight Text"
         },
         "page": {
           "anyOf": [

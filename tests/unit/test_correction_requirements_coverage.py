@@ -182,7 +182,8 @@ async def test_llm_optional_requirement_stays_optional() -> None:
 async def test_llm_requirement_provider_supplies_schema_accepts_fence_and_tracks_usage() -> None:
     candidate = RequirementCandidate(
         kind=FacetKind.MULTI_HOP,
-        description="方法、数据集与结果之间的关系链",
+        description="比较方法并说明关系链",
+        question_spans=["比较方法并说明关系链"],
         expected_evidence_types=[EvidenceSourceType.CHUNK, EvidenceSourceType.GRAPH],
         condition=SatisfactionCondition(
             kind=ConditionKind.GRAPH_PATH,

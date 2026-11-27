@@ -19,7 +19,7 @@ class ResearchConfig(StrictModel):
     timeout_seconds: float = Field(default=60, gt=0, le=120)
     max_output_tokens: int = Field(default=4000, ge=1000, le=8000)
     max_repairs: int = Field(default=1, ge=0, le=2)
-    prompt_path: str = "prompts/research-evidence-v1.txt"
+    prompt_path: str = "prompts/research-evidence-v2.txt"
 
     @field_validator("prompt_path")
     @classmethod

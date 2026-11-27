@@ -13,6 +13,7 @@ const emit = defineEmits<{ close: [] }>()
 const tab = ref<'citations' | 'details'>('citations')
 const facetState = { covered: '有证据', missing: '缺少证据', conflicting: '证据冲突' }
 const facetLabels = computed(() => new Map(props.result.facets.map(facet => [facet.facet_id, facet.label])))
+const sources = computed(() => [...new Set(props.result.retrieval_path)])
 const groups = computed(() => citationGroups(props.result.citations))
 watch(() => props.selectedCitation, () => { tab.value = 'citations' })
 
@@ -53,7 +54,7 @@ function targets(ids: string[]) {
     <section v-else class="evidence-body diagnostic">
       <h3>查了哪些来源</h3>
       <ol v-if="result.retrieval_path.length" class="retrieval-sources">
-        <li v-for="(item, index) in result.retrieval_path" :key="index">{{ sourceLabel(item) }}</li>
+        <li v-for="(item, index) in sources" :key="index">{{ sourceLabel(item) }}</li>
       </ol>
       <p v-else class="muted">本轮没有返回检索来源。</p>
       <h3>哪些要点有证据</h3>
@@ -70,6 +71,8 @@ function targets(ids: string[]) {
         <li v-for="action in result.actions" :key="action.sequence">
           <strong>{{ actionLabel(action.action) }}</strong> · {{ statusLabel(action.status) }}
           <p v-if="targets(action.target_facet_ids)" class="muted">补查要点 · {{ targets(action.target_facet_ids) }}</p>
+          <p v-if="action.dense_query" class="muted">语义查询 · {{ action.dense_query }}</p>
+          <p v-if="action.sparse_query" class="muted">关键词查询 · {{ action.sparse_query }}</p>
           <p v-if="reasonLabel(action.reason)" class="muted">{{ reasonLabel(action.reason) }}</p>
         </li>
       </ol>

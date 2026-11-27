@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import Sequence
 
@@ -18,7 +19,7 @@ from kg_crag.providers.structured import json_body
 
 class QueryPlanningConfig(StrictModel):
     enabled: bool = True
-    prompt_path: str = "prompts/retrieval-query-v3.txt"
+    prompt_path: str = "prompts/retrieval-query-v4.txt"
     max_query_chars: int = Field(default=600, ge=100, le=1000)
     max_input_chars: int = Field(default=6000, ge=2000, le=8000)
     max_output_tokens: int = Field(default=768, ge=256, le=1000)
@@ -58,6 +59,22 @@ class RetrievalQueries(StrictModel):
         return normalized
 
 
+def normalized_query(value: str) -> str:
+    return " ".join(value.split()).casefold()
+
+
+def query_is_grounded(query: str, question: str, evidence_text: str) -> bool:
+    """阻断无来源的新专名、数字及括号答案；中性翻译仍由版本化 Prompt 约束。"""
+    source = normalized_query(question + " " + evidence_text)
+    specifics = re.findall(r"\b(?:[A-Z][A-Z0-9-]{1,}|[A-Za-z]*[0-9][A-Za-z0-9_.-]*)\b", query)
+    if any(normalized_query(term) not in source for term in specifics):
+        return False
+    for group in re.findall(r"[\uff08(]([^\uff09)]+)[\uff09)]", query):
+        if normalized_query(group) not in source:
+            return False
+    return True
+
+
 class QueryPlanner:
     def __init__(self, llm: LLMProvider, config: QueryPlanningConfig, system_prompt: str) -> None:
         self.llm = llm
@@ -76,26 +93,40 @@ class QueryPlanner:
         facets: Sequence[EvidenceRequirement] = (),
         evidence: Sequence[Evidence] = (),
         previous: Sequence[str] = (),
+        gap_reasons: Sequence[str] = (),
     ) -> tuple[RetrievalQueries, str]:
         # 原问题完整保留，附加反馈只占剩余空间，避免长证据挤掉用户约束。
-        focus = " ".join(dict.fromkeys(term for facet in facets for term in facet.condition.terms))
+        focus = " ".join(dict.fromkeys(facet.description for facet in facets))
+        if normalized_query(focus) in normalized_query(question):
+            focus = ""
         # 降级时完整保留原问题，剩余空间用于缺口词，避免截掉末尾的否定或条件。
         remaining = max(0, 2000 - len(question) - 1)
         fallback = (question + " " + focus[:remaining]).strip()
         default = RetrievalQueries(dense=fallback, sparse=fallback, web=fallback)
-        feedback = {
-            "missing_requirements": [
-                {"description": f.description, "terms": f.condition.terms} for f in facets
-            ],
+        feedback: dict[str, list[str] | list[dict[str, str]]] = {
+            "missing_requirements": [{"description": f.description} for f in facets],
             "retrieved_excerpts": [e.content[:300] for e in evidence[:6]],
             "previous_queries": list(previous)[-8:],
+            "gap_reasons": list(gap_reasons)[:12],
         }
         payload = json.dumps({"question": question, "feedback": feedback}, ensure_ascii=False)
-        if len(payload) > self.config.max_input_chars:
-            payload = json.dumps(
-                {"question": question, "missing_requirements": [f.description for f in facets]},
-                ensure_ascii=False,
-            )
+        # 超限优先缩减反馈条数，各保留一个缺口、原文和历史查询，避免补查丢失原因。
+        while len(payload) > self.config.max_input_chars:
+            trimmed = False
+            for key in (
+                "retrieved_excerpts",
+                "previous_queries",
+                "missing_requirements",
+                "gap_reasons",
+            ):
+                values = feedback[key]
+                if len(values) > 1:
+                    values.pop(0 if key == "previous_queries" else -1)
+                    trimmed = True
+                    break
+            if not trimmed:
+                break
+            payload = json.dumps({"question": question, "feedback": feedback}, ensure_ascii=False)
         if not self.config.enabled or len(payload) > self.config.max_input_chars:
             return default, "fallback"
         estimate = BudgetUsage(
@@ -136,10 +167,14 @@ class QueryPlanner:
                 for q in (queries.dense, queries.sparse, queries.web)
             ):
                 raise ValueError("query exceeds configured limit")
-            used = {" ".join(q.split()).casefold() for q in previous}
+            used = {normalized_query(q) for q in previous}
+            source_text = " ".join(e.content[:300] for e in evidence[:6])
             queries = RetrievalQueries(
                 **{
-                    channel: fallback if query.casefold() in used else query
+                    channel: fallback
+                    if normalized_query(query) in used
+                    or not query_is_grounded(query, question, source_text)
+                    else query
                     for channel, query in (
                         ("dense", queries.dense),
                         ("sparse", queries.sparse),

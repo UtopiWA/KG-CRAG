@@ -13,6 +13,7 @@ export interface Citation {
   section: string | null
   page: number | null
   excerpt?: string | null
+  highlight_text?: string | null
   url: string | null
   external: boolean
 }
@@ -33,6 +34,8 @@ export interface QueryResult {
     reason: string
     status: string
     target_facet_ids: string[]
+    dense_query?: string | null
+    sparse_query?: string | null
   }[]
   budget: {
     elapsed_ms: number
@@ -54,12 +57,14 @@ export interface ConversationSummary {
   conversation_id: string
   title: string
   updated_at: string
+  running?: boolean
 }
 
 export interface ConversationDetail extends ConversationSummary {
   turns: {
     turn_id: string
     question: string
+    started_at?: string | null
     status: 'running' | 'completed' | 'clarification' | 'failed' | 'cancelled'
     result: QueryResult | null
     error_code: string | null
@@ -155,10 +160,10 @@ async function readQueryStream(
         if (done) break
         const lines = (pending + value).split('\n')
         pending = lines.pop() ?? ''
-        if (pending.length > 250_000) throw invalid()
+        if (pending.length > 512_000) throw invalid()
         for (const line of lines) {
           if (!line) continue
-          if (line.length > 250_000) throw invalid()
+          if (line.length > 512_000) throw invalid()
           const event = JSON.parse(line)
           if (!event || typeof event !== 'object') throw invalid()
           if (event.type === 'result' && typeof event.result?.answer === 'string') return event.result

@@ -6,7 +6,7 @@ KG-CRAG 是模块化单体。FastAPI 提供查询、摄取和文献库接口，V
 
 ```text
 PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
-问题 → facet / 查询规划 → Hybrid + Graph → 自动证据整理 / 计算 → 充分性 → 有界纠错 → 回答与校验 → 引用 / Trace
+问题 → facet / 查询规划 → Hybrid + Graph → 自动证据整理 / 原始表格 → 充分性 → 有界纠错 → 回答与校验 → 引用 / Trace
 上传 PDF → 构建候选 → 校验同源索引 → 显式启用 → 新请求使用活动快照
 冻结题集 + 策略观察 → 统一 runner → 逐题结果 / Trace / 汇总
 ```
@@ -39,4 +39,6 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 查询规划位于 `retrieval/planning.py`，供首次实时检索、内部补查和 Web 共用。模型生成渠道查询，动作选择、证据验证和预算控制由工作流负责。
 
-证据质量链路见 [上下文、图谱与表格](evidence_quality.md)。`application/research.py` 在初检和内部补查后选取真实原文窗口、补邻接上下文并规划计算，`application/tables.py` 执行数值操作和原生 PDF 定位，`answering/packing.py` 装配回答上下文。`graph/cached.py` 校验活动语料的正文事实，实时运行时按缓存变化刷新图快照。文献详情提供原表浏览，PDF 阅读器按摘录高亮文本或原表区域。
+证据质量链路见 [上下文、图谱与表格](evidence_quality.md)。`application/research.py` 在初检和内部补查后选取真实原文窗口、补邻接上下文并恢复原表数值，`application/tables.py` 提供原表浏览和完整连续 PDF 文本定位，`answering/packing.py` 装配回答上下文。`graph/cached.py` 校验活动语料的正文事实，实时运行时按缓存变化刷新图快照。文献详情提供原表浏览，PDF 阅读器按摘录高亮文本或原表区域。
+
+工作台的运行槽与会话浏览选择独立；SQLite 会话准入保持全局单任务。`ui/conversation.ts` 处理提问时间分组；会话列表返回运行标记。引用短预览与完整定位文本分离，`POST /v1/library/documents/by-id/locate` 接收长定位文本。在线要点由原问片段组成，查询与补查反馈由 `retrieval/planning.py` 管理。

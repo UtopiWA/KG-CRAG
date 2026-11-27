@@ -8,6 +8,11 @@
           "title": "Conversation Id",
           "type": "string"
         },
+        "running": {
+          "default": false,
+          "title": "Running",
+          "type": "boolean"
+        },
         "title": {
           "maxLength": 80,
           "minLength": 1,

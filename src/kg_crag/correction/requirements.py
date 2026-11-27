@@ -38,6 +38,7 @@ class RequirementCandidate(StrictModel):
     condition: SatisfactionCondition
     target_entity: str | None = Field(default=None, max_length=200)
     confidence: float = Field(ge=0.0, le=1.0)
+    question_spans: list[str] = Field(default_factory=list, max_length=12)
 
 
 class RequirementBatch(StrictModel):
@@ -112,6 +113,17 @@ class LLMRequirementProvider:
             if first_newline > 0 and normalized[3:first_newline].strip().casefold() in {"", "json"}:
                 normalized = normalized[first_newline + 1 : -3].strip()
         batch = RequirementBatch.model_validate_json(normalized)
+        # 在线模型只抽取原问片段组成要点，不能在 description 中预填机制答案。
+        grounded = []
+        for candidate in batch.candidates:
+            if not candidate.question_spans or any(
+                not span.strip() or span not in question for span in candidate.question_spans
+            ):
+                raise ValueError("facet question spans must be literal source text")
+            grounded.append(
+                candidate.model_copy(update={"description": " ".join(candidate.question_spans)})
+            )
+        batch = batch.model_copy(update={"candidates": grounded})
         input_tokens = input_tokens or max(1, (len(bounded_system_prompt) + len(question) + 2) // 3)
         output_tokens = output_tokens or max(1, (len(raw) + 2) // 3)
         return RequirementProviderResponse(
@@ -202,7 +214,7 @@ def _facet(
     )
 
 
-def analyze_question(question_id: str, question: str) -> RuleAnalysis:
+def analyze_question(question_id: str, question: str, *, neutral: bool = False) -> RuleAnalysis:
     """以稳定规则识别比较、关系、多跳、指标和普通内容需求。"""
 
     normalized = " ".join(question.strip().split())
@@ -223,6 +235,12 @@ def analyze_question(question_id: str, question: str) -> RuleAnalysis:
     )
     terms = _normalized_terms(normalized)
     facets: list[EvidenceRequirement] = []
+
+    if neutral and comparison:
+        # 在线失败回退保留完整原问；旧离线分析保持冻结 facet 身份。
+        return RuleAnalysis(
+            (_facet(question_id, FacetKind.COMPARISON, normalized, terms),), True, 0.7
+        )
 
     if comparison:
         # 比较题按最多两个对象和已识别维度展开；无法可靠分割时仍保留两侧占位需求。
@@ -325,7 +343,7 @@ async def generate_requirements(
 ) -> tuple[list[EvidenceRequirement], BudgetUsage, str]:
     """简单题直接返回规则结果，模型失败时原子回退且只调用一次。"""
 
-    analysis = analyze_question(question_id, question)
+    analysis = analyze_question(question_id, question, neutral=True)
     should_call = (
         config.allow_llm
         and provider is not None
@@ -375,7 +393,7 @@ async def generate_budgeted_requirements(
 ) -> tuple[list[EvidenceRequirement], BudgetLedger, str]:
     """在模型调用前预留预算，并返回已经结算的 facet 与账本。"""
 
-    analysis = analyze_question(question_id, question)
+    analysis = analyze_question(question_id, question, neutral=True)
     will_call_provider = bool(
         config.allow_llm
         and provider is not None

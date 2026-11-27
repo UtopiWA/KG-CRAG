@@ -8,9 +8,10 @@ const actions = {
   reretrieve: '重新检索', web_search: '补查外部网页',
 }
 const statuses = {
-  succeeded: '已完成', empty: '未找到证据', failed: '执行失败', cache_hit: '复用已有结果',
+  succeeded: '已完成', skipped: '已跳过', empty: '未找到证据', failed: '执行失败', cache_hit: '复用已有结果',
 }
 const reasons = {
+  duplicate_query_skipped: '查询已执行过，本轮跳过重复检索。',
   blocking_conflict: '已有证据相互冲突。', threshold_met: '已找到足够的内部来源。',
   insufficient_internal_sources: '符合要求的内部来源不足。', external_coverage: '外部来源提供了补充证据。',
   internal_knowledge_missing: '文献库缺少回答此要点所需的证据。',

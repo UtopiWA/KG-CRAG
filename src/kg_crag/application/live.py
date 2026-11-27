@@ -158,7 +158,7 @@ class LiveQueryRuntime:
             "research_estimated": research.estimated,
             "research_status": research.status,
             "research_duration": int((time.monotonic() - started) * 1000),
-            "calculations": research.calculations,
+            "source_tables": research.tables,
             "rejected_selections": research.rejected,
         }
 

@@ -52,17 +52,6 @@ def query_windows(text: str, question: str, limit: int) -> str:
     return "\n\n".join(value for _, value in sorted(selected))
 
 
-def needs_table_data(question: str) -> bool:
-    return bool(
-        re.search(
-            r"表\s*\d|表格|成绩|得分|准确率|分数|百分|排名|排序|平均|均值|总和|相差|差值|提升|倍|"
-            r"\b(?:table|score|accuracy|rank|mean|average|difference|ratio|percent|sum|latency)\b",
-            question,
-            re.I,
-        )
-    )
-
-
 def broad_question(question: str) -> bool:
     return len(question) > 180 or bool(
         re.search(r"比较|对比|区别|异同|分别|\b(?:compare|versus|both|vs)\b", question, re.I)

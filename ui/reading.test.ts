@@ -52,7 +52,7 @@ test('引用摘录跨 PDF 文本片段匹配，旧链接与无法匹配的摘录
   assert.deepEqual(matchingTextSpans(['not the evidence'], 'absent quotation'), [])
   assert.deepEqual(matchingTextSpans(['evidence-aware ', 'reasoning'], 'evidence aware reasoning'), [0, 1])
   assert.deepEqual(matchingTextSpans(['123'], '123'), [])
-  assert.equal(readerTarget(readerHref({ paperId: 'p', quote: 'A'.repeat(400) }))?.quote?.length, 300)
+  assert.equal(readerTarget(readerHref({ paperId: 'p', quote: 'A'.repeat(9000) }))?.quote?.length, 8000)
 })
 
 test('展示编号跟随论文分组，正文引用与来源绑定一致且不修改历史输入', () => {
@@ -105,4 +105,12 @@ test('检索路径、失败与保守停止用中文显示，未知代码有通�
   assert.equal(endingLabel('budget_exhausted'), '本轮剩余预算不足以继续处理。')
   assert.equal(sourceLabel('toString'), '其他来源')
   assert.equal(endingLabel('new_reason'), '本轮已结束。')
+})
+
+
+test('完整定位文本独立于短预览，来源和链接往返不丢失长片段', () => {
+  const citation = { ...paper, excerpt: 'Short preview', highlight_text: 'Full original passage. '.repeat(150) }
+  assert.equal(readerTarget(citationHref(citation)!)?.quote, citation.highlight_text)
+  assert.equal(citation.excerpt, 'Short preview')
+  assert.deepEqual(matchingTextSpans(['shared preface ', 'actual conclusion'], 'shared preface wrong conclusion'), [])
 })

@@ -105,10 +105,10 @@ async function renderPage() {
         spans[matches[0] ?? -1]?.scrollIntoView({ block: 'center' })
         if (!matches.length) {
           try {
-            const locationQuery = new URLSearchParams({
-              paper_id: props.target.paperId, page: String(page.value), quote: props.target.quote,
+            const located = await fetch('/v1/library/documents/by-id/locate', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ paper_id: props.target.paperId, page: page.value, quote: props.target.quote }),
             })
-            const located = await fetch('/v1/library/documents/by-id/locate?' + locationQuery)
             if (token !== rendering) return
             if (located.ok) {
               const location = await located.json()

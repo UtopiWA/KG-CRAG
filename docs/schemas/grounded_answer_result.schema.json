@@ -1441,6 +1441,20 @@
           "title": "External",
           "type": "boolean"
         },
+        "highlight_text": {
+          "anyOf": [
+            {
+              "maxLength": 8000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight Text"
+        },
         "page": {
           "anyOf": [
             {

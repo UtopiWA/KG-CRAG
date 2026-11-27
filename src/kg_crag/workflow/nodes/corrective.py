@@ -340,6 +340,13 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
             facets=targets,
             evidence=current.candidates,
             previous=previous,
+            gap_reasons=[
+                entry.reason
+                for entry in current.sufficiency.facets
+                if entry.facet_id in request.target_facet_ids
+            ]
+            if current.sufficiency
+            else [],
         )
         request = request.model_copy(
             update={
@@ -349,9 +356,9 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
                 "subqueries": [],
             }
         )
-    used = set(deps.initial_queries)
+    used = {" ".join(q.split()).casefold() for q in deps.initial_queries}
     used.update(
-        q
+        " ".join(q.split()).casefold()
         for item in current.action_history
         for q in (
             item.request.dense_query or item.request.query,
@@ -365,7 +372,9 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
         "rewrite": [request.dense_query],
         "decompose": [request.dense_query],
     }.get(request.action.value, [request.dense_query, request.sparse_query])
-    if deps.query_planner is not None and all(q and q in used for q in planned):
+    if deps.query_planner is not None and all(
+        q and " ".join(q.split()).casefold() in used for q in planned
+    ):
         result = ActionResult(
             request=request,
             status=ActionStatus.EMPTY,
@@ -383,7 +392,7 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
     )
     trace = current.trace
     if result.evidence and deps.evidence_refiner is not None:
-        # 补查的新片段同样进入语义筛选和表格计算，再统一重评充分性。
+        # 补查的新片段同样进入语义筛选和原始表格整理，再统一重评充分性。
         refined, details = await deps.evidence_refiner(current.question, merged)
         merged = deduplicate_evidence(
             refined,

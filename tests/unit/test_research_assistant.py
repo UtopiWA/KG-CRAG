@@ -39,16 +39,6 @@ class Planner:
                     {"evidence_id": data["sources"][0]["evidence_id"], "quote": "GAIA results."},
                     {"evidence_id": "invented", "quote": "not available"},
                 ],
-                "calculations": [
-                    {
-                        "table_id": data["tables"][0]["table_id"],
-                        "operation": "difference",
-                        "column": 1,
-                        "first": 0,
-                        "second": 1,
-                    },
-                    {"table_id": "invented", "operation": "sort", "column": 0},
-                ],
             }
         )
 
@@ -79,25 +69,53 @@ class TablesAssistant(ResearchAssistant):
         }
 
 
-async def test_question_automatically_computes_difference_and_rejects_inventions(
-    tmp_path: Path,
-) -> None:
-    result = await TablesAssistant(
-        Planner(),
-        ResearchConfig(),
-        "prompt",
-        [],
-        tmp_path,
-    ).refine("GAIA 两个模型的准确率相差多少?", [evidence()])
-    computed = [e for e in result.evidence if e.metadata.get("verified_calculation")]
-    assert len(computed) == 1
-    assert '"difference": "10.5"' in computed[0].content
-    assert "百分点" in computed[0].content
-    assert result.rejected == 2
-    assert result.input_tokens == 120
-    assert result.output_tokens == 80
+async def test_question_receives_original_values_without_calculation(tmp_path: Path) -> None:
+    result = await TablesAssistant(Planner(), ResearchConfig(), "prompt", [], tmp_path).refine(
+        "Tell me about GAIA", [evidence()]
+    )
+    tables = [e for e in result.evidence if e.metadata.get("original_table")]
+    assert len(tables) == 1
+    assert "90.5%" in tables[0].content and "80%" in tables[0].content
+    assert "10.5" not in tables[0].content
+    assert "Verified calculation" not in tables[0].content
+    assert result.rejected == 1
+    assert result.input_tokens == 120 and result.output_tokens == 80
     assert result.estimated is False
-    assert computed[0].source_id == "c1"
+    assert tables[0].source_id == "c1"
+
+
+async def test_original_table_values_survive_provider_failure(tmp_path: Path) -> None:
+    class Failure(Planner):
+        async def generate(
+            self, prompt: str, *, system_prompt: str | None = None, temperature: float = 0
+        ) -> str:
+            assert "tables" not in json.loads(prompt)
+            raise RuntimeError("offline provider error")
+
+    result = await TablesAssistant(Failure(), ResearchConfig(), "prompt", [], tmp_path).refine(
+        "Explain", [evidence()]
+    )
+    assert result.status == "provider_fallback"
+    assert any("90.5%" in e.content for e in result.evidence)
+
+
+async def test_source_limit_does_not_remove_all_original_tables(tmp_path: Path) -> None:
+    class Failure(Planner):
+        async def generate(
+            self, prompt: str, *, system_prompt: str | None = None, temperature: float = 0
+        ) -> str:
+            raise RuntimeError("offline provider error")
+
+    sources = [
+        evidence().model_copy(update={"evidence_id": f"e{i}", "source_id": f"c{i}"})
+        for i in range(20)
+    ]
+    result = await TablesAssistant(
+        Failure(), ResearchConfig(max_sources=4), "prompt", [], tmp_path
+    ).refine("Explain the results", sources)
+    assert len(result.evidence) == 5
+    assert result.evidence[1].metadata.get("original_table") is True
+    assert "90.5%" in result.evidence[1].content
 
 
 async def test_invalid_model_output_keeps_original_evidence(tmp_path: Path) -> None:
@@ -144,85 +162,16 @@ async def test_cancelled_research_does_not_proceed(tmp_path: Path) -> None:
         ).refine("question", [evidence()])
 
 
-async def test_failed_calculation_is_replanned_once(tmp_path: Path) -> None:
-    class Repair(Planner):
-        async def generate(
-            self,
-            prompt: str,
-            *,
-            system_prompt: str | None = None,
-            temperature: float = 0,
-        ) -> str:
-            payload = json.loads(prompt)
-            return json.dumps(
-                {
-                    "calculations": [
-                        {
-                            "table_id": "t1",
-                            "operation": "difference",
-                            "column": 1 if payload["tool_feedback"] else 0,
-                            "first": 0,
-                            "second": 1,
-                        }
-                    ]
-                }
-            )
-
-    result = await TablesAssistant(Repair(), ResearchConfig(), "prompt", [], tmp_path).refine(
-        "What is the difference?",
-        [evidence()],
-    )
-    assert result.calls == 2
-    assert result.calculations == 1
-    assert result.rejected == 1
-    assert result.input_tokens == 240
-
-
-async def test_mean_needs_no_second_row(tmp_path: Path) -> None:
-    class Mean(Planner):
-        async def generate(
-            self,
-            prompt: str,
-            *,
-            system_prompt: str | None = None,
-            temperature: float = 0,
-        ) -> str:
-            return json.dumps(
-                {
-                    "calculations": [
-                        {
-                            "table_id": "t1",
-                            "operation": "mean",
-                            "column": 1,
-                            "second": 79,
-                        }
-                    ]
-                }
-            )
-
-    result = await TablesAssistant(Mean(), ResearchConfig(), "prompt", [], tmp_path).refine(
-        "What is the mean?",
-        [evidence()],
-    )
-    assert result.calculations == 1
-    assert '"value": "85.25"' in result.evidence[0].content
-
-
-async def test_invalid_calculation_retries_are_bounded(tmp_path: Path) -> None:
+async def test_invalid_quote_retries_are_bounded(tmp_path: Path) -> None:
     class Invalid(Planner):
         async def generate(
-            self,
-            prompt: str,
-            *,
-            system_prompt: str | None = None,
-            temperature: float = 0,
+            self, prompt: str, *, system_prompt: str | None = None, temperature: float = 0
         ) -> str:
-            return '{"calculations":[{"table_id":"missing","operation":"sort","column":1}]}'
+            return '{"windows":[{"evidence_id":"missing","quote":"invented"}]}'
 
     original = evidence()
-    result = await TablesAssistant(Invalid(), ResearchConfig(), "prompt", [], tmp_path).refine(
-        "question",
-        [original],
+    result = await ResearchAssistant(Invalid(), ResearchConfig(), "prompt", [], tmp_path).refine(
+        "question", [original]
     )
     assert result.calls == 2
     assert result.rejected == 2

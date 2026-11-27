@@ -7,13 +7,15 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import FileResponse
+from pydantic import Field
 
 from kg_crag.api.origin import require_same_origin
 from kg_crag.application.library import LibraryService
 from kg_crag.application.services import ApplicationServiceError
-from kg_crag.application.tables import calculate_table, locate_pdf_quote, read_page_tables
+from kg_crag.application.tables import locate_pdf_quote, read_page_tables
 from kg_crag.ingestion.pdf_layout import table_text
 from kg_crag.models import ApplicationErrorCode
+from kg_crag.models.domain import StrictModel
 from kg_crag.models.library import (
     LibraryActivation,
     LibraryBuild,
@@ -25,6 +27,12 @@ from kg_crag.models.library import (
 PaperKey = Annotated[str, Query(min_length=1, max_length=160)]
 BuildKey = Annotated[str, Path(pattern=r"^[a-f0-9]{32}$")]
 SnapshotKey = Annotated[str, Path(pattern=r"^[a-f0-9]{64}$")]
+
+
+class QuoteLocation(StrictModel):
+    paper_id: str = Field(min_length=1, max_length=160)
+    page: int = Field(ge=1, le=500)
+    quote: str = Field(min_length=8, max_length=8000)
 
 
 def create_library_router(library: LibraryService) -> APIRouter:
@@ -55,35 +63,19 @@ def create_library_router(library: LibraryService) -> APIRouter:
     async def tables(
         paper_id: PaperKey,
         page: Annotated[int, Query(ge=1, le=500)] = 1,
-        operation: Literal["none", "sort", "difference"] = "none",
-        table: Annotated[int, Query(ge=0, le=11)] = 0,
-        column: Annotated[int, Query(ge=0, le=19)] = 0,
-        first: Annotated[int, Query(ge=0, le=79)] = 0,
-        second: Annotated[int, Query(ge=0, le=79)] = 1,
+        operation: Literal["none"] = "none",
     ) -> dict[str, object]:
         path = await library.pdf(paper_id)
         try:
             async with asyncio.timeout(library.settings.api_request_timeout_seconds):
                 async with table_lock:
                     items = await asyncio.to_thread(read_page_tables, path, page)
-                calculation = None
-                if operation != "none":
-                    if table >= len(items):
-                        raise ValueError("所选表格不存在。")
-                    calculation = calculate_table(
-                        items[table],
-                        operation=operation,
-                        column=column,
-                        first=first,
-                        second=second,
-                    )
                 return {
                     "paper_id": paper_id,
                     "page": page,
                     "tables": [
                         {**item.model_dump(mode="json"), "text": table_text(item)} for item in items
                     ],
-                    "calculation": calculation,
                 }
         except ValueError as error:
             raise ApplicationServiceError(
@@ -113,6 +105,26 @@ def create_library_router(library: LibraryService) -> APIRouter:
                     quote,
                     max(1, page - 2),
                     min(500, page + 2),
+                )
+        except TimeoutError as error:
+            raise ApplicationServiceError(
+                ApplicationErrorCode.TIMEOUT,
+                "定位原文超时，请重试。",
+                status_code=504,
+            ) from error
+
+    @router.post("/documents/by-id/locate")
+    async def locate_long(payload: QuoteLocation, request: Request) -> dict[str, object]:
+        require_same_origin(request)
+        path = await library.pdf(payload.paper_id)
+        try:
+            async with asyncio.timeout(library.settings.api_request_timeout_seconds):
+                return await asyncio.to_thread(
+                    locate_pdf_quote,
+                    path,
+                    payload.quote,
+                    max(1, payload.page - 2),
+                    min(500, payload.page + 4),
                 )
         except TimeoutError as error:
             raise ApplicationServiceError(

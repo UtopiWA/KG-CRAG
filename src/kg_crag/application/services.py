@@ -174,6 +174,7 @@ class GroundedAnswerQueryAdapter:
                 section=item.section,
                 page=item.page,
                 excerpt=item.excerpt or _citation_excerpt(evidence_by_id.get(item.evidence_id)),
+                highlight_text=item.highlight_text,
                 url=item.url,
                 external=item.external,
             )
@@ -273,7 +274,7 @@ class GroundedAnswerQueryAdapter:
             citations=citations,
             facets=facets,
             actions=actions,
-            retrieval_path=[item.value for item in result.retrieval_path],
+            retrieval_path=list(dict.fromkeys(item.value for item in result.retrieval_path)),
             budget=budget,
             stop_reason=result.stop_reason.value,
             runtime_identity=runtime_identity,
@@ -414,9 +415,25 @@ class GroundedAnswerQueryAdapter:
             ActionSummary(
                 sequence=index,
                 action=item.request.action.value,
-                reason="工作流选择的有界纠错动作",
+                reason="duplicate_query_skipped"
+                if item.diagnostics.get("duplicate_query_skipped")
+                else "工作流选择的有界纠错动作",
                 target_facet_ids=item.request.target_facet_ids,
-                status=item.status.value,
+                dense_query=item.request.dense_query
+                or (
+                    item.request.query
+                    if item.request.action.value in {"dense", "rewrite", "decompose", "hybrid"}
+                    else None
+                ),
+                sparse_query=item.request.sparse_query
+                or (
+                    item.request.query
+                    if item.request.action.value in {"sparse", "adjust", "hybrid"}
+                    else None
+                ),
+                status="skipped"
+                if item.diagnostics.get("duplicate_query_skipped")
+                else item.status.value,
             )
             for index, item in enumerate(history, start=1)
         ]

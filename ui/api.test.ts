@@ -90,3 +90,19 @@ test('超时与用户主动取消保持不同的结果', async (context) => {
     clearTimeout(keepAlive)
   }
 })
+
+
+test('长定位文本与渠道查询仍可作为有界最终结果读取，超限行拒绝', async context => {
+  let text = JSON.stringify({ type: 'result', result: {
+    answer: '回答',
+    citations: Array.from({length: 20}, () => ({highlight_text: '原'.repeat(8000)})),
+    actions: Array.from({length: 20}, () => ({dense_query:'D'.repeat(2000), sparse_query:'S'.repeat(2000)})),
+    facets: Array.from({length: 40}, () => ({label:'要'.repeat(300)})),
+  }}) + '\n'
+  assert.ok(text.length > 250_000)
+  context.mock.method(globalThis, 'fetch', async () => new Response(text))
+  const result = await postQuery({question:'问题', allow_web:false}, new AbortController().signal, () => {})
+  assert.equal(result.citations[0].highlight_text?.length, 8000)
+  text = 'x'.repeat(512_001)
+  await assert.rejects(postQuery({question:'问题', allow_web:false}, new AbortController().signal, () => {}), {code:'invalid_response'})
+})

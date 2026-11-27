@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from kg_crag.api.library import create_library_router
 
 
-def test_pdf_table_browser_reads_source_and_calculates(tmp_path: Path) -> None:
+def test_pdf_table_browser_exposes_original_values_and_rejects_operations(tmp_path: Path) -> None:
     path = tmp_path / "table.pdf"
     document = pymupdf.open()
     page = document.new_page()
@@ -44,7 +44,7 @@ def test_pdf_table_browser_reads_source_and_calculates(tmp_path: Path) -> None:
             params={
                 "paper_id": "paper",
                 "page": 1,
-                "operation": "difference",
+                "operation": "none",
                 "column": 1,
                 "first": 0,
                 "second": 1,
@@ -53,8 +53,20 @@ def test_pdf_table_browser_reads_source_and_calculates(tmp_path: Path) -> None:
         assert response.status_code == 200, response.text
         result = response.json()
         assert result["tables"][0]["columns"] == ["Model", "Accuracy"]
-        assert result["calculation"]["difference"] == "10"
-        assert result["calculation"]["unit"] == "百分点"
+        assert result["tables"][0]["rows"] == [["A", "90%"], ["B", "80%"]]
+        assert "calculation" not in result
+        assert (
+            client.get(
+                "/v1/library/documents/by-id/tables",
+                params={"paper_id": "paper", "operation": "difference"},
+            ).status_code
+            == 422
+        )
+        located = client.post(
+            "/v1/library/documents/by-id/locate",
+            json={"paper_id": "paper", "page": 1, "quote": "Table 1: Accuracy"},
+        )
+        assert located.status_code == 200 and located.json()["regions"]
         location = client.get(
             "/v1/library/documents/by-id/locate",
             params={"paper_id": "paper", "page": 1, "quote": "Table 1: Accuracy"},

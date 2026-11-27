@@ -131,3 +131,28 @@ async def test_cancellation_propagates() -> None:
         await QueryPlanner(_CancelledProvider(), QueryPlanningConfig(), "prompt").plan(
             "question", BudgetManager(BudgetLedger())
         )
+
+
+@pytest.mark.asyncio
+async def test_bounded_feedback_keeps_gap_and_latest_query_instead_of_dropping_them() -> None:
+    llm = MockLLMProvider('{"dense":"A conclusions","sparse":"A conclusion","web":"A conclusions"}')
+    await QueryPlanner(llm, QueryPlanningConfig(max_input_chars=2000), "prompt").plan(
+        "A conclusions",
+        BudgetManager(BudgetLedger()),
+        evidence=[
+            Evidence(
+                evidence_id=f"e{i}",
+                source_id=f"c{i}",
+                source_type=EvidenceSourceType.CHUNK,
+                content="text " * 100,
+            )
+            for i in range(6)
+        ],
+        previous=[f"query {i} " + "words " * 60 for i in range(8)],
+        gap_reasons=["Still missing the conclusion " * 5],
+    )
+    payload = json.loads(llm.calls[0]["prompt"])
+    assert payload["feedback"]["gap_reasons"]
+    assert payload["feedback"]["retrieved_excerpts"]
+    assert payload["feedback"]["previous_queries"][-1].startswith("query 7")
+    assert len(llm.calls[0]["prompt"]) <= 2000

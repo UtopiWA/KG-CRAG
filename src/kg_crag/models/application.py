@@ -86,6 +86,7 @@ class CitationSummary(StrictModel):
     section: str | None = Field(default=None, max_length=200)
     page: int | None = Field(default=None, ge=1)
     excerpt: str | None = Field(default=None, min_length=1, max_length=180)
+    highlight_text: str | None = Field(default=None, min_length=1, max_length=8000)
     url: HttpUrl | None = None
     external: bool = False
 
@@ -114,6 +115,9 @@ class ActionSummary(StrictModel):
     reason: str = Field(min_length=1, max_length=300)
     target_facet_ids: list[str] = Field(default_factory=list, max_length=20)
     status: str = Field(min_length=1, max_length=100)
+
+    dense_query: str | None = Field(default=None, max_length=2000)
+    sparse_query: str | None = Field(default=None, max_length=2000)
 
 
 class ApplicationBudgetSummary(StrictModel):

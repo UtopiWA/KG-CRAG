@@ -70,6 +70,7 @@ def _summary(row: sqlite3.Row) -> ConversationSummary:
     return ConversationSummary(
         conversation_id=row["conversation_id"],
         title=row["title"],
+        running=bool(row["running"]) if "running" in row.keys() else False,
         updated_at=datetime.fromisoformat(row["updated_at"]),
     )
 
@@ -77,10 +78,15 @@ def _summary(row: sqlite3.Row) -> ConversationSummary:
 def _turn(row: sqlite3.Row) -> ConversationTurn:
     response = row["response"]
     error = row["error_code"]
+    try:
+        started_at = datetime.fromisoformat(row["started_at"])
+    except (TypeError, ValueError):
+        started_at = None
     return ConversationTurn(
         turn_id=row["turn_id"],
         question=row["question"],
         status=row["status"],
+        started_at=started_at,
         result=QueryResponse.model_validate_json(response) if response else None,
         error_code=ApplicationErrorCode(error) if error else None,
         retryable=bool(row["retryable"]),
@@ -101,21 +107,25 @@ class ConversationStore:
             db.executescript(_SCHEMA)
             yield db
 
-    def _expire(self, db: sqlite3.Connection, conversation_id: str) -> None:
+    def _expire(self, db: sqlite3.Connection, conversation_id: str | None = None) -> None:
         # 进程中断留下的轮次在请求上限过后可恢复，新轮次不会误占同一运行位置。
         cutoff = datetime.now(UTC) - timedelta(
             seconds=self.settings.api_request_timeout_seconds + 5
         )
         db.execute(
             "UPDATE conversation_turns SET status = 'cancelled' "
-            "WHERE conversation_id = ? AND status = 'running' AND started_at < ?",
-            (conversation_id, cutoff.isoformat()),
+            "WHERE (? IS NULL OR conversation_id = ?) AND status = 'running' AND started_at < ?",
+            (conversation_id, conversation_id, cutoff.isoformat()),
         )
 
     def list_conversations(self) -> ConversationList:
         with self._connect() as db:
+            self._expire(db)
             rows = db.execute(
-                "SELECT * FROM conversations ORDER BY updated_at DESC, conversation_id LIMIT 50"
+                "SELECT c.*, EXISTS(SELECT 1 FROM conversation_turns t "
+                "WHERE t.conversation_id = c.conversation_id AND t.status = 'running') "
+                "AS running FROM conversations c "
+                "ORDER BY updated_at DESC, conversation_id LIMIT 50"
             )
             return ConversationList(items=[_summary(row) for row in rows])
 
@@ -138,7 +148,10 @@ class ConversationStore:
         with self._connect() as db:
             self._expire(db, conversation_id)
             record = db.execute(
-                "SELECT * FROM conversations WHERE conversation_id = ?", (conversation_id,)
+                "SELECT c.*, EXISTS(SELECT 1 FROM conversation_turns t "
+                "WHERE t.conversation_id = c.conversation_id AND t.status = 'running') "
+                "AS running FROM conversations c WHERE conversation_id = ?",
+                (conversation_id,),
             ).fetchone()
             if record is None:
                 raise conversation_not_found()
@@ -165,21 +178,23 @@ class ConversationStore:
         now = datetime.now(UTC).isoformat()
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            self._expire(db, conversation_id)
+            self._expire(db)
             record = db.execute(
                 "SELECT 1 FROM conversations WHERE conversation_id = ?", (conversation_id,)
             ).fetchone()
             if record is None:
                 raise conversation_not_found()
-            total, running = db.execute(
-                "SELECT COUNT(*), COUNT(CASE WHEN status = 'running' THEN 1 END) "
-                "FROM conversation_turns WHERE conversation_id = ?",
+            total = db.execute(
+                "SELECT COUNT(*) FROM conversation_turns WHERE conversation_id = ?",
                 (conversation_id,),
-            ).fetchone()
+            ).fetchone()[0]
+            running = db.execute(
+                "SELECT COUNT(*) FROM conversation_turns WHERE status = 'running'"
+            ).fetchone()[0]
             if running:
                 raise ApplicationServiceError(
                     ApplicationErrorCode.CONFLICT,
-                    "此会话已有正在处理的问题。",
+                    "已有会话正在处理问题，请等待完成或停止后重试。",
                     status_code=409,
                     retryable=True,
                 )
