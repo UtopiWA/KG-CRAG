@@ -1,10 +1,12 @@
 # 架构索引
 
+最新链路见[可靠性说明](query_reliability.md)。`correction/semantic.py` 判断在线语义充分性，`retrieval/context_windows.py` 选择查询子窗口，`application/conversation_memory.py` 在 SQLite 持久化滚动摘要，`answering/streaming.py` 解析 Provider 原生正文流。离线规则路径保持兼容。
+
 KG-CRAG 是模块化单体。FastAPI 提供查询、摄取和文献库接口，Vue 通过同源 HTTP 调用。工作流根据结构化状态、证据和预算决策。
 
 ```text
 PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
-问题 → facet → Hybrid → 充分性 → 有界纠错 → 回答与校验 → 引用 / Trace
+问题 → facet / 查询规划 → Hybrid + Graph → 自动证据整理 / 计算 → 充分性 → 有界纠错 → 回答与校验 → 引用 / Trace
 上传 PDF → 构建候选 → 校验同源索引 → 显式启用 → 新请求使用活动快照
 冻结题集 + 策略观察 → 统一 runner → 逐题结果 / Trace / 汇总
 ```
@@ -37,4 +39,4 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 查询规划位于 `retrieval/planning.py`，供首次实时检索、内部补查和 Web 共用。模型生成渠道查询，动作选择、证据验证和预算控制由工作流负责。
 
-证据质量链路见 [上下文、图谱与表格](evidence_quality.md)。`answering/packing.py` 整理原文窗口，`graph/cached.py` 校验并装配活动语料的正文事实，`application/tables.py` 提供有界 PDF 表格与数值操作。文献详情提供表格面板，PDF 阅读器根据引用摘录高亮文本或匹配的原表区域。
+证据质量链路见 [上下文、图谱与表格](evidence_quality.md)。`application/research.py` 在初检和内部补查后选取真实原文窗口、补邻接上下文并规划计算，`application/tables.py` 执行数值操作和原生 PDF 定位，`answering/packing.py` 装配回答上下文。`graph/cached.py` 校验活动语料的正文事实，实时运行时按缓存变化刷新图快照。文献详情提供原表浏览，PDF 阅读器按摘录高亮文本或原表区域。

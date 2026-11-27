@@ -1,6 +1,8 @@
 # 工作台运行手册
 
-文献详情提供按页表格浏览、数值排序及两行差值。引用 PDF 支持摘录高亮与匹配表格区域。正文图缓存的构建、加载条件和局限见[证据质量说明](evidence_quality.md)。
+当前存储、语义充分性、原生流及滚动摘要见[问答可靠性说明](query_reliability.md)。近期答案参与追问理解，新会话保存可重启读取的脱敏诊断。历史记录兼容保留。
+
+直接提问即可自动选择表格并执行排序、差值等数值运算，文献详情保留按页原表浏览。引用 PDF 支持摘录高亮、附近页定位与原表区域匹配。自动处理、图缓存和用量配置见[证据质量说明](evidence_quality.md)。
 
 ## 查询规划
 
@@ -70,12 +72,13 @@ Vue 与 API 宿主机端口分别默认为 7860 和 8000，均绑定回环地址
 | `GET /v1/documents/{paper_id}`、`POST /v1/ingestion/runs` | 论文摘要、受控摄取 |
 | `GET`、`POST /v1/library/documents` | 列表提供 `index_status` 和逐篇 `indexed`，上传使用单个 `application/pdf` 请求体与 `filename` 参数 |
 | `GET /v1/library/documents/by-id`、`GET /v1/library/documents/by-id/pdf` | 以 `paper_id` 读取详情和 PDF |
+| `GET /v1/library/documents/by-id/tables`、`GET /v1/library/documents/by-id/locate` | 读取原生表格、按引用摘录定位附近页 |
 | `POST /v1/library/builds`、`GET /v1/library/builds/{build_id}` | 创建和查询构建任务 |
 | `POST /v1/library/snapshots/{snapshot_id}/activate` | 启用候选或恢复已验证快照 |
 
 查询和摄取默认限时 120 秒。排障时可用错误信封的 `request_id` 关联本地日志，并使用查询响应的 `trace_id` 请求 Trace 摘要。Trace 提供工作流事件、状态和用量线索，`failure_category` 可用于区分 Provider、结构和证据绑定问题。回答和 Web 的诊断见[专题手册](grounded_answer.md)。
 
-流式查询接收与单次实时查询相同的请求，响应为逐行 JSON。事件依次包含 `stage`、`delta` 和一个 `result`，失败时以 `error` 结束。正文在整轮证据与引用校验后才开始交付。浏览器关闭请求会取消仍在运行的工作。
+流式查询接收与单次实时查询相同的请求，响应为逐行 JSON。事件依次包含 `stage`、`delta` 和一个 `result`，失败时以 `error` 结束。正文草稿在模型生成时交付，最终核查结果替换草稿。浏览器关闭请求会取消仍在运行的工作。
 
 ## 对话历史与追问
 
@@ -85,7 +88,7 @@ Vue 与 API 宿主机端口分别默认为 7860 和 8000，均绑定回环地址
 
 SQLite 数据默认位于 `data/workbench/conversations.sqlite3`。默认最多 30 个会话、每会话 200 轮。近期用户问题默认最多 3 轮、合计 1,500 字符。应用另从更早的已完成轮次挑选最多 4 条用户问题线索，每条最多 180 字符、默认合计最多 600 字符，当前问题提到的旧主题优先。长会话仍只做一次有界改写，完整历史用于界面恢复。可通过 `.env.example` 中的 `KG_CRAG_CONVERSATION_*` 调整限额。
 
-存在可用历史时，实时应用优先用一次模型调用判定是否改写。通过 `KG_CRAG_CONVERSATION_REWRITE_MODEL` 选用同一 Provider 的小模型，也可复用问答模型，默认使用低推理强度。默认限时 8 秒、最多 512 输出 token。模型收到本轮问题和有界的用户问题线索，历史答案与文献证据留在会话存储和问答流程。模型不可用或结果无效时回退到本地解析，可用 `KG_CRAG_CONVERSATION_REWRITE_ENABLED=false` 选择始终在本地处理指代。
+存在可用历史时，实时应用优先用一次模型调用判定是否改写。通过 `KG_CRAG_CONVERSATION_REWRITE_MODEL` 选用同一 Provider 的小模型，也可复用问答模型，默认使用低推理强度。默认限时 15 秒、最多 768 输出 token。模型收到本轮问题和有界的用户问题线索，近期完整答案在有界范围内进入改写，早期摘要和相关旧问答辅助理解，当前事实仍须重新检索。模型不可用或结果无效时回退到本地解析，可用 `KG_CRAG_CONVERSATION_REWRITE_ENABLED=false` 选择始终在本地处理指代。
 
 进程意外退出时，运行中的历史轮次会在请求超时窗口结束后转为已取消。重新打开会话即可更新状态。
 

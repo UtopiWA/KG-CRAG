@@ -70,6 +70,26 @@ async def test_invalid_model_response_fails_closed() -> None:
     assert result.details["assessment_status"] == "unavailable"
 
 
+async def test_high_partial_score_requires_explicit_sufficiency_verdict() -> None:
+    facets = list(analyze_question("q", "What is HippoRAG?").facets)
+    payload = {
+        "supports": [
+            {
+                "facet_id": facets[0].facet_id,
+                "evidence_id": "e1",
+                "quote": source().content,
+                "strength": 0.99,
+                "reason": "partial",
+            }
+        ],
+        "sufficient_facet_ids": [],
+    }
+    result = await SemanticEvidenceAssessor(
+        MockLLMProvider(json.dumps(payload)), SemanticAssessmentConfig(), "prompt"
+    ).assess("What is HippoRAG?", facets, [source()])
+    assert not any(entry.matched for entry in result.matrix.entries)
+
+
 def test_query_child_windows_keep_late_relevant_text_and_original_words() -> None:
     definition = "HippoRAG is a retrieval framework."
     text = "Unrelated background material. " * 100 + definition

@@ -4,6 +4,7 @@ from pathlib import Path
 from kg_crag.application.conversation_memory import ConversationMemoryService, dialogue
 from kg_crag.application.conversation_store import ConversationStore
 from kg_crag.models import QueryResponse
+from kg_crag.models.application import TraceSummary
 from kg_crag.providers import MockLLMProvider
 from kg_crag.settings import Settings
 
@@ -77,3 +78,17 @@ async def test_invalid_memory_sources_leave_history_and_summary_unchanged(tmp_pa
     assert len(store.detail(owner).turns) == 5
     recent = dialogue(list(reversed(store.detail(owner).turns)), 8000)
     assert "Knowledge graph" in recent[0]["answer"]
+
+
+def test_diagnostics_survive_restart_and_delete_with_session(tmp_path: Path) -> None:
+    settings = Settings(_env_file=None)
+    path = tmp_path / "traces.sqlite3"
+    store = ConversationStore(path, settings)
+    owner = store.create().conversation_id
+    turn, _, _ = store.begin(owner, "question")
+    trace = TraceSummary(trace_id="trace", mode="live")
+    assert store.finish(turn, "completed", trace=trace)
+    resumed = ConversationStore(path, settings)
+    assert resumed.saved_trace(turn) == trace
+    resumed.delete(owner)
+    assert resumed.saved_trace(turn) is None
