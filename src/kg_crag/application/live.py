@@ -102,6 +102,7 @@ class LiveQueryRuntime:
         requirement_provider: RequirementProvider | None = None,
         requirement_prompt: str = "",
         requirement_cache: RequirementCache | None = None,
+        paper_titles: dict[str, str] | None = None,
     ) -> None:
         self.hybrid = hybrid
         self.correction_config = correction_config
@@ -115,6 +116,7 @@ class LiveQueryRuntime:
         self.requirement_provider = requirement_provider
         self.requirement_prompt = requirement_prompt
         self.requirement_cache = requirement_cache
+        self.paper_titles = paper_titles or {}
 
     async def warmup_models(self) -> None:
         """提前完成本地模型加载和最小推理，不访问 Qdrant、LLM 或 Web。"""
@@ -154,7 +156,19 @@ class LiveQueryRuntime:
                 question, dense_query=queries.dense, sparse_query=queries.sparse
             )
         facet_budget = manager.ledger
-        initial_evidence = retrieval.evidence
+        initial_evidence = [
+            item.model_copy(
+                update={
+                    "metadata": {
+                        **item.metadata,
+                        "title": self.paper_titles.get(
+                            item.paper_id or "", item.metadata.get("title", "")
+                        ),
+                    }
+                }
+            )
+            for item in retrieval.evidence
+        ]
         identity = build_run_identity(
             question,
             facets,
@@ -488,7 +502,11 @@ async def build_live_query_runtime(
     graph_tool = None
     graph_version: str | None = None
     if settings.live_enable_graph:
-        graph_tool, graph_version = await _build_graph_tool(workspace_root, db_path)
+        graph_tool, graph_version = await _build_graph_tool(
+            workspace_root,
+            db_path,
+            model=settings.llm_model,
+        )
         if graph_tool is not None:
             enabled_actions.append(CorrectionAction.GRAPH)
     correction_payload = correction_config.model_dump(mode="python")
@@ -597,6 +615,16 @@ async def build_live_query_runtime(
         sparse_version=sparse_identity.index_version,
         graph_version=graph_version,
     )
+    from kg_crag.indexing.processed import discover_processed
+
+    try:
+        processed_papers = discover_processed(
+            workspace_root / "data/processed",
+            versions=indexed_paper_versions(db_path),
+        )
+        paper_titles = {p.paper_id: p.paper.title for p in processed_papers if p.paper}
+    except (OSError, ValueError):
+        paper_titles = {}
     return LiveQueryRuntime(
         hybrid=hybrid,
         correction_config=correction_config,
@@ -610,6 +638,7 @@ async def build_live_query_runtime(
         requirement_provider=requirement_provider,
         requirement_prompt=requirement_prompt,
         requirement_cache=requirement_cache,
+        paper_titles=paper_titles,
     )
 
 
@@ -667,39 +696,44 @@ def indexed_paper_versions(db_path: Path) -> dict[str, str]:
 async def _build_graph_tool(
     workspace_root: Path,
     db_path: Path,
+    *,
+    model: str = "offline-metadata",
 ) -> tuple[GraphTool | None, str | None]:
     """可选图在首次实时请求时从已发布小语料构建，不影响默认 Hybrid。"""
 
+    from kg_crag.graph.cached import load_cached_graph
     from kg_crag.graph.config import load_graph_config
-    from kg_crag.graph.metadata import plan_metadata_graph
     from kg_crag.graph_store import InMemoryGraphStore
     from kg_crag.indexing.processed import discover_processed
-    from kg_crag.models.ingestion import PilotManifest
 
     config = load_graph_config(workspace_root / "configs/retrieval.yaml")
-    manifest = PilotManifest.model_validate_json(
-        (workspace_root / "configs/pilot_corpus.json").read_bytes()
-    )
     indexed = indexed_paper_versions(db_path)
-    versions = {
-        item.paper_id: indexed[item.paper_id]
-        for item in manifest.papers
-        if item.paper_id in indexed
-    }
+    versions = indexed
     if not versions:
         return None, None
     papers = discover_processed(workspace_root / "data/processed", versions=versions)
     if len(papers) != len(versions):
         raise ValueError("indexed graph sources are unavailable")
     papers = papers[: config.selection.max_papers]
-    plan = plan_metadata_graph(papers, config, model="offline-metadata")
+    plan = load_cached_graph(papers, config, workspace_root=workspace_root, model=model)
     store = InMemoryGraphStore()
     await store.ensure_graph(plan.identity)
     for bundle in plan.bundles:
         await store.sync_paper(bundle)
     retriever = GraphRetriever(store, ProcessedSourceResolver(papers))
     return (
-        GraphTool(retriever, graph_version=plan.identity.graph_version),
+        GraphTool(
+            retriever,
+            graph_version=plan.identity.graph_version,
+            entity_names=sorted(
+                {
+                    entity.name
+                    for bundle in plan.bundles
+                    for entity in bundle.entities
+                    if entity.node_type.value != "Chunk"
+                }
+            ),
+        ),
         plan.identity.graph_version,
     )
 

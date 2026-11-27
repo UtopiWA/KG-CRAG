@@ -7,6 +7,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import 'pdfjs-dist/web/pdf_viewer.css'
 import { getDocument, pdfUrl } from './library'
 import type { ReaderTarget } from './reading'
+import { matchingTextSpans } from './reading'
 
 const props = defineProps<{ target: ReaderTarget }>()
 GlobalWorkerOptions.workerSrc = workerUrl
@@ -21,6 +22,13 @@ const pageCount = ref(0)
 const scale = ref(1)
 const error = ref('')
 const status = ref('正在读取 PDF…')
+const highlightStatus = ref('')
+const regions = ref<{ left: number; top: number; width: number; height: number }[]>([])
+interface TableRegion {
+  text: string
+  bbox?: { x0: number; y0: number; x1: number; y1: number }
+}
+const regionCache = new Map<number, TableRegion[]>()
 const fullscreenSupported = document.fullscreenEnabled
 const fullscreen = ref(Boolean(document.fullscreenElement))
 const fullscreenError = ref('')
@@ -58,6 +66,7 @@ function goTo(number: number) {
 }
 
 async function renderPage() {
+  regions.value = []
   const token = ++rendering
   renderTask?.cancel()
   textLayer?.cancel()
@@ -84,7 +93,42 @@ async function renderPage() {
       transform: [ratio, 0, 0, ratio, 0, 0] })
     textLayer = new TextLayer({ textContentSource: current.streamTextContent(), container: textContainer.value, viewport })
     await Promise.all([renderTask.promise, textLayer.render()])
-    if (token === rendering) status.value = ''
+    if (token === rendering) {
+      status.value = ''
+      highlightStatus.value = ''
+      if (props.target.quote && page.value === props.target.page) {
+        const spans = [...textContainer.value.querySelectorAll<HTMLSpanElement>('span')]
+        const matches = matchingTextSpans(spans.map(span => span.textContent || ''), props.target.quote)
+        for (const index of matches) spans[index]?.classList.add('evidence-highlight')
+        highlightStatus.value = matches.length ? '已高亮引用原文。' : '本页未匹配到引用摘录，可继续核对原文。'
+        spans[matches[0] ?? -1]?.scrollIntoView({ block: 'center' })
+        if (!matches.length) {
+          try {
+            let tables = regionCache.get(page.value)
+            if (!tables) {
+              const query = new URLSearchParams({ paper_id: props.target.paperId, page: String(page.value) })
+              const response = await fetch('/v1/library/documents/by-id/tables?' + query)
+              if (!response.ok) return
+              tables = (await response.json()).tables as TableRegion[]
+              if (regionCache.size >= 8) regionCache.delete(regionCache.keys().next().value!)
+              regionCache.set(page.value, tables)
+            }
+            if (token !== rendering) return
+            const normalize = (text: string) => text.normalize('NFKC').replace(/\s/g, '').toLowerCase()
+            const quote = normalize(props.target.quote.replace(/(?:…|\.{3})\s*$/, ''))
+            const table = tables.find(item => quote.length >= 8 && normalize(item.text).includes(quote))
+            if (table?.bbox) {
+              const { x0, y0, x1, y1 } = table.bbox
+              const height = current.view[3]!
+              const rectangle = viewport.convertToViewportRectangle([x0, height - y1, x1, height - y0])
+              const [a, b, c, d] = rectangle as [number, number, number, number]
+              regions.value = [{ left: Math.min(a, c), top: Math.min(b, d), width: Math.abs(c - a), height: Math.abs(d - b) }]
+              highlightStatus.value = '已高亮引用表格区域。'
+            }
+          } catch { /* 匹配失败时继续保留原文阅读。 */ }
+        }
+      }
+    }
   } catch {
     if (token === rendering) {
       status.value = ''
@@ -149,11 +193,15 @@ onBeforeUnmount(() => {
       </button>
     </div>
     <p v-if="fullscreenError" class="pdf-notice" role="status">{{ fullscreenError }}</p>
+    <p v-if="highlightStatus" class="pdf-notice" role="status">{{ highlightStatus }}</p>
     <p v-if="pageCount && pageUnavailable" class="pdf-notice">此引用没有可用页码，已打开文献首页。</p>
     <p v-if="error" class="pdf-notice" role="alert">{{ error }}</p>
     <p v-else-if="status" class="pdf-notice" role="status">{{ status }}</p>
     <div v-if="pageCount" class="pdf-scroll">
-      <div ref="surface" class="pdf-surface"><canvas ref="canvas" :aria-label="`PDF 第 ${page} 页`"></canvas><div ref="textContainer" class="textLayer"></div></div>
+      <div ref="surface" class="pdf-surface"><canvas ref="canvas" :aria-label="`PDF 第 ${page} 页`"></canvas><div ref="textContainer" class="textLayer"></div>
+        <div v-for="(region, i) in regions" :key="i" class="pdf-evidence-region"
+          :style="{ left: region.left + 'px', top: region.top + 'px', width: region.width + 'px', height: region.height + 'px' }"></div>
+      </div>
     </div>
   </main>
 </template>

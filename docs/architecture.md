@@ -36,3 +36,5 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 新增重要入口或变更模块职责时，同步更新此索引。
 
 查询规划位于 `retrieval/planning.py`，供首次实时检索、内部补查和 Web 共用。模型生成渠道查询，动作选择、证据验证和预算控制由工作流负责。
+
+证据质量链路见 [上下文、图谱与表格](evidence_quality.md)。`answering/packing.py` 整理原文窗口，`graph/cached.py` 校验并装配活动语料的正文事实，`application/tables.py` 提供有界 PDF 表格与数值操作。文献详情提供表格面板，PDF 阅读器根据引用摘录高亮文本或匹配的原表区域。

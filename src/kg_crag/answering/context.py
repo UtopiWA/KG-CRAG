@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import Field, ValidationError
 
 from kg_crag.answering.config import AnswerGenerationConfig
+from kg_crag.answering.packing import pack_source_text
 from kg_crag.correction.identity import stable_digest
 from kg_crag.models import (
     ClaimType,
@@ -120,6 +121,7 @@ def build_answer_context(
 
     blocks: list[str] = []
     selected: list[BoundEvidence] = []
+    seen_paragraphs: dict[tuple[str, tuple[str, ...]], set[str]] = {}
     used = 0
     context_limit = (
         config.max_context_chars if max_chars is None else min(config.max_context_chars, max_chars)
@@ -138,16 +140,22 @@ def build_answer_context(
         location = str(item.location.url) if item.external else item.paper_id or item.source_id
         title = " ".join(str(item.metadata.get("title", "")).split())[:300]
         title_field = f" title={json.dumps(title, ensure_ascii=False)}" if title else ""
+        section = json.dumps(item.location.section or "", ensure_ascii=False)
         header = (
             f"[{citation_id}] source={location} external={str(item.external).lower()} "
-            f"facets={','.join(facets) or 'none'}{title_field}\n"
+            f"facets={','.join(facets) or 'none'}{title_field} "
+            f"section={section} page={item.location.page}\n"
         )
         remaining = context_limit - used - len(header)
         if remaining <= 0:
             break
-        content = item.content[: min(config.max_chars_per_evidence, remaining)]
+        content = pack_source_text(item.content, min(config.max_chars_per_evidence, remaining))
+        seen = seen_paragraphs.setdefault((location, facets), set())
+        paragraphs = [p for p in content.split("\n\n") if p not in seen]
+        content = "\n\n".join(paragraphs)
         if not content:
             continue
+        seen.update(paragraphs)
         block = header + content
         blocks.append(block)
         selected.append(BoundEvidence(citation_id, item.model_copy(deep=True), facets, content))
@@ -159,12 +167,16 @@ def build_answer_context(
 
 def _citation(binding: BoundEvidence) -> GroundedCitation:
     item = binding.evidence
+    excerpt = " ".join(binding.rendered_content.split())
+    if len(excerpt) > 180:
+        excerpt = excerpt[:179].rstrip() + "…"
     return GroundedCitation(
         citation_id=binding.citation_id,
         evidence_id=item.evidence_id,
         source_id=item.source_id,
         source_type=item.source_type,
         external=item.external,
+        excerpt=excerpt if not item.external else None,
         paper_id=item.paper_id,
         section=item.location.section,
         page=item.location.page,

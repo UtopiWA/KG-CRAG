@@ -205,3 +205,14 @@ button svg, .brand svg, .evidence-header svg { flex-shrink: 0; }
   .suggestions span { grid-column: 2; }
   .messages { padding-top: 22px; }
 }
+/* 表格浏览沿用工作台的白底与蓝色交互。 */
+.table-browser { margin-top: 18px; }
+.table-browser summary { cursor: pointer; color: #1764d2; }
+.table-browser form, .table-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0; }
+.table-browser input { width: 70px; }
+.table-scroll { overflow-x: auto; max-height: 440px; }
+.table-scroll table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.table-scroll th, .table-scroll td { border: 1px solid #dce5f1; padding: 8px; text-align: left; }
+.table-scroll th { background: #edf4ff; position: sticky; top: 0; }
+.textLayer span.evidence-highlight { background-color: #ffdd5588; box-shadow: 0 0 0 1px #e4b62b; }
+.pdf-evidence-region { position: absolute; pointer-events: none; background: #ffdd5533; outline: 2px solid #dba720; z-index: 3; }

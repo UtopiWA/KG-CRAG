@@ -1,8 +1,10 @@
 # 可溯源知识图谱与 Graph Retriever
 
+当前实时接入与抽取用法见 [证据质量说明](evidence_quality.md)。抽取提示和契约已升级，历史 smoke 记录保留供追溯。实时图现覆盖活动索引范围，并加载来源匹配的正文缓存，使用有界的已知实体匹配进入查询。
+
 ## 边界
 
-基础图由已发布 `paper.json`、`chunks.jsonl` 和其中已有的显式引用确定性构建，不联网补齐元数据。正文事实只覆盖 15 篇 pilot 的代表 Chunk；Graph Retriever 是与 Dense、Sparse、Web 并列的可选工具，本模块不做自动路由、融合、回答生成或生成式 Cypher。
+基础图由已发布 `paper.json`、`chunks.jsonl` 和其中已有的显式引用确定性构建。独立抽取脚本默认选择 pilot 的代表 Chunk，也可显式选择其他论文。实时图按活动索引绑定的来源选择，最多 200 篇。Graph Retriever 通过已知实体定位与固定模板接入工作流。
 
 节点和关系白名单由 `models/graph.py` 冻结。图身份绑定 schema、语料快照、构建器、选择器、抽取器、Prompt、模型修订、规范化和查询模板版本；任一组成变化都产生新 `graph_version`。Neo4j 以 `graph_version` 和 `graph_key` 隔离版本，只允许精确版本的显式重建。
 

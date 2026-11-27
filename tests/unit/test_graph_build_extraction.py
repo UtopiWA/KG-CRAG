@@ -262,6 +262,7 @@ async def test_successful_extraction_publishes_stable_bundle_and_reuses_cache(
     assert len(provider.calls) == 1
     assert first["usage"]["requests"] == 1  # type: ignore[index]
     assert second["usage"]["requests"] == 0  # type: ignore[index]
+    assert first["run_id"] != second["run_id"]
     assert second["items"][0]["status"] == "cached"  # type: ignore[index]
     assert second["bundles"][0]["status"] == "unchanged"  # type: ignore[index]
     assert first_state == second_state

@@ -47,7 +47,12 @@ def _safe_error(error: Exception) -> dict[str, object]:
             "message": error.detail.message,
             "retryable": error.detail.retryable,
         }
-    return {"code": "internal_error", "message": "graph item failed", "retryable": False}
+    return {
+        "code": "internal_error",
+        "message": "graph item failed",
+        "retryable": False,
+        "error_type": type(error).__name__,
+    }
 
 
 class MetadataGraphPipeline:
@@ -292,10 +297,17 @@ class GraphExtractionPipeline:
                             }
                         )
                         continue
-                prompt = extraction_prompt(template, chunk)
+                prompt = extraction_prompt(
+                    template,
+                    chunk,
+                    title=paper.paper.title if paper.paper else "",
+                )
                 estimated_input = budget.estimate_input(prompt, self.config)
-                estimated_output = budget.estimate_input(
-                    "x" * self.config.extraction.max_output_chars, self.config
+                estimated_output = min(
+                    self.config.extraction.max_output_tokens_per_call,
+                    budget.estimate_input(
+                        "x" * self.config.extraction.max_output_chars, self.config
+                    ),
                 )
                 if not budget.can_spend(
                     input_tokens=estimated_input,
@@ -376,7 +388,13 @@ class GraphExtractionPipeline:
                         }
                     )
         identity_material = json.dumps(
-            [identity.graph_version, self.model, dry_run, self.config.extraction.enabled],
+            [
+                identity.graph_version,
+                self.model,
+                dry_run,
+                self.config.extraction.enabled,
+                started.isoformat(),
+            ],
             separators=(",", ":"),
         )
         run_id = hashlib.sha256(identity_material.encode()).hexdigest()[:20]

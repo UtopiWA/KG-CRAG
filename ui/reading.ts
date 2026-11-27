@@ -4,14 +4,16 @@ export interface ReaderTarget {
   paperId: string
   page?: number | null
   citation?: boolean
+  quote?: string
 }
 
 const readerPrefix = '#pdf?'
 
-export function readerHref({ paperId, page, citation }: ReaderTarget): string {
+export function readerHref({ paperId, page, citation, quote }: ReaderTarget): string {
   const query = new URLSearchParams({ paper_id: paperId })
   if (page && Number.isSafeInteger(page) && page > 0) query.set('page', String(page))
   if (citation) query.set('citation', '1')
+  if (quote) query.set('quote', quote.slice(0, 300))
   return readerPrefix + query
 }
 
@@ -22,12 +24,14 @@ export function readerTarget(hash: string): ReaderTarget | undefined {
   if (!paperId || paperId.length > 160) return
   const rawPage = query.get('page') ?? ''
   const page = /^[1-9][0-9]*$/.test(rawPage) ? Number(rawPage) : NaN
-  return { paperId, page: Number.isSafeInteger(page) ? page : null, citation: query.get('citation') === '1' }
+  const target: ReaderTarget = { paperId, page: Number.isSafeInteger(page) ? page : null, citation: query.get('citation') === '1' }
+  if (query.get('quote')) target.quote = query.get('quote')!.slice(0, 300)
+  return target
 }
 
 export function citationHref(citation: Citation): string | undefined {
   if (!citation.external) {
-    if (citation.paper_id) return readerHref({ paperId: citation.paper_id, page: citation.page, citation: true })
+    if (citation.paper_id) return readerHref({ paperId: citation.paper_id, page: citation.page, citation: true, quote: citation.excerpt ?? undefined })
     return
   }
   if (!citation.url) return
@@ -37,6 +41,22 @@ export function citationHref(citation: Citation): string | undefined {
   } catch {
     return
   }
+}
+
+export function matchingTextSpans(texts: string[], quote: string): number[] {
+  const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s\u00ad]/g, '')
+  const needle = normalize(quote.replace(/(?:…|\.{3})\s*$/, ''))
+  if (needle.length < 8) return []
+  const pieces = texts.slice(0, 20000).map(normalize)
+  const start = pieces.join('').indexOf(needle)
+  if (start < 0) return []
+  let offset = 0
+  const matches: number[] = []
+  pieces.forEach((piece, index) => {
+    if (piece.length && offset < start + needle.length && offset + piece.length > start) matches.push(index)
+    offset += piece.length
+  })
+  return matches
 }
 
 export function citationGroups(citations: Citation[]) {

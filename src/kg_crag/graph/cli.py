@@ -28,7 +28,8 @@ def _manifest_has_failures(manifest: dict[str, object]) -> bool:
     for key in ("items", "bundles"):
         values = manifest.get(key)
         if isinstance(values, list) and any(
-            isinstance(item, dict) and item.get("status") == "failed" for item in values
+            isinstance(item, dict) and item.get("status") in {"failed", "budget_exhausted"}
+            for item in values
         ):
             return True
     return False
@@ -129,7 +130,9 @@ async def extraction_main_async(args: argparse.Namespace) -> int:
             settings.llm_model,
             api_key=settings.llm_api_key,
             base_url=settings.llm_base_url,
-            timeout_seconds=settings.llm_timeout_seconds,
+            timeout_seconds=config.extraction.timeout_seconds,
+            max_output_tokens=config.extraction.max_output_tokens_per_call,
+            reasoning_effort="low",
         )
         provider: GraphExtractionProvider = LLMGraphExtractionProvider(
             llm, max_output_chars=config.extraction.max_output_chars

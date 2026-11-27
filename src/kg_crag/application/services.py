@@ -172,7 +172,7 @@ class GroundedAnswerQueryAdapter:
                 paper_id=item.paper_id,
                 section=item.section,
                 page=item.page,
-                excerpt=_citation_excerpt(evidence_by_id.get(item.evidence_id)),
+                excerpt=item.excerpt or _citation_excerpt(evidence_by_id.get(item.evidence_id)),
                 url=item.url,
                 external=item.external,
             )

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TableBrowser from './TableBrowser.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ArrowLeft, ArrowRight, BookOpenText, FileText, UploadCloud } from 'lucide-vue-next'
 import { RequestError } from './api'
@@ -220,6 +221,7 @@ onBeforeUnmount(() => {
               @click="startBuild">{{ build?.retryable ? '重试构建' : '构建索引' }}</button>
           </div>
           <p v-if="!selected.pdf_available" class="muted">此文献没有可读取的本地原文。</p>
+          <TableBrowser v-if="selected.pdf_available" :key="selected.paper_id" :paper-id="selected.paper_id" />
           <div v-if="build" class="build-state" role="status">
             <strong>{{ build.stage === 'ready' && !selected.indexed ? '待启用' : stageLabel[build.stage] }}</strong>
             <progress v-if="inProgress" aria-label="正在构建索引"></progress>

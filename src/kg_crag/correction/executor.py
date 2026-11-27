@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Protocol
 
@@ -21,6 +22,7 @@ from kg_crag.models import (
     EvidenceSourceType,
     GraphQueryRequest,
     GraphQueryTemplate,
+    GraphRelationType,
 )
 from kg_crag.retrieval.base import Retriever
 from kg_crag.retrieval.graph import GraphRetriever
@@ -100,11 +102,49 @@ class HybridTool:
 
 
 class GraphTool:
-    def __init__(self, retriever: GraphRetriever, *, graph_version: str) -> None:
+    def __init__(
+        self,
+        retriever: GraphRetriever,
+        *,
+        graph_version: str,
+        entity_names: Sequence[str] = (),
+    ) -> None:
         self._retriever = retriever
         self._graph_version = graph_version
+        self._entity_names = tuple(entity_names)
 
     async def execute(self, request: ActionRequest, estimate: ActionEstimate) -> ActionResult:
+        names = [request.query[:500]]
+        if self._entity_names:
+            from kg_crag.graph.schema import normalize_name
+
+            question = " " + normalize_name(request.query) + " "
+            aliases: dict[str, set[str]] = {}
+            for name in self._entity_names:
+                variants = {normalize_name(name)}
+                if ":" in name:
+                    variants.add(normalize_name(name.split(":", 1)[0]))
+                for variant in variants:
+                    if variant:
+                        aliases.setdefault(variant, set()).add(name)
+            resolved: set[str] = set()
+            for alias, values in aliases.items():
+                if not re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", question):
+                    continue
+                exact = {name for name in values if normalize_name(name) == alias}
+                if exact:
+                    resolved.update(exact)
+                elif len(values) == 1:
+                    resolved.update(values)
+            names = sorted(resolved)[: request.max_candidates]
+            if not names:
+                return ActionResult(
+                    request=request,
+                    status=ActionStatus.EMPTY,
+                    estimated_usage=estimate,
+                    actual_usage=BudgetUsage(retrieval_rounds=1),
+                    diagnostics={"entity_resolution": "no_unique_known_entity"},
+                )
         template = (
             GraphQueryTemplate.BOUNDED_PATH
             if request.max_hops > 1
@@ -113,7 +153,16 @@ class GraphTool:
         graph_request = GraphQueryRequest(
             graph_version=self._graph_version,
             template=template,
-            entity_names=[request.query[:500]],
+            entity_names=names,
+            relation_types=(
+                [
+                    relation
+                    for relation in GraphRelationType
+                    if relation is not GraphRelationType.CONTAINS
+                ]
+                if self._entity_names
+                else []
+            ),
             top_k=request.top_k,
             max_candidates=request.max_candidates,
             max_hops=request.max_hops,

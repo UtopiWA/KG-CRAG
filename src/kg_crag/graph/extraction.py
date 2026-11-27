@@ -17,6 +17,7 @@ from kg_crag.models import (
     Chunk,
     ExtractionUsage,
     GraphEntity,
+    GraphExtractionCandidate,
     GraphExtractionResponse,
     GraphFact,
     GraphIdentity,
@@ -24,7 +25,7 @@ from kg_crag.models import (
     GraphProvenance,
     GraphRelationType,
 )
-from kg_crag.providers import LLMProvider
+from kg_crag.providers import LLMProvider, UsageAwareLLMProvider
 
 
 @runtime_checkable
@@ -52,13 +53,48 @@ class LLMGraphExtractionProvider:
         self.max_output_chars = max_output_chars
 
     async def extract(self, prompt: str) -> GraphExtractionResponse:
-        response = await self.llm.generate(prompt, temperature=0.0)
+        usage = None
+        if isinstance(self.llm, UsageAwareLLMProvider):
+            generated = await self.llm.generate_with_usage(prompt, temperature=0.0)
+            response = generated.content
+            if generated.has_actual_usage:
+                usage = ExtractionUsage(
+                    input_tokens=generated.input_tokens or 0,
+                    output_tokens=generated.output_tokens or 0,
+                    estimated=False,
+                )
+        else:
+            response = await self.llm.generate(prompt, temperature=0.0)
         if len(response) > self.max_output_chars:
             raise ValueError("graph extraction response exceeds configured character limit")
+        normalized = response.strip()
+        if normalized.startswith("```json\n") and normalized.endswith("```"):
+            normalized = normalized[8:-3].strip()
         # 通用文本接口拿不到可信 Provider usage；忽略模型可能自行生成的 usage 字段。
-        return GraphExtractionResponse.model_validate_json(response).model_copy(
-            update={"usage": None}
-        )
+        payload = json.loads(normalized)
+        if not isinstance(payload, dict) or not isinstance(payload.get("candidates"), list):
+            raise ValueError("invalid extraction envelope")
+        if len(payload["candidates"]) > 100:
+            raise ValueError("extraction candidate count exceeds limit")
+        candidates = []
+        for raw in payload["candidates"][:100]:
+            try:
+                candidate = GraphExtractionCandidate.model_validate(raw)
+                if (
+                    candidate.relation in {GraphRelationType.CITES, GraphRelationType.CONTAINS}
+                    or candidate.target_type is GraphNodeType.PAPER
+                ):
+                    continue
+                if normalize_name(candidate.evidence_quote) not in normalize_name(
+                    prompt.rsplit("\nChunk:\n", 1)[-1]
+                ):
+                    continue
+                candidates.append(candidate)
+            except ValueError:
+                continue
+        if payload["candidates"] and not candidates:
+            raise ValueError("extraction contains no valid candidates")
+        return GraphExtractionResponse(candidates=candidates, usage=usage)
 
 
 _SECTION_GROUPS = (
@@ -103,12 +139,13 @@ def select_representative_chunks(chunks: tuple[Chunk, ...], config: GraphConfig)
     return sorted(selected, key=lambda item: (item.ordinal, item.chunk_id))
 
 
-def extraction_prompt(template: str, chunk: Chunk) -> str:
-    schema = (
-        "节点: Paper,Author,Institution,Method,Model,Dataset,Task,Metric,Result,Chunk; "
-        "关系必须使用项目 graph schema 白名单。"
+def extraction_prompt(template: str, chunk: Chunk, *, title: str = "") -> str:
+    schema = json.dumps(GraphExtractionResponse.model_json_schema(), ensure_ascii=False)
+    return (
+        f"{template.rstrip()}\n\nJSON Schema:\n{schema}\n"
+        f"Paper: {chunk.paper_id}\nTitle: {title}\nSection: {chunk.section or ''}\n"
+        f"Page: {chunk.page_start}\nChunk:\n{chunk.text}"
     )
-    return f"{template.rstrip()}\n\n{schema}\n\nChunk:\n{chunk.text}"
 
 
 def extraction_cache_key(

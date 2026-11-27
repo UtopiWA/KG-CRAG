@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import FileResponse
@@ -11,6 +11,8 @@ from fastapi.responses import FileResponse
 from kg_crag.api.origin import require_same_origin
 from kg_crag.application.library import LibraryService
 from kg_crag.application.services import ApplicationServiceError
+from kg_crag.application.tables import calculate_table, read_page_tables
+from kg_crag.ingestion.pdf_layout import table_text
 from kg_crag.models import ApplicationErrorCode
 from kg_crag.models.library import (
     LibraryActivation,
@@ -27,6 +29,7 @@ SnapshotKey = Annotated[str, Path(pattern=r"^[a-f0-9]{64}$")]
 
 def create_library_router(library: LibraryService) -> APIRouter:
     router = APIRouter(prefix="/v1/library", tags=["PDF 文献库"])
+    table_lock = asyncio.Lock()
 
     @router.get("/documents")
     async def documents(
@@ -47,6 +50,53 @@ def create_library_router(library: LibraryService) -> APIRouter:
             media_type="application/pdf",
             headers={"X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"},
         )
+
+    @router.get("/documents/by-id/tables")
+    async def tables(
+        paper_id: PaperKey,
+        page: Annotated[int, Query(ge=1, le=500)] = 1,
+        operation: Literal["none", "sort", "difference"] = "none",
+        table: Annotated[int, Query(ge=0, le=11)] = 0,
+        column: Annotated[int, Query(ge=0, le=19)] = 0,
+        first: Annotated[int, Query(ge=0, le=79)] = 0,
+        second: Annotated[int, Query(ge=0, le=79)] = 1,
+    ) -> dict[str, object]:
+        path = await library.pdf(paper_id)
+        try:
+            async with asyncio.timeout(library.settings.api_request_timeout_seconds):
+                async with table_lock:
+                    items = await asyncio.to_thread(read_page_tables, path, page)
+                calculation = None
+                if operation != "none":
+                    if table >= len(items):
+                        raise ValueError("所选表格不存在。")
+                    calculation = calculate_table(
+                        items[table],
+                        operation=operation,
+                        column=column,
+                        first=first,
+                        second=second,
+                    )
+                return {
+                    "paper_id": paper_id,
+                    "page": page,
+                    "tables": [
+                        {**item.model_dump(mode="json"), "text": table_text(item)} for item in items
+                    ],
+                    "calculation": calculation,
+                }
+        except ValueError as error:
+            raise ApplicationServiceError(
+                ApplicationErrorCode.VALIDATION,
+                str(error),
+                status_code=422,
+            ) from error
+        except TimeoutError as error:
+            raise ApplicationServiceError(
+                ApplicationErrorCode.VALIDATION,
+                "读取表格超时，请重试。",
+                status_code=504,
+            ) from error
 
     @router.post(
         "/documents",

@@ -22,8 +22,8 @@ class GraphSchemaConfig(StrictModel):
     schema_version: Literal["v1"] = "v1"
     metadata_builder_version: str = "metadata-v1"
     selector_version: str = "representative-v1"
-    extractor_version: str = "structured-v1"
-    prompt_version: str = "graph-extraction-v1"
+    extractor_version: str = "structured-v2"
+    prompt_version: str = "graph-extraction-v3"
     normalization_version: str = "conservative-v1"
     query_template_version: str = "v1"
     model_revision: str = Field(default="configured", min_length=1)
@@ -34,7 +34,7 @@ class GraphPathsConfig(StrictModel):
     cache_root: str = "data/processed/graph-extraction-cache"
     review_root: str = "data/processed/graph-review"
     review_decisions: str = "data/processed/graph-review/decisions.json"
-    prompt_path: str = "prompts/graph-extraction-v1.txt"
+    prompt_path: str = "prompts/graph-extraction-v2.txt"
     evaluation_questions: str = "data/evaluation/graph_dev_questions.json"
     evaluation_results_root: str = "data/evaluation/results/graph-retrieval"
 
@@ -71,6 +71,8 @@ class GraphExtractionBudgetConfig(StrictModel):
     max_input_tokens: int = Field(default=160_000, ge=1, le=160_000)
     max_output_tokens: int = Field(default=40_000, ge=1, le=40_000)
     max_output_chars: int = Field(default=16_000, ge=100, le=100_000)
+    max_output_tokens_per_call: int = Field(default=2400, ge=256, le=4000)
+    timeout_seconds: float = Field(default=45, gt=0, le=120)
     batch_size: int = Field(default=1, ge=1, le=10)
     concurrency: int = Field(default=1, ge=1, le=4)
     chars_per_token_estimate: int = Field(default=3, ge=1, le=8)

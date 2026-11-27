@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Citation } from './api.ts'
 import { endingLabel, sourceLabel, statusLabel } from './diagnostics.ts'
-import { answerParts, citationGroups, citationHref, citationPosition, readerHref, readerTarget } from './reading.ts'
+import { answerParts, citationGroups, citationHref, citationPosition, readerHref, readerTarget, matchingTextSpans } from './reading.ts'
 
 const paper: Citation = {
   citation_id: 'E1', evidence_id: 'evidence-one', title: 'Local paper', source_channels: ['dense'],
@@ -42,8 +42,16 @@ test('按论文聚合同页引用，保留各自编号、摘录和同名的其�
   assert.deepEqual(groups.map(group => group.citations.map(item => item.citation_id)), [['E1', 'E3'], ['E5']])
   assert.equal(groups[0].citations[1].excerpt, 'A different passage.')
   assert.equal(citationPosition(otherFragment), '第 3 页 · Methods')
-  assert.equal(citationHref(otherFragment), citationHref(paper))
+  assert.equal(readerTarget(citationHref(otherFragment)!)?.quote, otherFragment.excerpt)
+  assert.equal(readerTarget(citationHref(otherFragment)!)?.paperId, paper.paper_id)
   assert.equal(citationPosition({ ...paper, page: null, section: null }), '')
+})
+
+test('引用摘录跨 PDF 文本片段匹配，旧链接与无法匹配的摘录安全回退', () => {
+  assert.deepEqual(matchingTextSpans(['The method ', 'uses a skill ', 'library.', ' unrelated'], 'uses a skill library.…'), [1, 2])
+  assert.deepEqual(matchingTextSpans(['not the evidence'], 'absent quotation'), [])
+  assert.deepEqual(matchingTextSpans(['123'], '123'), [])
+  assert.equal(readerTarget(readerHref({ paperId: 'p', quote: 'A'.repeat(400) }))?.quote?.length, 300)
 })
 
 test('检索路径、失败与保守停止用中文显示，未知代码有通用提示', () => {
