@@ -40,6 +40,7 @@ export interface QueryResult {
     input_tokens: number
     output_tokens: number
     token_usage_source: 'none' | 'actual' | 'estimated' | 'mixed'
+    exhausted_dimensions?: string[]
   }
   stop_reason: string
 }
@@ -128,6 +129,7 @@ export async function apiRequest<T>(
 export type QueryUpdate =
   | { type: 'stage'; stage: 'preparing' | 'retrieving' | 'answering' | 'checking' }
   | { type: 'delta'; text: string }
+  | { type: 'draft'; text: string }
 
 async function readQueryStream(
   init: RequestInit, signal: AbortSignal, update: (event: QueryUpdate) => void,
@@ -164,7 +166,10 @@ async function readQueryStream(
             throw new RequestError(describeError(event.code), event.code, event.retryable === true)
           }
           if ((event.type === 'stage' && typeof event.stage === 'string') ||
-              (event.type === 'delta' && typeof event.text === 'string')) update(event)
+              ((event.type === 'delta' || event.type === 'draft') && typeof event.text === 'string')) update(event)
+        }
+        if (typeof requestAnimationFrame === 'function') {
+          await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
         }
       }
       throw invalid()

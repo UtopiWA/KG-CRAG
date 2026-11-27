@@ -9,6 +9,26 @@ QueryStage = Literal["preparing", "retrieving", "answering", "checking"]
 _listener: ContextVar[Callable[[QueryStage], None] | None] = ContextVar(
     "query_progress", default=None
 )
+_draft_listener: ContextVar[Callable[[str], None] | None] = ContextVar("answer_draft", default=None)
+
+
+@contextmanager
+def observe_answer_drafts(listener: Callable[[str], None]) -> Iterator[None]:
+    token = _draft_listener.set(listener)
+    try:
+        yield
+    finally:
+        _draft_listener.reset(token)
+
+
+def answer_drafts_enabled() -> bool:
+    return _draft_listener.get() is not None
+
+
+def report_answer_draft(text: str) -> None:
+    listener = _draft_listener.get()
+    if listener is not None:
+        listener(text)
 
 
 @contextmanager

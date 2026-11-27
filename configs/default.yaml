@@ -17,9 +17,30 @@ corrective_workflow:
   schema_version: v1
   policy_version: policy-v1
   initial_strategy: facet_corrective
+  research:
+    enabled: true
+    max_input_chars: 36000
+    max_sources: 16
+    simple_input_chars: 14000
+    simple_max_sources: 8
+    source_window_chars: 1800
+    max_pages: 12
+    max_tables: 12
+    timeout_seconds: 60
+    max_output_tokens: 4000
+    max_repairs: 1
+    prompt_path: prompts/research-evidence-v1.txt
+  semantic_assessment:
+    enabled: true
+    max_sources: 16
+    max_input_chars: 24000
+    source_window_chars: 3000
+    timeout_seconds: 25
+    max_output_tokens: 2400
+    prompt_path: prompts/semantic-support-v1.txt
   queries:
     enabled: true
-    prompt_path: prompts/retrieval-query-v1.txt
+    prompt_path: prompts/retrieval-query-v3.txt
     max_query_chars: 600
     max_input_chars: 6000
     max_output_tokens: 768
@@ -32,12 +53,13 @@ corrective_workflow:
     max_facets: 12
     max_description_chars: 300
     allow_llm: true
+    always_llm: true
   coverage:
     version: coverage-v6
     min_support: 0.45
     min_sources: 1
     max_selected_evidence: 12
-    max_evidence_chars: 4000
+    max_evidence_chars: 10000
   actions:
     catalog_version: actions-v1
     enabled: [dense, sparse, hybrid, graph, rewrite, decompose, adjust]
@@ -74,15 +96,15 @@ grounded_answer:
   schema_version: v1
   enabled: false
   prompts:
-    answer_path: prompts/grounded-answer-v3.txt
+    answer_path: prompts/grounded-answer-v4.txt
     critic_path: prompts/answer-critic-v3.txt
     checker_version: answer-checker-v1
     policy_version: answer-policy-v4
   generation:
-    max_selected_evidence: 12
-    max_chars_per_evidence: 2000
-    max_context_chars: 16000
-    max_response_chars: 3000
+    max_selected_evidence: 16
+    max_chars_per_evidence: 8000
+    max_context_chars: 48000
+    max_response_chars: 8000
     max_claims: 30
   critic:
     enabled: true
@@ -112,10 +134,10 @@ grounded_answer:
     critic_calls: 1
     web_calls: 1
     reflection_rounds: 1
-    input_tokens: 8800
-    output_tokens: 3200
+    input_tokens: 160000
+    output_tokens: 16000
     web_results: 5
-    context_chars: 36000
+    context_chars: 128000
     external_context_chars: 8000
     latency_ms: 30000
   artifacts:

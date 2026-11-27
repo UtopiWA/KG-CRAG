@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from kg_crag.correction.budget import BudgetManager
@@ -15,6 +16,7 @@ from kg_crag.correction.requirements import (
     RequirementProvider,
     generate_budgeted_requirements,
 )
+from kg_crag.correction.semantic import SemanticEvidenceAssessor
 from kg_crag.correction.sufficiency import assess_sufficiency
 from kg_crag.models import (
     ActionResult,
@@ -51,8 +53,12 @@ class WorkflowDependencies:
     artifact_cache: ContentAddressedCache | None = None
     matcher: FacetMatcher | None = None
     source_verifier: SourceVerifier | None = None
+    semantic_assessor: SemanticEvidenceAssessor | None = None
     query_planner: QueryPlanner | None = None
     initial_queries: tuple[str, ...] = ()
+    evidence_refiner: (
+        Callable[[str, list[Evidence]], Awaitable[tuple[list[Evidence], dict[str, object]]]] | None
+    ) = None
 
 
 def _validated_update(state: CorrectionState, **updates: object) -> AgentState:
@@ -150,7 +156,12 @@ async def initial_retrieve_node(state: AgentState, deps: WorkflowDependencies) -
     )
 
 
-def assess_node(state: AgentState, deps: WorkflowDependencies) -> AgentState:
+def assess_node(
+    state: AgentState,
+    deps: WorkflowDependencies,
+    *,
+    semantic_matrix: CoverageMatrix | None = None,
+) -> AgentState:
     current = correction_state_from_agent(state)
     cache_key = stable_digest(
         {
@@ -160,12 +171,12 @@ def assess_node(state: AgentState, deps: WorkflowDependencies) -> AgentState:
             "coverage": deps.config.coverage.model_dump(mode="json"),
         }
     )
-    matrix = (
+    matrix = semantic_matrix or (
         deps.artifact_cache.load("coverage", cache_key, CoverageMatrix)
         if deps.artifact_cache
         else None
     )
-    cache_hit = matrix is not None
+    cache_hit = semantic_matrix is None and matrix is not None
     if matrix is None:
         matrix = build_coverage_matrix(
             current.facets,
@@ -211,6 +222,28 @@ def assess_node(state: AgentState, deps: WorkflowDependencies) -> AgentState:
             },
         ),
     )
+
+
+async def assess_semantic_node(state: AgentState, deps: WorkflowDependencies) -> AgentState:
+    if deps.semantic_assessor is None:
+        return assess_node(state, deps)
+    current = correction_state_from_agent(state)
+    assessment = await deps.semantic_assessor.assess(
+        current.question,
+        current.facets,
+        current.candidates,
+        verifier=deps.source_verifier,
+    )
+    updated = _validated_update(
+        current,
+        trace=_trace(
+            current,
+            "assess",
+            "semantic_assessed",
+            assessment.details,
+        ),
+    )
+    return assess_node(updated, deps, semantic_matrix=assessment.matrix)
 
 
 def decide_node(state: AgentState, deps: WorkflowDependencies) -> AgentState:
@@ -348,6 +381,23 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
         limit=deps.config.max_total_evidence,
         max_content_chars=deps.config.coverage.max_evidence_chars,
     )
+    trace = current.trace
+    if result.evidence and deps.evidence_refiner is not None:
+        # 补查的新片段同样进入语义筛选和表格计算，再统一重评充分性。
+        refined, details = await deps.evidence_refiner(current.question, merged)
+        merged = deduplicate_evidence(
+            refined,
+            limit=deps.config.max_total_evidence,
+            max_content_chars=deps.config.coverage.max_evidence_chars,
+        )
+        trace = append_trace(
+            trace,
+            trace_id=current.identity.run_id,
+            node="research",
+            event="research_refined",
+            details=details,
+            max_events=100,
+        )
     errors = list(current.errors)
     if result.error is not None:
         errors.append(result.error)
@@ -358,11 +408,12 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
         retrieval_round=current.retrieval_round + 1,
         budget=manager.ledger,
         errors=errors,
-        trace=_trace(
-            current,
-            "execute",
-            "action_executed",
-            {
+        trace=append_trace(
+            trace,
+            trace_id=current.identity.run_id,
+            node="execute",
+            event="action_executed",
+            details={
                 "action": result.request.action.value,
                 "query_planning": planning_source,
                 "dense_query": (result.request.dense_query or "")[:300],

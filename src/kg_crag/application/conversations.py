@@ -4,8 +4,15 @@ import asyncio
 import re
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Literal
 
+from kg_crag.application.conversation_memory import (
+    ConversationMemoryService,
+    MemoryUsage,
+    PreparedMemory,
+    dialogue,
+)
 from kg_crag.application.conversation_rewrite import ConversationRewriter, RewriteAttempt
 from kg_crag.application.conversation_store import ConversationStore, conversation_not_found
 from kg_crag.application.services import ApplicationService, ApplicationServiceError
@@ -171,6 +178,8 @@ async def _rewrite_question(
     max_chars: int,
     memory_chars: int,
     rewriter: ConversationRewriter | None,
+    prepared_memory: PreparedMemory | None = None,
+    dialogue_chars: int = 8000,
 ) -> tuple[ContextResolution, RewriteAttempt | None]:
     attempt = None
     if rewriter is not None:
@@ -187,7 +196,14 @@ async def _rewrite_question(
                 break
         earlier = _compact_older_questions(question, older, clues, memory_chars)
         if clues or earlier:
-            attempt = await rewriter.rewrite(question, clues, earlier_clues=earlier)
+            attempt = await rewriter.rewrite(
+                question,
+                clues,
+                earlier_clues=earlier,
+                recent_dialogue=dialogue(recent, dialogue_chars),
+                memory=prepared_memory.summary if prepared_memory else None,
+                recalled_dialogue=prepared_memory.recalled if prepared_memory else None,
+            )
             decision = attempt.decision
             if decision is not None:
                 return ContextResolution(
@@ -196,7 +212,9 @@ async def _rewrite_question(
     return resolve_question(question, recent, max_chars=max_chars), attempt
 
 
-def _include_rewrite_usage(result: QueryResponse, attempt: RewriteAttempt) -> QueryResponse:
+def _include_rewrite_usage(
+    result: QueryResponse, attempt: RewriteAttempt | MemoryUsage
+) -> QueryResponse:
     budget = result.budget
     source = TokenUsageSource.ESTIMATED if attempt.estimated else TokenUsageSource.ACTUAL
     if budget.token_usage_source not in {TokenUsageSource.NONE, source}:
@@ -206,8 +224,8 @@ def _include_rewrite_usage(result: QueryResponse, attempt: RewriteAttempt) -> Qu
             "budget": budget.model_copy(
                 update={
                     "model_calls": budget.model_calls + 1,
-                    "input_tokens": min(100_000, budget.input_tokens + attempt.input_tokens),
-                    "output_tokens": min(100_000, budget.output_tokens + attempt.output_tokens),
+                    "input_tokens": budget.input_tokens + attempt.input_tokens,
+                    "output_tokens": budget.output_tokens + attempt.output_tokens,
                     "token_usage_source": source,
                 }
             )
@@ -222,6 +240,7 @@ async def query_conversation(
     *,
     request_id: str,
     rewriter: ConversationRewriter | None = None,
+    memory: ConversationMemoryService | None = None,
 ) -> QueryResponse:
     conversation_id = payload.conversation_id
     assert conversation_id is not None
@@ -241,6 +260,7 @@ async def query_conversation(
 
     try:
         deadline = asyncio.get_running_loop().time() + store.settings.api_request_timeout_seconds
+        prepared_memory = await memory.prepare(store, conversation_id, question) if memory else None
         resolution, attempt = await _rewrite_question(
             question,
             recent,
@@ -248,6 +268,8 @@ async def query_conversation(
             store.settings.conversation_context_chars,
             store.settings.conversation_memory_chars,
             rewriter,
+            prepared_memory,
+            store.settings.conversation_dialogue_chars,
         )
         trace_id = _TRACE_PREFIX + turn_id
         source_trace_id = None
@@ -269,6 +291,63 @@ async def query_conversation(
             result = result.model_copy(update={"trace_id": trace_id})
         if attempt is not None:
             result = _include_rewrite_usage(result, attempt)
+        if prepared_memory is not None and prepared_memory.usage is not None:
+            result = _include_rewrite_usage(result, prepared_memory.usage)
+        persisted_trace = None
+        if source_trace_id is not None:
+            try:
+                persisted_trace = await service.get_trace(source_trace_id, max_events=200)
+            except ApplicationServiceError:
+                pass
+        context_events: list[TraceEventSummary] = []
+        for stage, usage, status in (
+            ("question_rewrite", attempt, resolution.kind),
+            (
+                "conversation_summary",
+                prepared_memory.usage if prepared_memory else None,
+                prepared_memory.status if prepared_memory else "disabled",
+            ),
+        ):
+            context_events.append(
+                TraceEventSummary(
+                    sequence=0,
+                    phase="conversation",
+                    event=stage,
+                    occurred_at=datetime.now(UTC),
+                    details={
+                        "status": status,
+                        "model_calls": int(usage is not None),
+                        "input_count": usage.input_tokens if usage else 0,
+                        "output_count": usage.output_tokens if usage else 0,
+                        "usage_estimated": usage.estimated if usage else False,
+                    },
+                )
+            )
+        source_events = persisted_trace.events if persisted_trace else []
+        trace_truncated = (persisted_trace.truncated if persisted_trace else False) or len(
+            source_events
+        ) > 198
+        if len(source_events) > 198:
+            source_events = source_events[:98] + source_events[-100:]
+        persisted_trace = TraceSummary(
+            trace_id=source_trace_id or trace_id,
+            mode=ApplicationMode.LIVE,
+            events=[
+                event.model_copy(update={"sequence": index})
+                for index, event in enumerate(context_events + source_events)
+            ],
+            truncated=trace_truncated,
+        )
+        elapsed = int(
+            (
+                asyncio.get_running_loop().time()
+                - (deadline - store.settings.api_request_timeout_seconds)
+            )
+            * 1000
+        )
+        result = result.model_copy(
+            update={"budget": result.budget.model_copy(update={"elapsed_ms": elapsed})}
+        )
         saved = await asyncio.to_thread(
             store.finish,
             turn_id,
@@ -277,6 +356,7 @@ async def query_conversation(
             context_mode=resolution.kind,
             context_turns=resolution.turns,
             source_trace_id=source_trace_id,
+            trace=persisted_trace,
         )
         if not saved:
             raise conversation_not_found()
@@ -317,13 +397,16 @@ async def get_conversation_trace(
         )
     ]
     truncated = source_id is not None
-    if source_id is not None and limit > 1:
+    source = await asyncio.to_thread(store.saved_trace, trace_id.removeprefix(_TRACE_PREFIX))
+    if (source_id is not None or source is not None) and limit > 1:
         try:
-            source = await service.get_trace(source_id, max_events=limit - 1)
+            if source is None and source_id is not None:
+                source = await service.get_trace(source_id, max_events=limit - 1)
         except ApplicationServiceError as error:
             if error.code is not ApplicationErrorCode.NOT_FOUND:
                 raise
         else:
+            assert source is not None
             events.extend(
                 event.model_copy(update={"sequence": sequence})
                 for sequence, event in enumerate(source.events[: limit - 1], start=1)

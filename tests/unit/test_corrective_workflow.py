@@ -157,6 +157,32 @@ async def test_first_retrieval_sufficient_stops_without_corrective_action() -> N
     assert result.state.action_history == []
 
 
+async def test_corrective_sources_are_refined_before_reassessment() -> None:
+    calls: list[str] = []
+
+    async def refine(
+        question: str,
+        sources: list[Evidence],
+    ) -> tuple[list[Evidence], dict[str, object]]:
+        calls.append(question)
+        return [
+            item.model_copy(update={"evidence_id": "refined-" + item.evidence_id})
+            for item in sources
+        ], {
+            "research_calls": 1,
+            "calculations": 1,
+        }
+
+    result = await run_corrective_workflow(
+        _state(),
+        replace(_deps((), [_evidence()]), evidence_refiner=refine),
+    )
+    assert calls == [_state().question]
+    assert result.stop.reason is StopReason.SUFFICIENT
+    assert result.state.selected_evidence[0].evidence_id == "refined-e1"
+    assert any(event.event == "research_refined" for event in result.state.trace)
+
+
 @pytest.mark.asyncio
 async def test_one_correction_recovers_then_stops_at_two_rounds() -> None:
     result = await run_corrective_workflow(_state(), _deps((), [_evidence()]))

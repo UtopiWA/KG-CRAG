@@ -225,11 +225,13 @@ def test_model_rewrite_uses_only_own_user_clues_and_preserves_original(tmp_path:
         response = client.post("/v1/queries", json=_question(question, owner)).json()
         assert stub.questions[-1] == "AgentBench 基准本身有哪些局限?"
         assert len(model.calls) == 1
-        assert json.loads(str(model.calls[0]["prompt"])) == {
-            "question": question,
-            "recent_user_questions": ["介绍 AgentBench"],
-            "earlier_user_clues": [],
-        }
+        context = json.loads(str(model.calls[0]["prompt"]))
+        assert context["question"] == question
+        assert context["recent_user_questions"] == ["介绍 AgentBench"]
+        assert context["earlier_user_clues"] == []
+        assert context["recent_dialogue"][0]["question"] == "介绍 AgentBench"
+        assert context["recent_dialogue"][0]["answer"] == "Example answer [E1]"
+        assert "Voyager" not in json.dumps(context)
         assert response["budget"]["model_calls"] == 1
         assert client.get(f"{BASE}/{owner}").json()["turns"][-1]["question"] == question
         model.response = '{"kind":"standalone"}'

@@ -48,11 +48,18 @@ class Settings(BaseSettings):
     conversation_context_turns: int = Field(default=3, ge=1, le=5)
     conversation_context_chars: int = Field(default=1500, ge=100, le=2000)
     conversation_memory_chars: int = Field(default=600, ge=100, le=1000)
+    conversation_dialogue_chars: int = Field(default=8000, ge=1000, le=24000)
+    conversation_summary_enabled: bool = True
+    conversation_summary_trigger_turns: int = Field(default=4, ge=2, le=20)
+    conversation_summary_max_chars: int = Field(default=6000, ge=1000, le=12000)
+    conversation_summary_input_chars: int = Field(default=24000, ge=4000, le=64000)
+    conversation_summary_max_output_tokens: int = Field(default=1600, ge=512, le=3000)
+    conversation_summary_timeout_seconds: float = Field(default=15, gt=0, le=45)
     conversation_rewrite_enabled: bool = True
     conversation_rewrite_model: str | None = Field(default=None, min_length=1)
     conversation_rewrite_reasoning_effort: Literal["provider-default", "low"] = "low"
-    conversation_rewrite_max_output_tokens: int = Field(default=512, ge=128, le=768)
-    conversation_rewrite_timeout_seconds: float = Field(default=8, gt=0, le=20)
+    conversation_rewrite_max_output_tokens: int = Field(default=768, ge=128, le=768)
+    conversation_rewrite_timeout_seconds: float = Field(default=15, gt=0, le=20)
     live_preload_models: bool = False
     live_enable_graph: bool = False
     live_enable_reranker: bool = True

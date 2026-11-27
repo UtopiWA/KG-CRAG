@@ -31,6 +31,10 @@ from kg_crag.application import (
     ApplicationServiceError,
     build_default_application_service,
 )
+from kg_crag.application.conversation_memory import (
+    ConversationMemoryService,
+    build_conversation_memory,
+)
 from kg_crag.application.conversation_rewrite import (
     ConversationRewriter,
     build_conversation_rewriter,
@@ -93,6 +97,7 @@ def create_app(
     library: LibraryService | None = None,
     conversations: ConversationStore | None = None,
     conversation_rewriter: ConversationRewriter | None = None,
+    conversation_memory: ConversationMemoryService | None = None,
     workbench_dir: FilePath | None = None,
 ) -> FastAPI:
     """构造可注入替身的应用；默认装配不会创建外部客户端。"""
@@ -102,6 +107,9 @@ def create_app(
     rewriter = conversation_rewriter
     if rewriter is None and service is None:
         rewriter = build_conversation_rewriter(runtime_settings, PROJECT_ROOT)
+    memory = conversation_memory
+    if memory is None and service is None:
+        memory = build_conversation_memory(runtime_settings, PROJECT_ROOT)
     conversation_store = conversations or ConversationStore(
         PROJECT_ROOT / runtime_settings.library_data_root / "conversations.sqlite3",
         runtime_settings,
@@ -246,6 +254,7 @@ def create_app(
                     payload,
                     request_id=_request_id(request),
                     rewriter=rewriter,
+                    memory=memory,
                 ),
             )
         return await with_timeout(runtime_service.query(payload, request_id=_request_id(request)))
@@ -267,6 +276,7 @@ def create_app(
                     payload,
                     request_id=request_id,
                     rewriter=rewriter,
+                    memory=memory,
                 )
             return await with_timeout(runtime_service.query(payload, request_id=request_id))
 

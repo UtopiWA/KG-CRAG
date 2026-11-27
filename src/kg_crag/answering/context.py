@@ -167,7 +167,10 @@ def build_answer_context(
 
 def _citation(binding: BoundEvidence) -> GroundedCitation:
     item = binding.evidence
-    excerpt = " ".join(binding.rendered_content.split())
+    raw_excerpt = item.metadata.get("citation_excerpt")
+    excerpt = " ".join(
+        (raw_excerpt if isinstance(raw_excerpt, str) else binding.rendered_content).split()
+    )
     if len(excerpt) > 180:
         excerpt = excerpt[:179].rstrip() + "…"
     return GroundedCitation(

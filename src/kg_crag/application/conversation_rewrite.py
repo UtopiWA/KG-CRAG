@@ -11,6 +11,7 @@ from pydantic import Field
 from kg_crag.errors import KGCRAGError
 from kg_crag.models.domain import StrictModel
 from kg_crag.providers import LLMProvider, OpenAICompatibleLLMProvider, UsageAwareLLMProvider
+from kg_crag.providers.structured import json_body
 from kg_crag.settings import Settings
 
 
@@ -34,13 +35,23 @@ class ConversationRewriter:
     timeout_seconds: float
 
     async def rewrite(
-        self, question: str, recent_questions: list[str], *, earlier_clues: list[str] | None = None
+        self,
+        question: str,
+        recent_questions: list[str],
+        *,
+        earlier_clues: list[str] | None = None,
+        recent_dialogue: list[dict[str, str]] | None = None,
+        memory: dict[str, object] | None = None,
+        recalled_dialogue: list[dict[str, str]] | None = None,
     ) -> RewriteAttempt:
         prompt = json.dumps(
             {
                 "question": question,
                 "recent_user_questions": recent_questions,
                 "earlier_user_clues": earlier_clues or [],
+                "recent_dialogue": recent_dialogue or [],
+                "conversation_memory": memory or {},
+                "recalled_dialogue": recalled_dialogue or [],
             },
             ensure_ascii=False,
         )
@@ -64,7 +75,7 @@ class ConversationRewriter:
             if estimated:
                 output_tokens = min(len(raw), 2400)
             if len(raw) <= 2400:
-                candidate = RewriteDecision.model_validate_json(raw)
+                candidate = RewriteDecision.model_validate_json(json_body(raw))
                 if (
                     candidate.kind == "resolved"
                     and candidate.question
@@ -99,6 +110,6 @@ def build_conversation_rewriter(settings: Settings, root: Path) -> ConversationR
     )
     return ConversationRewriter(
         provider,
-        (root / "prompts/conversation-rewrite-v1.txt").read_text(encoding="utf-8"),
+        (root / "prompts/conversation-rewrite-v2.txt").read_text(encoding="utf-8"),
         timeout,
     )

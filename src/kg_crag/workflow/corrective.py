@@ -25,14 +25,13 @@ from kg_crag.workflow.artifacts import CheckpointStore
 from kg_crag.workflow.edges import route_after_assess, route_after_decide, route_after_execute
 from kg_crag.workflow.nodes import (
     WorkflowDependencies,
-    assess_node,
     decide_node,
     execute_node,
     finalize_node,
     initial_retrieve_node,
-    reassess_node,
     requirements_node,
 )
+from kg_crag.workflow.nodes.corrective import assess_semantic_node
 from kg_crag.workflow.state import (
     AgentState,
     agent_state_from_correction,
@@ -56,13 +55,16 @@ def build_corrective_graph(
     async def execute(state: AgentState) -> AgentState:
         return await execute_node(state, deps)
 
+    async def assess(state: AgentState) -> AgentState:
+        return await assess_semantic_node(state, deps)
+
     graph = StateGraph(AgentState)
     graph.add_node("requirements", requirements)
     graph.add_node("initial_retrieve", initial_retrieve)
-    graph.add_node("assess", lambda state: assess_node(state, deps))
+    graph.add_node("assess", assess)
     graph.add_node("decide", lambda state: decide_node(state, deps))
     graph.add_node("execute", execute)
-    graph.add_node("reassess", lambda state: reassess_node(state, deps))
+    graph.add_node("reassess", assess)
     graph.add_node("finalize", lambda state: finalize_node(state, deps))
     graph.set_entry_point(entry_stage.value)
     graph.add_edge("requirements", "initial_retrieve")

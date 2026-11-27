@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal, Protocol, cast
+from collections.abc import Callable
+from dataclasses import replace
+from typing import Any, Literal, Protocol, cast
 
 from kg_crag.errors import KGCRAGError
 from kg_crag.models import ErrorCode, ErrorDetail
@@ -199,3 +201,95 @@ class OpenAICompatibleLLMProvider:
                     },
                 )
             ) from error
+
+    async def generate_stream(
+        self,
+        prompt: str,
+        *,
+        on_text: Callable[[str], None],
+        system_prompt: str | None = None,
+        temperature: float = 0,
+    ) -> LLMGeneration:
+        messages = ([{"role": "system", "content": system_prompt}] if system_prompt else []) + [
+            {"role": "user", "content": prompt}
+        ]
+        arguments: dict[str, object] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        if self.max_output_tokens is not None:
+            arguments["max_tokens"] = self.max_output_tokens
+        if self.reasoning_effort != "provider-default":
+            arguments["reasoning_effort"] = self.reasoning_effort
+        if self._client is None:
+            raise RuntimeError("LLM client is not initialized")
+        stream: Any = None
+        try:
+            try:
+                stream = await self._client.chat.completions.create(**arguments)
+            except Exception as error:
+                if getattr(error, "status_code", None) not in {400, 404, 422, 501}:
+                    raise
+                # 只在尚未开始交付时回退，避免流中断后重复生成和重复计费。
+                return replace(
+                    await self.generate_with_usage(
+                        prompt, system_prompt=system_prompt, temperature=temperature
+                    ),
+                    stream_fallback=True,
+                )
+            content: list[str] = []
+            total = 0
+            input_tokens = output_tokens = None
+            finish_reason = None
+            async for chunk in stream:
+                usage = getattr(chunk, "usage", None)
+                if usage is not None:
+                    input_tokens = getattr(usage, "prompt_tokens", None)
+                    output_tokens = getattr(usage, "completion_tokens", None)
+                choices = getattr(chunk, "choices", [])
+                if not choices:
+                    continue
+                choice = choices[0]
+                finish_reason = getattr(choice, "finish_reason", None) or finish_reason
+                text = getattr(getattr(choice, "delta", None), "content", None)
+                if isinstance(text, str) and text:
+                    total += len(text)
+                    if total > 64000:
+                        raise ValueError("stream response exceeds bounded size")
+                    content.append(text)
+                    on_text(text)
+            joined = "".join(content)
+            if not joined.strip() or finish_reason == "length":
+                raise EmptyResponseError(
+                    finish_reason=finish_reason,
+                    analysis_chars=0,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                )
+            valid_usage = all(
+                isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                for value in (input_tokens, output_tokens)
+            )
+            return LLMGeneration(
+                joined,
+                input_tokens if valid_usage else None,
+                output_tokens if valid_usage else None,
+                streamed=True,
+            )
+        except KGCRAGError:
+            raise
+        except Exception as error:
+            raise KGCRAGError(
+                ErrorDetail(
+                    code=ErrorCode.EXTERNAL_SERVICE,
+                    message="LLM provider request failed",
+                    retryable=False,
+                    context={"provider": "openai-compatible", "error_type": type(error).__name__},
+                )
+            ) from error
+        finally:
+            if stream is not None:
+                await stream.close()

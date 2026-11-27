@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ArrowUpRight, BookOpenText, FileText, Globe2, X } from 'lucide-vue-next'
 import type { QueryResult } from './api'
-import { actionLabel, endingLabel, reasonLabel, sourceLabel, statusLabel } from './diagnostics'
+import { actionLabel, budgetLimitLabel, endingLabel, reasonLabel, sourceLabel, statusLabel } from './diagnostics'
 import { citationGroups, citationHref, citationPosition } from './reading'
 
 const props = defineProps<{
@@ -76,6 +76,7 @@ function targets(ids: string[]) {
       <p v-else class="muted">本轮没有记录补查动作。</p>
       <h3>为何结束</h3>
       <p class="diagnostic-ending">{{ endingLabel(result.stop_reason) }}</p>
+      <p v-for="dimension in result.budget.exhausted_dimensions" :key="dimension" class="muted">{{ budgetLimitLabel(dimension) }}</p>
       <p class="muted">
         {{ (result.budget.elapsed_ms / 1000).toFixed(1) }} 秒 · 模型调用 {{ result.budget.model_calls }} 次
         <template v-if="result.budget.token_usage_source !== 'none'">

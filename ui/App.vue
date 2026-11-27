@@ -250,6 +250,7 @@ async function submit(question: string) {
     }, controller.signal, (event: QueryUpdate) => {
       if (pending?.id !== id) return
       if (event.type === 'stage') turn.stage = stageLabels[event.stage]
+      else if (event.type === 'draft') turn.streamedText = event.text
       else turn.streamedText = (turn.streamedText ?? '') + event.text
       scrollToLatest()
     })

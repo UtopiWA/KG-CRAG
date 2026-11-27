@@ -84,16 +84,16 @@ def test_answer_config_defaults_and_hard_bounds() -> None:
     assert config.web.enabled is False
     assert config.web.provider == "disabled"
     assert config.prompts.answer_path == GroundedAnswerConfig().prompts.answer_path
-    assert config.prompts.answer_path == "prompts/grounded-answer-v3.txt"
+    assert config.prompts.answer_path == "prompts/grounded-answer-v4.txt"
     assert config.prompts.critic_path == "prompts/answer-critic-v3.txt"
     assert config.prompts.policy_version == "answer-policy-v4"
-    assert config.generation.max_selected_evidence == 12
-    assert config.generation.max_context_chars == 16_000
+    assert config.generation.max_selected_evidence == 16
+    assert config.generation.max_context_chars == 48_000
     assert config.budget.answer_calls == 2
-    assert config.budget.input_tokens == 8800
-    assert config.budget.output_tokens == 3200
-    assert config.budget.context_chars == 36_000
-    assert config.budget.input_tokens + config.budget.output_tokens == 12_000
+    assert config.budget.input_tokens == 160_000
+    assert config.budget.output_tokens == 16_000
+    assert config.budget.context_chars == 128_000
+    assert config.budget.input_tokens + config.budget.output_tokens == 176_000
     with pytest.raises(ValidationError, match="non-disabled"):
         GroundedAnswerConfig.model_validate(
             {**config.model_dump(), "web": {**config.web.model_dump(), "enabled": True}}

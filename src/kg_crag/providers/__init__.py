@@ -5,6 +5,7 @@ from kg_crag.providers.base import (
     LLMGeneration,
     LLMProvider,
     SearchProvider,
+    StreamingLLMProvider,
     UsageAwareLLMProvider,
 )
 from kg_crag.providers.embedding import EmbeddingBatchResult, EmbeddingService
@@ -30,5 +31,6 @@ __all__ = [
     "RecordedSearchProvider",
     "SearchProvider",
     "SentenceTransformerEmbeddingProvider",
+    "StreamingLLMProvider",
     "UsageAwareLLMProvider",
 ]

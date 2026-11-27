@@ -108,6 +108,7 @@ class LiveQueryExecution:
     answer: GroundedAnswerResult
     correction: CorrectionRunResult
     runtime_identity: RuntimeIdentitySummary
+    elapsed_ms: int | None = None
 
 
 def _source_channels(evidence: Evidence | None, *, external: bool) -> list[PublicSourceType]:
@@ -182,6 +183,29 @@ class GroundedAnswerQueryAdapter:
         facets = self._project_facets(result, correction, missing)
         actions = self._project_actions(result, correction)
         internal = result.budget.internal.used
+        research_events = [
+            e
+            for e in (correction.state.trace if correction else result.trace)
+            if e.event in {"initial_query_planned", "research_refined"}
+        ]
+        research_calls = sum(int(e.details.get("research_calls") or 0) for e in research_events)
+        research_input = sum(
+            int(e.details.get("research_input_count") or 0) for e in research_events
+        )
+        research_output = sum(
+            int(e.details.get("research_output_count") or 0) for e in research_events
+        )
+        semantic_events = [
+            e
+            for e in (result.trace if correction is None else result.trace + correction.state.trace)
+            if e.event == "semantic_assessed"
+        ]
+        semantic_events = list(
+            {(e.trace_id, e.sequence, e.event): e for e in semantic_events}.values()
+        )
+        research_calls += sum(int(e.details.get("model_calls") or 0) for e in semantic_events)
+        research_input += sum(int(e.details.get("input_count") or 0) for e in semantic_events)
+        research_output += sum(int(e.details.get("output_count") or 0) for e in semantic_events)
         answer = result.budget.answer.used
         model_usage_events = [
             item
@@ -191,6 +215,16 @@ class GroundedAnswerQueryAdapter:
         ]
         estimated_flags = [bool(item.details["usage_estimated"]) for item in model_usage_events]
         estimated_flags.extend([True] * (internal.llm_calls + answer.critic_calls))
+        estimated_flags.extend(
+            bool(e.details.get("research_estimated", True))
+            for e in research_events
+            if e.details.get("research_calls")
+        )
+        estimated_flags.extend(
+            bool(e.details.get("usage_estimated", True))
+            for e in semantic_events
+            if e.details.get("model_calls")
+        )
         if not estimated_flags:
             token_usage_source = TokenUsageSource.NONE
         elif all(estimated_flags):
@@ -199,16 +233,37 @@ class GroundedAnswerQueryAdapter:
             token_usage_source = TokenUsageSource.MIXED
         else:
             token_usage_source = TokenUsageSource.ACTUAL
+        exhausted_dimensions: list[str] = []
+        if result.stop_reason.value == "budget_exhausted":
+            for event in reversed(result.trace):
+                if event.event == "answer_generation_skipped":
+                    exhausted_dimensions = [
+                        name
+                        for name in str(event.details.get("budget_dimensions", "")).split(",")
+                        if name in type(result.budget.answer.used).model_fields
+                    ]
+                    break
         budget = ApplicationBudgetSummary(
             tool_calls=internal.retrieval_rounds,
-            model_calls=internal.llm_calls + answer.answer_calls + answer.critic_calls,
+            model_calls=internal.llm_calls
+            + answer.answer_calls
+            + answer.critic_calls
+            + research_calls,
             web_calls=answer.web_calls,
-            input_tokens=internal.input_tokens + answer.input_tokens,
-            output_tokens=internal.output_tokens + answer.output_tokens,
+            input_tokens=internal.input_tokens + answer.input_tokens + research_input,
+            output_tokens=internal.output_tokens + answer.output_tokens + research_output,
             token_usage_source=token_usage_source,
-            elapsed_ms=internal.latency_ms + answer.latency_ms,
+            elapsed_ms=(
+                execution.elapsed_ms
+                if isinstance(execution, LiveQueryExecution) and execution.elapsed_ms is not None
+                else internal.latency_ms
+                + answer.latency_ms
+                + sum(int(e.details.get("research_duration") or 0) for e in research_events)
+                + sum(int(e.details.get("duration_ms") or 0) for e in semantic_events)
+            ),
             stopped=result.stop_reason.value != "accepted",
             stop_reason=result.stop_reason.value,
+            exhausted_dimensions=exhausted_dimensions,
         )
         response = QueryResponse(
             mode=ApplicationMode.LIVE,
@@ -228,13 +283,15 @@ class GroundedAnswerQueryAdapter:
             mode=ApplicationMode.LIVE,
             events=[
                 TraceEventSummary(
-                    sequence=item.sequence,
+                    sequence=sequence,
                     phase=item.node,
                     event=item.event,
                     occurred_at=item.occurred_at,
                     details=dict(item.details),
                 )
-                for item in result.trace
+                for sequence, item in enumerate(
+                    (correction.state.trace if correction else []) + result.trace
+                )
             ],
         )
         return response

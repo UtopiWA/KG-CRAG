@@ -20,8 +20,8 @@ from kg_crag.models.domain import Evidence, EvidenceSourceType, RetrievalStrateg
 from kg_crag.models.foundation import ErrorDetail, TraceEvent
 from kg_crag.models.rag import ClaimType
 
-ANSWER_PROMPT_CHAR_LIMIT = 16_000
-ANSWER_STAGE_CONTEXT_CHAR_LIMIT = 36_000
+ANSWER_PROMPT_CHAR_LIMIT = 64_000
+ANSWER_STAGE_CONTEXT_CHAR_LIMIT = 128_000
 
 
 class WebSourceType(StrEnum):
@@ -233,8 +233,8 @@ class AnswerBudgetUsage(StrictModel):
     critic_calls: int = Field(default=0, ge=0, le=1)
     web_calls: int = Field(default=0, ge=0, le=1)
     reflection_rounds: int = Field(default=0, ge=0, le=1)
-    input_tokens: int = Field(default=0, ge=0, le=12_000)
-    output_tokens: int = Field(default=0, ge=0, le=12_000)
+    input_tokens: int = Field(default=0, ge=0, le=200_000)
+    output_tokens: int = Field(default=0, ge=0, le=200_000)
     web_results: int = Field(default=0, ge=0, le=5)
     context_chars: int = Field(default=0, ge=0, le=ANSWER_STAGE_CONTEXT_CHAR_LIMIT)
     external_context_chars: int = Field(default=0, ge=0, le=8_000)
@@ -244,7 +244,7 @@ class AnswerBudgetUsage(StrictModel):
     def combined_limits_are_respected(self) -> AnswerBudgetUsage:
         if self.answer_calls + self.critic_calls > 3:
             raise ValueError("answer-stage LLM calls exceed the hard limit")
-        if self.input_tokens + self.output_tokens > 12_000:
+        if self.input_tokens + self.output_tokens > 200_000:
             raise ValueError("answer-stage combined token usage exceeds the hard limit")
         return self
 
@@ -254,9 +254,8 @@ class AnswerBudgetLimit(AnswerBudgetUsage):
     critic_calls: int = Field(default=1, ge=0, le=1)
     web_calls: int = Field(default=1, ge=0, le=1)
     reflection_rounds: int = Field(default=1, ge=0, le=1)
-    # 为两次最多 1600 Token 的生成预留完整输出空间，同时保持总上限不变。
-    input_tokens: int = Field(default=8800, ge=0, le=12_000)
-    output_tokens: int = Field(default=3200, ge=0, le=12_000)
+    input_tokens: int = Field(default=8800, ge=0, le=200_000)
+    output_tokens: int = Field(default=3200, ge=0, le=200_000)
     web_results: int = Field(default=5, ge=0, le=5)
     context_chars: int = Field(
         default=ANSWER_STAGE_CONTEXT_CHAR_LIMIT, ge=1, le=ANSWER_STAGE_CONTEXT_CHAR_LIMIT

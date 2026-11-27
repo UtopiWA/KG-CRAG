@@ -120,12 +120,13 @@ class ApplicationBudgetSummary(StrictModel):
     tool_calls: int = Field(default=0, ge=0, le=100)
     model_calls: int = Field(default=0, ge=0, le=20)
     web_calls: int = Field(default=0, ge=0, le=5)
-    input_tokens: int = Field(default=0, ge=0, le=100_000)
-    output_tokens: int = Field(default=0, ge=0, le=100_000)
+    input_tokens: int = Field(default=0, ge=0, le=1_000_000)
+    output_tokens: int = Field(default=0, ge=0, le=1_000_000)
     token_usage_source: TokenUsageSource = TokenUsageSource.NONE
     elapsed_ms: int = Field(default=0, ge=0, le=600_000)
     stopped: bool = False
     stop_reason: str | None = Field(default=None, max_length=200)
+    exhausted_dimensions: list[str] = Field(default_factory=list, max_length=16)
 
 
 class RuntimeIdentitySummary(StrictModel):

@@ -285,8 +285,8 @@
           "type": "integer"
         },
         "context_chars": {
-          "default": 36000,
-          "maximum": 36000,
+          "default": 128000,
+          "maximum": 128000,
           "minimum": 1,
           "title": "Context Chars",
           "type": "integer"
@@ -307,7 +307,7 @@
         },
         "input_tokens": {
           "default": 8800,
-          "maximum": 12000,
+          "maximum": 200000,
           "minimum": 0,
           "title": "Input Tokens",
           "type": "integer"
@@ -321,7 +321,7 @@
         },
         "output_tokens": {
           "default": 3200,
-          "maximum": 12000,
+          "maximum": 200000,
           "minimum": 0,
           "title": "Output Tokens",
           "type": "integer"
@@ -363,7 +363,7 @@
         },
         "context_chars": {
           "default": 0,
-          "maximum": 36000,
+          "maximum": 128000,
           "minimum": 0,
           "title": "Context Chars",
           "type": "integer"
@@ -384,7 +384,7 @@
         },
         "input_tokens": {
           "default": 0,
-          "maximum": 12000,
+          "maximum": 200000,
           "minimum": 0,
           "title": "Input Tokens",
           "type": "integer"
@@ -398,7 +398,7 @@
         },
         "output_tokens": {
           "default": 0,
-          "maximum": 12000,
+          "maximum": 200000,
           "minimum": 0,
           "title": "Output Tokens",
           "type": "integer"

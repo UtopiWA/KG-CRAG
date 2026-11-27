@@ -13,11 +13,12 @@ from kg_crag.correction.budget import BudgetManager
 from kg_crag.models import BudgetUsage, Evidence, EvidenceRequirement
 from kg_crag.models.domain import StrictModel
 from kg_crag.providers import LLMProvider, UsageAwareLLMProvider
+from kg_crag.providers.structured import json_body
 
 
 class QueryPlanningConfig(StrictModel):
     enabled: bool = True
-    prompt_path: str = "prompts/retrieval-query-v1.txt"
+    prompt_path: str = "prompts/retrieval-query-v3.txt"
     max_query_chars: int = Field(default=600, ge=100, le=1000)
     max_input_chars: int = Field(default=6000, ge=2000, le=8000)
     max_output_tokens: int = Field(default=768, ge=256, le=1000)
@@ -38,6 +39,15 @@ class RetrievalQueries(StrictModel):
     dense: str = Field(min_length=1, max_length=2000)
     sparse: str = Field(min_length=1, max_length=2000)
     web: str = Field(min_length=1, max_length=2000)
+    graph_entities: list[str] = Field(default_factory=list, max_length=12)
+
+    @field_validator("graph_entities")
+    @classmethod
+    def bounded_entities(cls, values: list[str]) -> list[str]:
+        cleaned = [" ".join(value.split()) for value in values]
+        if any(not value or len(value) > 100 for value in cleaned):
+            raise ValueError("graph entities must contain 1 to 100 characters")
+        return list(dict.fromkeys(cleaned))
 
     @field_validator("dense", "sparse", "web")
     @classmethod
@@ -52,7 +62,11 @@ class QueryPlanner:
     def __init__(self, llm: LLMProvider, config: QueryPlanningConfig, system_prompt: str) -> None:
         self.llm = llm
         self.config = config
-        self.system_prompt = system_prompt
+        self.system_prompt = (
+            system_prompt
+            + "\nJSON Schema:\n"
+            + json.dumps(RetrievalQueries.model_json_schema(), ensure_ascii=False)
+        )
 
     async def plan(
         self,
@@ -95,6 +109,7 @@ class QueryPlanner:
         if token is None:
             return default, "budget_fallback"
         started = time.monotonic()
+        input_tokens = output_tokens = None
         try:
             if isinstance(self.llm, UsageAwareLLMProvider):
                 generation = await asyncio.wait_for(
@@ -113,20 +128,43 @@ class QueryPlanner:
                 )
                 input_tokens = None
                 output_tokens = None
-            if len(raw) > self.config.max_query_chars * 3 + 200:
+            if len(raw) > self.config.max_query_chars * 3 + 1600:
                 raise ValueError("query plan exceeds response limit")
-            queries = RetrievalQueries.model_validate_json(raw)
-            if any(len(q) > self.config.max_query_chars for q in queries.model_dump().values()):
+            queries = RetrievalQueries.model_validate_json(json_body(raw))
+            if any(
+                len(q) > self.config.max_query_chars
+                for q in (queries.dense, queries.sparse, queries.web)
+            ):
                 raise ValueError("query exceeds configured limit")
             used = {" ".join(q.split()).casefold() for q in previous}
             queries = RetrievalQueries(
                 **{
                     channel: fallback if query.casefold() in used else query
-                    for channel, query in queries.model_dump().items()
-                }
+                    for channel, query in (
+                        ("dense", queries.dense),
+                        ("sparse", queries.sparse),
+                        ("web", queries.web),
+                    )
+                },
+                graph_entities=queries.graph_entities,
             )
         except Exception:
-            manager.settle(token, failed=True)
+            # 结构无效也可能已有可信 usage，不把最坏预留冒充实际开销。
+            if input_tokens is not None and output_tokens is not None:
+                manager.settle(
+                    token,
+                    BudgetUsage(
+                        llm_calls=1,
+                        input_tokens=min(estimate.input_tokens, input_tokens),
+                        output_tokens=min(estimate.output_tokens, output_tokens),
+                        context_chars=estimate.context_chars,
+                        latency_ms=min(
+                            estimate.latency_ms, int((time.monotonic() - started) * 1000)
+                        ),
+                    ),
+                )
+            else:
+                manager.settle(token, failed=True)
             return default, "failure_fallback"
         manager.settle(
             token,

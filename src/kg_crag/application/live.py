@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import closing, suppress
 from dataclasses import replace
@@ -13,11 +14,13 @@ from pathlib import Path
 from kg_crag.answering import SemanticCritic
 from kg_crag.answering.config import load_grounded_answer_config
 from kg_crag.answering.prompt import load_structured_prompt
+from kg_crag.application.research import ResearchAssistant, ResearchResult
 from kg_crag.application.services import (
     ApplicationServiceError,
     GroundedAnswerQueryAdapter,
     LiveQueryExecution,
 )
+from kg_crag.correction.actions import action_catalog, build_action_request
 from kg_crag.correction.budget import BudgetManager
 from kg_crag.correction.config import (
     CorrectiveWorkflowConfig,
@@ -39,6 +42,7 @@ from kg_crag.correction.requirements import (
     RequirementProvider,
     generate_budgeted_requirements,
 )
+from kg_crag.correction.semantic import SemanticEvidenceAssessor
 from kg_crag.errors import KGCRAGError
 from kg_crag.models import (
     ApplicationErrorCode,
@@ -47,6 +51,7 @@ from kg_crag.models import (
     ComponentStatus,
     CorrectionAction,
     CorrectionState,
+    Evidence,
     QueryRequest,
     QueryResponse,
     RuntimeIdentitySummary,
@@ -103,6 +108,9 @@ class LiveQueryRuntime:
         requirement_prompt: str = "",
         requirement_cache: RequirementCache | None = None,
         paper_titles: dict[str, str] | None = None,
+        research_assistant: ResearchAssistant | None = None,
+        initial_graph_tool: GraphTool | None = None,
+        refresh_graph: Callable[[], Awaitable[tuple[GraphTool | None, str | None]]] | None = None,
     ) -> None:
         self.hybrid = hybrid
         self.correction_config = correction_config
@@ -117,6 +125,9 @@ class LiveQueryRuntime:
         self.requirement_prompt = requirement_prompt
         self.requirement_cache = requirement_cache
         self.paper_titles = paper_titles or {}
+        self.research_assistant = research_assistant
+        self.initial_graph_tool = initial_graph_tool
+        self.refresh_graph = refresh_graph
 
     async def warmup_models(self) -> None:
         """提前完成本地模型加载和最小推理，不访问 Qdrant、LLM 或 Web。"""
@@ -129,7 +140,38 @@ class LiveQueryRuntime:
         if self.reranker is not None:
             await self.reranker.warmup()
 
+    async def refine_evidence(
+        self,
+        question: str,
+        evidence: list[Evidence],
+    ) -> tuple[list[Evidence], dict[str, object]]:
+        started = time.monotonic()
+        research = (
+            await self.research_assistant.refine(question, evidence)
+            if self.research_assistant is not None
+            else ResearchResult(evidence=evidence)
+        )
+        return research.evidence, {
+            "research_calls": research.calls,
+            "research_input_count": research.input_tokens,
+            "research_output_count": research.output_tokens,
+            "research_estimated": research.estimated,
+            "research_status": research.status,
+            "research_duration": int((time.monotonic() - started) * 1000),
+            "calculations": research.calculations,
+            "rejected_selections": research.rejected,
+        }
+
     async def run(self, request: QueryRequest) -> LiveQueryExecution:
+        run_started = time.monotonic()
+        graph_tool = self.initial_graph_tool
+        runtime_identity = self.identity
+        executor = self.correction_dependencies.executor
+        if self.refresh_graph is not None:
+            graph_tool, graph_version = await self.refresh_graph()
+            runtime_identity = self.identity.model_copy(update={"graph_version": graph_version})
+            if graph_tool is not None:
+                executor = executor.with_graph(graph_tool)
         question = " ".join(request.question.split())
         question_id = f"live-{__import__('hashlib').sha256(question.encode()).hexdigest()[:24]}"
         config = self.correction_dependencies.config
@@ -147,11 +189,13 @@ class LiveQueryRuntime:
         planner = self.correction_dependencies.query_planner
         initial_queries: tuple[str, ...] = ()
         planning_source = "disabled"
+        graph_question = question
         if planner is None:
             retrieval = await self.hybrid.retrieve(question)
         else:
             queries, planning_source = await planner.plan(question, manager)
             initial_queries = (queries.dense, queries.sparse)
+            graph_question = (" ".join(queries.graph_entities) or question)[:2000]
             retrieval = await self.hybrid.retrieve(
                 question, dense_query=queries.dense, sparse_query=queries.sparse
             )
@@ -169,6 +213,23 @@ class LiveQueryRuntime:
             )
             for item in retrieval.evidence
         ]
+        graph_count = 0
+        if graph_tool is not None and facets:
+            graph_request = build_action_request(
+                CorrectionAction.GRAPH,
+                graph_question,
+                facets,
+                config.actions,
+            )
+            graph_result = await graph_tool.execute(
+                graph_request,
+                action_catalog(config.actions)[CorrectionAction.GRAPH].worst_case,
+            )
+            known_ids = {e.evidence_id for e in initial_evidence}
+            graph_evidence = [e for e in graph_result.evidence if e.evidence_id not in known_ids]
+            graph_count = len(graph_evidence)
+            initial_evidence.extend(graph_evidence)
+        initial_evidence, research_details = await self.refine_evidence(question, initial_evidence)
         identity = build_run_identity(
             question,
             facets,
@@ -179,7 +240,7 @@ class LiveQueryRuntime:
             corpus_snapshot=self.identity.corpus_snapshot,
             dense_version=self.identity.dense_version,
             sparse_version=self.identity.sparse_version,
-            graph_version=self.identity.graph_version or "disabled",
+            graph_version=runtime_identity.graph_version or "disabled",
             rules_version=config.facets.version,
             coverage_version=config.coverage.version,
             policy_version=config.policy_version,
@@ -199,6 +260,8 @@ class LiveQueryRuntime:
                     "source": planning_source,
                     "dense_query": (initial_queries[0] if initial_queries else question)[:300],
                     "sparse_query": (initial_queries[1] if initial_queries else question)[:300],
+                    "graph_evidence": graph_count,
+                    **research_details,
                 },
             ),
         )
@@ -206,18 +269,21 @@ class LiveQueryRuntime:
             self.correction_dependencies,
             initial_evidence=tuple(initial_evidence),
             initial_queries=initial_queries,
+            executor=executor,
+            evidence_refiner=self.refine_evidence if self.research_assistant is not None else None,
         )
         correction = await run_corrective_workflow(initial, dependencies)
         report_query_stage("answering")
         answer = await run_grounded_answer_workflow(
             correction,
-            self.answer_dependencies,
+            replace(self.answer_dependencies, action_executor=executor),
             allow_web=request.allow_web,
         )
         return LiveQueryExecution(
             answer=answer,
             correction=correction,
-            runtime_identity=self.identity,
+            runtime_identity=runtime_identity,
+            elapsed_ms=int((time.monotonic() - run_started) * 1000),
         )
 
 
@@ -506,6 +572,7 @@ async def build_live_query_runtime(
             workspace_root,
             db_path,
             model=settings.llm_model,
+            config_path=settings.live_retrieval_config_path,
         )
         if graph_tool is not None:
             enabled_actions.append(CorrectionAction.GRAPH)
@@ -552,10 +619,35 @@ async def build_live_query_runtime(
         if correction_config.queries.enabled
         else None
     )
+    semantic_llm = (
+        OpenAICompatibleLLMProvider(
+            settings.llm_model,
+            api_key=settings.llm_api_key,
+            base_url=settings.llm_base_url,
+            timeout_seconds=correction_config.semantic_assessment.timeout_seconds,
+            max_output_tokens=correction_config.semantic_assessment.max_output_tokens,
+            reasoning_effort="low",
+        )
+        if settings.llm_provider == "openai-compatible"
+        else llm
+    )
+    semantic_assessor = (
+        SemanticEvidenceAssessor(
+            semantic_llm,
+            correction_config.semantic_assessment,
+            load_structured_prompt(
+                workspace_root / correction_config.semantic_assessment.prompt_path,
+                placeholders=set(),
+            ).template,
+        )
+        if correction_config.semantic_assessment.enabled
+        else None
+    )
     correction_dependencies = WorkflowDependencies(
         config=correction_config,
         executor=executor,
         query_planner=planner,
+        semantic_assessor=semantic_assessor,
     )
 
     answer_config = load_grounded_answer_config(workspace_root / settings.live_workflow_config_path)
@@ -608,6 +700,7 @@ async def build_live_query_runtime(
         action_executor=executor,
         query_planner=planner,
         model_revision=settings.llm_model,
+        semantic_assessor=semantic_assessor,
     )
     public_identity = RuntimeIdentitySummary(
         corpus_snapshot=corpus_snapshot,
@@ -625,6 +718,79 @@ async def build_live_query_runtime(
         paper_titles = {p.paper_id: p.paper.title for p in processed_papers if p.paper}
     except (OSError, ValueError):
         paper_titles = {}
+        processed_papers = []
+    research_llm = (
+        OpenAICompatibleLLMProvider(
+            settings.llm_model,
+            api_key=settings.llm_api_key,
+            base_url=settings.llm_base_url,
+            timeout_seconds=correction_config.research.timeout_seconds,
+            max_output_tokens=correction_config.research.max_output_tokens,
+            reasoning_effort="low",
+        )
+        if settings.llm_provider == "openai-compatible"
+        else llm
+    )
+    from kg_crag.application.library import UploadRecord
+
+    pdf_paths: dict[str, Path] = {}
+    for record_path in (workspace_root / settings.library_data_root / "documents").glob("*.json"):
+        try:
+            record = UploadRecord.model_validate_json(record_path.read_bytes())
+        except (OSError, ValueError):
+            continue
+        pdf_paths[record.document.paper_id] = (
+            workspace_root / settings.library_data_root / "pdf" / f"{record.sha256}.pdf"
+        )
+    research_assistant = (
+        ResearchAssistant(
+            research_llm,
+            correction_config.research,
+            load_structured_prompt(
+                workspace_root / correction_config.research.prompt_path,
+                placeholders=set(),
+            ).template,
+            processed_papers,
+            workspace_root,
+            pdf_paths=pdf_paths,
+        )
+        if correction_config.research.enabled
+        else None
+    )
+    graph_lock = asyncio.Lock()
+    cache_fingerprint: tuple[tuple[str, int, int], ...] = ()
+    from kg_crag.graph.config import load_graph_config
+
+    graph_cache_root = (
+        workspace_root
+        / load_graph_config(workspace_root / settings.live_retrieval_config_path).paths.cache_root
+        if settings.live_enable_graph
+        else None
+    )
+
+    async def refresh_graph() -> tuple[GraphTool | None, str | None]:
+        nonlocal graph_tool, graph_version, cache_fingerprint
+        if graph_cache_root is None:
+            return graph_tool, graph_version
+        async with graph_lock:
+            root = graph_cache_root
+            fingerprint = tuple(
+                sorted(
+                    (str(path), path.stat().st_mtime_ns, path.stat().st_size)
+                    for path in root.glob("*/*.json")
+                    if path.is_file()
+                )
+            )
+            if fingerprint != cache_fingerprint:
+                graph_tool, graph_version = await _build_graph_tool(
+                    workspace_root,
+                    db_path,
+                    model=settings.llm_model,
+                    config_path=settings.live_retrieval_config_path,
+                )
+                cache_fingerprint = fingerprint
+            return graph_tool, graph_version
+
     return LiveQueryRuntime(
         hybrid=hybrid,
         correction_config=correction_config,
@@ -639,6 +805,9 @@ async def build_live_query_runtime(
         requirement_prompt=requirement_prompt,
         requirement_cache=requirement_cache,
         paper_titles=paper_titles,
+        research_assistant=research_assistant,
+        initial_graph_tool=graph_tool,
+        refresh_graph=refresh_graph if settings.live_enable_graph else None,
     )
 
 
@@ -698,6 +867,7 @@ async def _build_graph_tool(
     db_path: Path,
     *,
     model: str = "offline-metadata",
+    config_path: str = "configs/retrieval.yaml",
 ) -> tuple[GraphTool | None, str | None]:
     """可选图在首次实时请求时从已发布小语料构建，不影响默认 Hybrid。"""
 
@@ -706,7 +876,7 @@ async def _build_graph_tool(
     from kg_crag.graph_store import InMemoryGraphStore
     from kg_crag.indexing.processed import discover_processed
 
-    config = load_graph_config(workspace_root / "configs/retrieval.yaml")
+    config = load_graph_config(workspace_root / config_path)
     indexed = indexed_paper_versions(db_path)
     versions = indexed
     if not versions:

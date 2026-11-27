@@ -55,6 +55,13 @@ def test_pdf_table_browser_reads_source_and_calculates(tmp_path: Path) -> None:
         assert result["tables"][0]["columns"] == ["Model", "Accuracy"]
         assert result["calculation"]["difference"] == "10"
         assert result["calculation"]["unit"] == "百分点"
+        location = client.get(
+            "/v1/library/documents/by-id/locate",
+            params={"paper_id": "paper", "page": 1, "quote": "Table 1: Accuracy"},
+        )
+        assert location.status_code == 200
+        assert location.json()["page"] == 1
+        assert location.json()["regions"]
         assert (
             client.get(
                 "/v1/library/documents/by-id/tables",

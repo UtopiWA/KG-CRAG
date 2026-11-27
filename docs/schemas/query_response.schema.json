@@ -55,9 +55,17 @@
           "title": "Elapsed Ms",
           "type": "integer"
         },
+        "exhausted_dimensions": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Exhausted Dimensions",
+          "type": "array"
+        },
         "input_tokens": {
           "default": 0,
-          "maximum": 100000,
+          "maximum": 1000000,
           "minimum": 0,
           "title": "Input Tokens",
           "type": "integer"
@@ -71,7 +79,7 @@
         },
         "output_tokens": {
           "default": 0,
-          "maximum": 100000,
+          "maximum": 1000000,
           "minimum": 0,
           "title": "Output Tokens",
           "type": "integer"

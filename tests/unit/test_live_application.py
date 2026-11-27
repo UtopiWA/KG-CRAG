@@ -13,6 +13,7 @@ import pytest
 from kg_crag.answering.config import GroundedAnswerConfig
 from kg_crag.answering.prompt import load_structured_prompt
 from kg_crag.application.live import LiveQueryApplicationService, LiveQueryRuntime
+from kg_crag.application.research import ResearchAssistant
 from kg_crag.application.services import ApplicationServiceError, GroundedAnswerQueryAdapter
 from kg_crag.correction.config import CorrectiveWorkflowConfig
 from kg_crag.correction.executor import ActionExecutor
@@ -24,6 +25,10 @@ from kg_crag.correction.requirements import (
     analyze_question,
 )
 from kg_crag.models import (
+    ActionEstimate,
+    ActionRequest,
+    ActionResult,
+    ActionStatus,
     ApplicationMode,
     BudgetUsage,
     ComponentStatus,
@@ -38,6 +43,7 @@ from kg_crag.models import (
     SatisfactionCondition,
     TokenUsageSource,
 )
+from kg_crag.models.research import ResearchConfig
 from kg_crag.providers import MockLLMProvider
 from kg_crag.workflow.nodes.answer import AnswerWorkflowDependencies
 from kg_crag.workflow.nodes.corrective import WorkflowDependencies
@@ -270,7 +276,11 @@ async def test_voyager_live_question_returns_grounded_answer_without_false_confl
 
 
 @pytest.mark.asyncio
-async def test_complex_live_question_uses_one_budgeted_facet_call_without_workflow_repeat() -> None:
+@pytest.mark.parametrize("use_graph", [False, True])
+async def test_complex_live_question_uses_one_budgeted_facet_call_without_workflow_repeat(
+    use_graph: bool,
+    tmp_path: Path,
+) -> None:
     question = "比较 Voyager 与 ReAct 的智能体架构"
     evidence = Evidence(
         evidence_id="architecture-comparison",
@@ -298,8 +308,37 @@ async def test_complex_live_question_uses_one_budgeted_facet_call_without_workfl
     )
     corrective = CorrectiveWorkflowConfig(facets={"allow_llm": True})
     executor = ActionExecutor({}, max_candidates=20, bounds=corrective.actions)
+
+    class StaticGraph:
+        async def execute(self, request: ActionRequest, estimate: ActionEstimate) -> ActionResult:
+            return ActionResult(
+                request=request,
+                status=ActionStatus.SUCCEEDED,
+                evidence=[evidence],
+                estimated_usage=estimate,
+                actual_usage=BudgetUsage(candidates=1),
+            )
+
+    refreshed = 0
+
+    async def refresh_graph() -> tuple[StaticGraph, str]:
+        nonlocal refreshed
+        refreshed += 1
+        return StaticGraph(), f"graph-{refreshed}"
+
+    research = ResearchAssistant(
+        MockLLMProvider(
+            json.dumps(
+                {"windows": [{"evidence_id": evidence.evidence_id, "quote": evidence.content}]}
+            )
+        ),
+        ResearchConfig(),
+        "prompt",
+        [],
+        tmp_path,
+    )
     runtime = LiveQueryRuntime(
-        hybrid=_StaticHybrid([evidence]),  # type: ignore[arg-type]
+        hybrid=_StaticHybrid([] if use_graph else [evidence]),  # type: ignore[arg-type]
         correction_config=corrective,
         correction_dependencies=WorkflowDependencies(config=corrective, executor=executor),
         answer_dependencies=AnswerWorkflowDependencies(
@@ -326,6 +365,8 @@ async def test_complex_live_question_uses_one_budgeted_facet_call_without_workfl
         reranker=None,
         requirement_provider=requirement_provider,
         requirement_prompt="只返回严格 JSON。",
+        research_assistant=research if use_graph else None,
+        refresh_graph=refresh_graph if use_graph else None,  # type: ignore[arg-type]
     )
 
     execution = await runtime.run(QueryRequest(question=question, mode=ApplicationMode.LIVE))
@@ -339,3 +380,13 @@ async def test_complex_live_question_uses_one_budgeted_facet_call_without_workfl
     assert len(requirement_events) == 1
     assert requirement_events[0].details["source"] == "llm_precomputed"
     assert execution.answer.stop_reason.value == "accepted"
+    if use_graph:
+        assert execution.runtime_identity.graph_version == "graph-1"
+        assert any(path.value == "graph" for path in execution.answer.retrieval_path)
+        response = await GroundedAnswerQueryAdapter(runtime.run).query(
+            QueryRequest(question=question, mode=ApplicationMode.LIVE),
+            request_id="graph-refresh",
+        )
+        assert response.runtime_identity.graph_version == "graph-2"
+        assert response.budget.model_calls == 3
+        assert response.budget.input_tokens > 100

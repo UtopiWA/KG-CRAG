@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from kg_crag.application.services import ApplicationServiceError
-from kg_crag.models.application import ApplicationErrorCode, QueryResponse
+from kg_crag.models.application import ApplicationErrorCode, QueryResponse, TraceSummary
 from kg_crag.models.conversation import (
     ConversationDetail,
     ConversationList,
@@ -16,6 +16,7 @@ from kg_crag.models.conversation import (
     ConversationTurn,
     TurnStatus,
 )
+from kg_crag.models.memory import ConversationMemory
 from kg_crag.settings import Settings
 
 _SCHEMA = """
@@ -42,6 +43,16 @@ CREATE INDEX IF NOT EXISTS turns_by_conversation
     ON conversation_turns (conversation_id, sequence);
 CREATE UNIQUE INDEX IF NOT EXISTS one_running_turn
     ON conversation_turns (conversation_id) WHERE status = 'running';
+CREATE TABLE IF NOT EXISTS conversation_memories (
+    conversation_id TEXT PRIMARY KEY REFERENCES conversations ON DELETE CASCADE,
+    through_sequence INTEGER NOT NULL,
+    source_ids TEXT NOT NULL,
+    body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS conversation_traces (
+    turn_id TEXT PRIMARY KEY REFERENCES conversation_turns(turn_id) ON DELETE CASCADE,
+    body TEXT NOT NULL
+);
 """
 
 
@@ -212,6 +223,7 @@ class ConversationStore:
         context_mode: str | None = None,
         context_turns: int = 0,
         source_trace_id: str | None = None,
+        trace: TraceSummary | None = None,
     ) -> bool:
         with self._connect() as db:
             cursor = db.execute(
@@ -229,7 +241,81 @@ class ConversationStore:
                     turn_id,
                 ),
             )
+            if cursor.rowcount == 1 and trace is not None:
+                db.execute(
+                    "INSERT OR REPLACE INTO conversation_traces (turn_id, body) VALUES (?, ?)",
+                    (turn_id, trace.model_dump_json()),
+                )
             return cursor.rowcount == 1
+
+    def load_memory(self, conversation_id: str) -> tuple[ConversationMemory, int, set[str]]:
+        import json
+
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT body, through_sequence, source_ids FROM conversation_memories "
+                "WHERE conversation_id = ?",
+                (conversation_id,),
+            ).fetchone()
+        if row is not None:
+            try:
+                return (
+                    ConversationMemory.model_validate_json(row[0]),
+                    int(row[1]),
+                    set(json.loads(row[2])),
+                )
+            except (ValueError, TypeError):
+                pass
+        return ConversationMemory(), 0, set()
+
+    def memory_turns(
+        self, conversation_id: str, *, after: int = 0, limit: int = 40
+    ) -> list[tuple[int, ConversationTurn]]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT * FROM conversation_turns WHERE conversation_id = ? "
+                "AND status = 'completed' "
+                "AND sequence > ? ORDER BY sequence DESC LIMIT ?",
+                (conversation_id, after, limit),
+            ).fetchall()
+        return [(row["sequence"], _turn(row)) for row in reversed(rows)]
+
+    def save_memory(
+        self, conversation_id: str, memory: ConversationMemory, through: int, source_ids: set[str]
+    ) -> bool:
+        import json
+
+        with self._connect() as db:
+            cursor = db.execute(
+                "INSERT INTO conversation_memories "
+                "(conversation_id, through_sequence, source_ids, body) "
+                "SELECT ?, ?, ?, ? WHERE EXISTS "
+                "(SELECT 1 FROM conversations WHERE conversation_id = ?) "
+                "ON CONFLICT(conversation_id) DO UPDATE SET "
+                "through_sequence = excluded.through_sequence, "
+                "source_ids = excluded.source_ids, body = excluded.body "
+                "WHERE excluded.through_sequence > conversation_memories.through_sequence",
+                (
+                    conversation_id,
+                    through,
+                    json.dumps(sorted(source_ids)),
+                    memory.model_dump_json(),
+                    conversation_id,
+                ),
+            )
+            return cursor.rowcount == 1
+
+    def saved_trace(self, turn_id: str) -> TraceSummary | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT body FROM conversation_traces WHERE turn_id = ?", (turn_id,)
+            ).fetchone()
+        if row:
+            try:
+                return TraceSummary.model_validate_json(row[0])
+            except ValueError:
+                return None
+        return None
 
     def trace_origin(self, turn_id: str) -> tuple[datetime, str, int, str | None] | None:
         with self._connect() as db:

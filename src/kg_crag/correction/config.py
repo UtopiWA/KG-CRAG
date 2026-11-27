@@ -12,6 +12,7 @@ from pydantic import Field, field_validator, model_validator
 
 from kg_crag.models.correction import BudgetLimit, CorrectionAction
 from kg_crag.models.domain import StrictModel
+from kg_crag.models.research import ResearchConfig, SemanticAssessmentConfig
 from kg_crag.retrieval.planning import QueryPlanningConfig
 
 
@@ -23,6 +24,7 @@ class FacetRulesConfig(StrictModel):
     max_facets: int = Field(default=12, ge=1, le=20)
     max_description_chars: int = Field(default=300, ge=20, le=500)
     allow_llm: bool = False
+    always_llm: bool = False
 
     @field_validator("prompt_path")
     @classmethod
@@ -93,6 +95,8 @@ class CorrectiveWorkflowConfig(StrictModel):
         "facet_corrective"
     )
     queries: QueryPlanningConfig = Field(default_factory=QueryPlanningConfig)
+    research: ResearchConfig = Field(default_factory=ResearchConfig)
+    semantic_assessment: SemanticAssessmentConfig = Field(default_factory=SemanticAssessmentConfig)
     facets: FacetRulesConfig = Field(default_factory=FacetRulesConfig)
     coverage: CoverageConfig = Field(default_factory=CoverageConfig)
     actions: ActionBoundsConfig = Field(default_factory=ActionBoundsConfig)

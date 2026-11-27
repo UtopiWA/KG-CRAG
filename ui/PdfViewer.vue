@@ -17,6 +17,7 @@ const canvas = ref<HTMLCanvasElement>()
 const textContainer = ref<HTMLDivElement>()
 const surface = ref<HTMLDivElement>()
 const page = ref(1)
+const citationPage = ref(props.target.page)
 const pageInput = ref(1)
 const pageCount = ref(0)
 const scale = ref(1)
@@ -96,7 +97,7 @@ async function renderPage() {
     if (token === rendering) {
       status.value = ''
       highlightStatus.value = ''
-      if (props.target.quote && page.value === props.target.page) {
+      if (props.target.quote && page.value === citationPage.value) {
         const spans = [...textContainer.value.querySelectorAll<HTMLSpanElement>('span')]
         const matches = matchingTextSpans(spans.map(span => span.textContent || ''), props.target.quote)
         for (const index of matches) spans[index]?.classList.add('evidence-highlight')
@@ -104,6 +105,33 @@ async function renderPage() {
         spans[matches[0] ?? -1]?.scrollIntoView({ block: 'center' })
         if (!matches.length) {
           try {
+            const locationQuery = new URLSearchParams({
+              paper_id: props.target.paperId, page: String(page.value), quote: props.target.quote,
+            })
+            const located = await fetch('/v1/library/documents/by-id/locate?' + locationQuery)
+            if (token !== rendering) return
+            if (located.ok) {
+              const location = await located.json()
+              if (token !== rendering) return
+              if (location.page && location.page !== page.value) {
+                citationPage.value = location.page
+                goTo(location.page)
+                return
+              }
+              if (location.regions?.length) {
+                regions.value = location.regions.map((box: NonNullable<TableRegion['bbox']>) => {
+                  const rectangle = viewport.convertToViewportRectangle([
+                    box.x0, current.view[3]! - box.y1, box.x1, current.view[3]! - box.y0,
+                  ]) as [number, number, number, number]
+                  return {
+                    left: Math.min(rectangle[0], rectangle[2]), top: Math.min(rectangle[1], rectangle[3]),
+                    width: Math.abs(rectangle[2] - rectangle[0]), height: Math.abs(rectangle[3] - rectangle[1]),
+                  }
+                })
+                highlightStatus.value = '已定位引用原文区域。'
+                return
+              }
+            }
             let tables = regionCache.get(page.value)
             if (!tables) {
               const query = new URLSearchParams({ paper_id: props.target.paperId, page: String(page.value) })

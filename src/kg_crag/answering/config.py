@@ -32,7 +32,7 @@ def _default_source_types() -> list[WebSourceType]:
 
 
 class AnswerPromptConfig(StrictModel):
-    answer_path: str = "prompts/grounded-answer-v3.txt"
+    answer_path: str = "prompts/grounded-answer-v4.txt"
     critic_path: str = "prompts/answer-critic-v3.txt"
     checker_version: str = "answer-checker-v1"
     policy_version: str = "answer-policy-v4"
@@ -45,8 +45,8 @@ class AnswerPromptConfig(StrictModel):
 
 class AnswerGenerationConfig(StrictModel):
     max_selected_evidence: int = Field(default=8, ge=1, le=20)
-    max_chars_per_evidence: int = Field(default=2000, ge=100, le=4000)
-    max_context_chars: int = Field(default=12_000, ge=1000, le=16_000)
+    max_chars_per_evidence: int = Field(default=2000, ge=100, le=16_000)
+    max_context_chars: int = Field(default=12_000, ge=1000, le=64_000)
     max_response_chars: int = Field(default=3000, ge=500, le=12_000)
     max_claims: int = Field(default=30, ge=1, le=100)
 

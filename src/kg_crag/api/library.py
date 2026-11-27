@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from kg_crag.api.origin import require_same_origin
 from kg_crag.application.library import LibraryService
 from kg_crag.application.services import ApplicationServiceError
-from kg_crag.application.tables import calculate_table, read_page_tables
+from kg_crag.application.tables import calculate_table, locate_pdf_quote, read_page_tables
 from kg_crag.ingestion.pdf_layout import table_text
 from kg_crag.models import ApplicationErrorCode
 from kg_crag.models.library import (
@@ -93,8 +93,31 @@ def create_library_router(library: LibraryService) -> APIRouter:
             ) from error
         except TimeoutError as error:
             raise ApplicationServiceError(
-                ApplicationErrorCode.VALIDATION,
+                ApplicationErrorCode.TIMEOUT,
                 "读取表格超时，请重试。",
+                status_code=504,
+            ) from error
+
+    @router.get("/documents/by-id/locate")
+    async def locate(
+        paper_id: PaperKey,
+        quote: Annotated[str, Query(min_length=8, max_length=300)],
+        page: Annotated[int, Query(ge=1, le=500)] = 1,
+    ) -> dict[str, object]:
+        path = await library.pdf(paper_id)
+        try:
+            async with asyncio.timeout(library.settings.api_request_timeout_seconds):
+                return await asyncio.to_thread(
+                    locate_pdf_quote,
+                    path,
+                    quote,
+                    max(1, page - 2),
+                    min(500, page + 2),
+                )
+        except TimeoutError as error:
+            raise ApplicationServiceError(
+                ApplicationErrorCode.TIMEOUT,
+                "定位原文超时，请重试。",
                 status_code=504,
             ) from error
 

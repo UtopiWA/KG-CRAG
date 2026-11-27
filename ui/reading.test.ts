@@ -50,6 +50,7 @@ test('按论文聚合同页引用，保留各自编号、摘录和同名的其�
 test('引用摘录跨 PDF 文本片段匹配，旧链接与无法匹配的摘录安全回退', () => {
   assert.deepEqual(matchingTextSpans(['The method ', 'uses a skill ', 'library.', ' unrelated'], 'uses a skill library.…'), [1, 2])
   assert.deepEqual(matchingTextSpans(['not the evidence'], 'absent quotation'), [])
+  assert.deepEqual(matchingTextSpans(['evidence-aware ', 'reasoning'], 'evidence aware reasoning'), [0, 1])
   assert.deepEqual(matchingTextSpans(['123'], '123'), [])
   assert.equal(readerTarget(readerHref({ paperId: 'p', quote: 'A'.repeat(400) }))?.quote?.length, 300)
 })

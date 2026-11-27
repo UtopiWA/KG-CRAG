@@ -1,5 +1,6 @@
 """模型与搜索 Provider 接口；具体 SDK 不进入业务模块。"""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
@@ -26,6 +27,8 @@ class LLMGeneration:
     content: str
     input_tokens: int | None = None
     output_tokens: int | None = None
+    streamed: bool = False
+    stream_fallback: bool = False
 
     @property
     def has_actual_usage(self) -> bool:
@@ -42,6 +45,18 @@ class UsageAwareLLMProvider(Protocol):
         *,
         system_prompt: str | None = None,
         temperature: float = 0.0,
+    ) -> LLMGeneration: ...
+
+
+@runtime_checkable
+class StreamingLLMProvider(Protocol):
+    async def generate_stream(
+        self,
+        prompt: str,
+        *,
+        on_text: Callable[[str], None],
+        system_prompt: str | None = None,
+        temperature: float = 0,
     ) -> LLMGeneration: ...
 
 

@@ -44,7 +44,7 @@ export function citationHref(citation: Citation): string | undefined {
 }
 
 export function matchingTextSpans(texts: string[], quote: string): number[] {
-  const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s\u00ad]/g, '')
+  const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s\u00ad\-‐‑–]/g, '')
   const needle = normalize(quote.replace(/(?:…|\.{3})\s*$/, ''))
   if (needle.length < 8) return []
   const pieces = texts.slice(0, 20000).map(normalize)

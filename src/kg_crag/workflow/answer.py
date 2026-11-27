@@ -23,6 +23,7 @@ from kg_crag.models import (
     CorrectionRunResult,
     ErrorCode,
     ErrorDetail,
+    ExternalFacetCoverage,
     GroundedAnswerResult,
     ReflectionAction,
     StopReason,
@@ -216,6 +217,28 @@ async def _web_remediation(
             evidence,
             rule_version=deps.external_coverage_version,
         )
+        if deps.semantic_assessor is not None:
+            semantic = await deps.semantic_assessor.assess(
+                state.correction.state.question,
+                targets,
+                evidence,
+                external=True,
+            )
+            threshold = (
+                deps.correction_config.coverage.min_support if deps.correction_config else 0.45
+            )
+            coverage = [
+                ExternalFacetCoverage(
+                    coverage_id="external-coverage-" + entry.coverage_id.removeprefix("coverage-"),
+                    facet_id=entry.facet_id,
+                    evidence_id=entry.evidence_id,
+                    matched=entry.matched and (entry.support_strength or 0) >= threshold,
+                    support_strength=entry.support_strength or 0,
+                    basis=entry.basis,
+                )
+                for entry in semantic.matrix.entries
+            ]
+            state = _trace(state, deps, "assess", "semantic_assessed", **semantic.details)
     except Exception as error:
         detail = (
             error.detail
@@ -345,6 +368,12 @@ async def _reretrieve(
             candidates,
             rule_version=config.coverage.version,
         )
+        if deps.semantic_assessor is not None:
+            semantic = await deps.semantic_assessor.assess(
+                current.question, current.facets, candidates
+            )
+            matrix = semantic.matrix
+            state = _trace(state, deps, "assess", "semantic_assessed", **semantic.details)
         assessment = assess_sufficiency(
             current.facets,
             candidates,

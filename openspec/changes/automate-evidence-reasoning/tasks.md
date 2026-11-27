@@ -1,0 +1,14 @@
+# Tasks
+
+- [x] 1. 自动表格计算和语义证据窗口接入实时问答
+- [x] 2. 改善图谱参与与复杂排版原文定位
+- [x] 3. 移除手动计算交互并同步文档
+- [x] 4. 完成回归、真实模型与前端验证
+
+## 验证记录
+
+2026-11-27 执行 `pytest -W error`，398 passed、5 skipped。`ruff check .`、`ruff format --check .`、`mypy`（195 个源文件）及 `python scripts/export_model_schemas.py --check` 通过。`npm.cmd --prefix ui run build`（含 vue-tsc）、`npm.cmd --prefix ui test`（13 项）和 `openspec validate --all --strict`（16 项）通过。
+
+正常实时工作流的真实模型与临时数字 PDF smoke 已生成正确差值及引用。随后在真实 GAIA 第 21 页验证研究服务的多层表头、选行和百分点运算，一次模型调用得出 63.6 个百分点，未单独重跑整个在线检索。浏览器确认原表浏览保留、手动计算控件移除、PDF 新标签页打开；附近页定位、无边框表格与补查重评另由自动测试覆盖。
+
+按用户决定保留现有图谱批量上限。OCR 和正式准确率评测仍在范围外。临时测试服务已关闭，临时 PDF 和本次浏览器记录已清理。代码与文档保留供验收，未提交、未推送、未归档。

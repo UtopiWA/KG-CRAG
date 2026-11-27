@@ -329,7 +329,11 @@ async def generate_requirements(
     should_call = (
         config.allow_llm
         and provider is not None
-        and (analysis.complex or analysis.confidence < config.confidence_threshold)
+        and (
+            config.always_llm
+            or analysis.complex
+            or analysis.confidence < config.confidence_threshold
+        )
     )
     if not should_call:
         return list(analysis.facets), BudgetUsage(), "rule"
@@ -375,7 +379,11 @@ async def generate_budgeted_requirements(
     will_call_provider = bool(
         config.allow_llm
         and provider is not None
-        and (analysis.complex or analysis.confidence < config.confidence_threshold)
+        and (
+            config.always_llm
+            or analysis.complex
+            or analysis.confidence < config.confidence_threshold
+        )
     )
     if not will_call_provider:
         return list(analysis.facets), ledger.model_copy(deep=True), "rule"

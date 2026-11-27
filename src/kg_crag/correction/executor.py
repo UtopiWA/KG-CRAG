@@ -261,6 +261,15 @@ class ActionExecutor:
         self._source_verifier = source_verifier or PermissiveInternalVerifier()
         self._max_evidence_chars = max_evidence_chars
 
+    def with_graph(self, tool: GraphTool) -> ActionExecutor:
+        return ActionExecutor(
+            {**self._tools, CorrectionAction.GRAPH: tool},
+            max_candidates=self._max_candidates,
+            bounds=self._bounds,
+            source_verifier=self._source_verifier,
+            max_evidence_chars=self._max_evidence_chars,
+        )
+
     async def execute(self, request: ActionRequest, estimate: ActionEstimate) -> ActionResult:
         # model_copy 可绕过 Pydantic 校验，因此在任何后端调用前重新建立严格对象。
         request = ActionRequest.model_validate(request.model_dump(mode="json"))

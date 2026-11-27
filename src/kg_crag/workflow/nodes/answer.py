@@ -20,9 +20,11 @@ from kg_crag.answering.context import (
 from kg_crag.answering.critic import SemanticCritic
 from kg_crag.answering.policy import decide_reflection
 from kg_crag.answering.prompt import StructuredPrompt
+from kg_crag.answering.streaming import answer_draft
 from kg_crag.correction.config import CorrectiveWorkflowConfig
 from kg_crag.correction.executor import ActionExecutor
 from kg_crag.correction.identity import stable_digest
+from kg_crag.correction.semantic import SemanticEvidenceAssessor
 from kg_crag.errors import KGCRAGError
 from kg_crag.models import (
     AnswerBudgetLedger,
@@ -51,13 +53,46 @@ from kg_crag.providers import (
     LLMGeneration,
     LLMProvider,
     SearchProvider,
+    StreamingLLMProvider,
     UsageAwareLLMProvider,
 )
 from kg_crag.retrieval.planning import QueryPlanner
-from kg_crag.workflow.progress import report_query_stage
+from kg_crag.workflow.progress import answer_drafts_enabled, report_answer_draft, report_query_stage
 from kg_crag.workflow.trace import append_trace
 
 GENERATION_BUDGET_EXHAUSTED = "answer_generation_budget_exhausted"
+
+
+class GenerationContextLimit(ValueError):
+    pass
+
+
+def _skip_generation(
+    state: AnswerWorkflowState,
+    deps: AnswerWorkflowDependencies,
+    stage: AnswerWorkflowStage,
+    dimensions: str,
+) -> AnswerWorkflowState:
+    digest = stable_digest({"run": state.identity.run_id, "stage": stage.value})
+    return _validated(
+        state,
+        stage=AnswerWorkflowStage.DECIDE,
+        decision=ReflectionDecision(
+            decision_id=f"answer-decision-{digest[:16]}",
+            action=ReflectionAction.CONSERVATIVE_STOP,
+            reason_code=GENERATION_BUDGET_EXHAUSTED,
+            target_facet_ids=state.decision.target_facet_ids
+            if state.decision
+            else state.correction.stop.missing_facet_ids,
+        ),
+        trace=_trace(
+            state,
+            stage.value,
+            "answer_generation_skipped",
+            {"reason": GENERATION_BUDGET_EXHAUSTED, "budget_dimensions": dimensions},
+            max_events=deps.config.max_trace_events,
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -71,6 +106,7 @@ class AnswerWorkflowDependencies:
     action_executor: ActionExecutor | None = None
     model_revision: str = "unknown"
     query_planner: QueryPlanner | None = None
+    semantic_assessor: SemanticEvidenceAssessor | None = None
     external_coverage_version: str = "external-coverage-v4"
 
 
@@ -144,9 +180,19 @@ def render_generation_prompt(
     fixed = deps.answer_prompt.render(
         max_chars=ANSWER_PROMPT_CHAR_LIMIT, evidence_context="", **values
     )
-    context_limit = min(
-        deps.config.generation.max_context_chars, ANSWER_PROMPT_CHAR_LIMIT - len(fixed)
-    )
+    prompt_limit = ANSWER_PROMPT_CHAR_LIMIT
+    if deps.config.generation.max_context_chars > 16_000:
+        budget = state.budget
+        available_input = (
+            budget.limit.input_tokens - budget.used.input_tokens - budget.reserved.input_tokens
+        )
+        available_chars = (
+            budget.limit.context_chars - budget.used.context_chars - budget.reserved.context_chars
+        )
+        prompt_limit = min(prompt_limit, max(0, (available_input - 256) * 2 // 3), available_chars)
+        if prompt_limit <= len(fixed) + 200:
+            raise GenerationContextLimit("remaining prompt budget is insufficient")
+    context_limit = min(deps.config.generation.max_context_chars, prompt_limit - len(fixed))
     context_text, bindings = build_answer_context(
         [*correction.selected_evidence, *state.external_evidence],
         internal_matrix=correction.coverage_matrix,
@@ -167,6 +213,19 @@ def render_generation_prompt(
 async def _generate_with_usage(provider: LLMProvider, prompt: str) -> LLMGeneration:
     """优先获取逐请求实际用量，普通测试替身继续兼容文本接口。"""
 
+    if answer_drafts_enabled() and isinstance(provider, StreamingLLMProvider):
+        raw, previous = "", ""
+        report_answer_draft("")
+
+        def emit(delta: str) -> None:
+            nonlocal raw, previous
+            raw += delta
+            text = answer_draft(raw)
+            if text != previous and len(text) - len(previous) >= 8:
+                previous = text
+                report_answer_draft(text)
+
+        return await provider.generate_stream(prompt, on_text=emit, temperature=0)
     if isinstance(provider, UsageAwareLLMProvider):
         return await provider.generate_with_usage(prompt, temperature=0.0)
     return LLMGeneration(content=await provider.generate(prompt, temperature=0.0))
@@ -211,11 +270,16 @@ async def generate_answer_node(
     constraints: str | None = None,
     stage: AnswerWorkflowStage = AnswerWorkflowStage.GENERATE,
 ) -> AnswerWorkflowState:
-    prompt, _context, bindings = render_generation_prompt(
-        state,
-        deps,
-        constraints="仅输出可由 Evidence 直接支持的结论。" if constraints is None else constraints,
-    )
+    try:
+        prompt, _context, bindings = render_generation_prompt(
+            state,
+            deps,
+            constraints="仅输出可由 Evidence 直接支持的结论。"
+            if constraints is None
+            else constraints,
+        )
+    except GenerationContextLimit:
+        return _skip_generation(state, deps, stage, "input_tokens,context_chars")
     manager = AnswerBudgetManager(state.budget)
     provider_output_limit = getattr(deps.llm, "max_output_tokens", None)
     reserved_output_tokens = (
@@ -225,38 +289,18 @@ async def generate_answer_node(
     )
     estimate = AnswerBudgetUsage(
         answer_calls=1,
-        input_tokens=4000,
+        input_tokens=(
+            max(256, (len(prompt) * 3) // 2 + 256)
+            if deps.config.generation.max_context_chars > 16_000
+            else 4000
+        ),
         output_tokens=reserved_output_tokens,
         context_chars=len(prompt),
     )
     token = manager.reserve(estimate)
     if token is None:
-        digest = stable_digest({"run": state.identity.run_id, "stage": stage.value})
         dimensions = ",".join(over_budget_dimensions(state.budget, estimate))
-        return _validated(
-            state,
-            stage=AnswerWorkflowStage.DECIDE,
-            decision=ReflectionDecision(
-                decision_id=f"answer-decision-{digest[:16]}",
-                action=ReflectionAction.CONSERVATIVE_STOP,
-                reason_code=GENERATION_BUDGET_EXHAUSTED,
-                target_facet_ids=(
-                    state.decision.target_facet_ids
-                    if state.decision is not None
-                    else state.correction.stop.missing_facet_ids
-                ),
-            ),
-            trace=_trace(
-                state,
-                stage.value,
-                "answer_generation_skipped",
-                {
-                    "reason": GENERATION_BUDGET_EXHAUSTED,
-                    "budget_dimensions": dimensions,
-                },
-                max_events=deps.config.max_trace_events,
-            ),
-        )
+        return _skip_generation(state, deps, stage, dimensions)
     # 只有实际开始生成时才丢弃上一版，预算不足时可保留通过验证的部分结论。
     state = _validated(state, candidate=None, evaluation=None)
     try:
@@ -397,6 +441,8 @@ async def generate_answer_node(
                 "input_tokens": manager.ledger.used.input_tokens,
                 "output_tokens": manager.ledger.used.output_tokens,
                 "usage_estimated": usage_estimated,
+                "streamed": generation.streamed,
+                "stream_fallback": generation.stream_fallback,
             },
             max_events=deps.config.max_trace_events,
         ),
@@ -679,6 +725,8 @@ def finalize_answer_node(
         else:
             stop_reason = AnswerStopReason.CONSERVATIVE
     retrieval_path = [RetrievalStrategy.HYBRID]
+    if any(int(e.details.get("graph_evidence") or 0) > 0 for e in state.correction.state.trace):
+        retrieval_path.append(RetrievalStrategy.GRAPH)
     for item in state.correction.state.action_history:
         value = item.request.action.value
         strategy = (

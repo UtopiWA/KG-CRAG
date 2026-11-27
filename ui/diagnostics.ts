@@ -33,3 +33,14 @@ export const actionLabel = (code: string) => label(actions, code, '其他补查�
 export const statusLabel = (code: string) => label(statuses, code, '状态待确认')
 export const reasonLabel = (code: string) => label(reasons, code, '')
 export const endingLabel = (code: string) => label(endings, code, '本轮已结束。')
+
+export function budgetLimitLabel(dimension: string): string {
+  const labels: Record<string, string> = {
+    input_tokens: '本轮输入额度不足', output_tokens: '本轮输出额度不足',
+    context_chars: '回答上下文容量不足', latency_ms: '本轮处理时限已到',
+    answer_calls: '已达到回答重试次数上限', critic_calls: '已达到核查次数上限',
+    web_calls: '已达到联网补查次数上限', reflection_rounds: '已达到补救次数上限',
+    external_context_chars: '外部证据容量不足', web_results: '已达到网页结果数量上限',
+  }
+  return label(labels, dimension, '本轮可用额度不足')
+}
