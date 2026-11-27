@@ -1,23 +1,23 @@
 ## ADDED Requirements
 
-### Requirement: Research questions automatically select and compute source evidence
+### Requirement: Research questions receive original table values as source evidence
 
-实时问答 SHALL 按用户问题选取可验证原文窗口并按需自动执行表格升降序、差值、比例、相对提升、均值和总和，用户无需指定程序行列。计算 MUST 由程序验证和执行，保留表名、行列、单位与原文位置。异常或不确定的操作 MUST 拒绝，保留检索证据和可诊断状态，不得把失败计算当作事实。
+实时问答 SHALL 按用户问题选取可验证原文窗口，并有界恢复召回来源页上的原始表头、行、数值、单位和位置。系统 MUST 不再规划或执行程序数值运算；回答模型 MAY 据原始数值推导结果并说明方向、范围和单位，不得将推导结果伪装为原文报告值。表格恢复 MUST 不依赖问题关键词。
 
 #### Scenario: User asks for a comparison of table results
 
 - **WHEN** 用户提出包含排名或差值的信息需求
-- **THEN** 系统选择已检索来源中的表格并执行受控计算，回答携带原文引用
+- **THEN** 系统提供已检索来源中的原始表格数值，由回答模型推导，回答携带原文引用
 
 #### Scenario: Model provides invalid source selection
 
-- **WHEN** 摘录或表格行列无法验证
+- **WHEN** 摘录或表格来源无法验证
 - **THEN** 拒绝该选择，允许有界纠正；仍失败时保留原始证据，不生成虚构事实
 
 #### Scenario: Supplementary retrieval finds a numeric table
 
 - **WHEN** 内部补查获得新的来源和表格
-- **THEN** 在重评充分性前执行同样的原文选择和计算流程，用量纳入公开摘要
+- **THEN** 在重评充分性前执行同样的原文选择和原始表格提供流程，用量纳入公开摘要
 
 ### Requirement: Source enrichment and graph snapshots remain verifiable
 

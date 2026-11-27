@@ -1,13 +1,13 @@
 ## ADDED Requirements
 
-### Requirement: Structured tables retain headers and support bounded calculations
+### Requirement: Structured tables retain original values and source locations
 
-系统 SHALL 保留可靠 PDF 表格的表名、行列、单位和页码，在检索时提供带列标签的文本。普通问答 SHALL 自动选择并执行有界数值排序、差值计算。界面提供原文表格浏览。异常表格或非数值单元格 MUST 返回可理解的失败。
+系统 SHALL 保留可靠 PDF 表格的表名、行列、单位和页码，在检索时提供带列标签的文本。普通问答 SHALL 提供原始数值给回答模型推导，不再规划或执行程序计算，不依赖问题关键词。界面提供原文表格浏览。异常表格 MUST 有界降级，缺失值和误差范围 MUST 原样保留。
 
 #### Scenario: 正常操作
 
 - **WHEN** 用户在普通问答中询问指标排名或数值差异
-- **THEN** 系统自动选择原表和操作，按数值计算并保留行名、列名和原文来源，规模受上限控制
+- **THEN** 系统提供原表值，保留行名、列名和原文来源，规模受上限控制
 
 #### Scenario: 数据缺失或达到限制
 

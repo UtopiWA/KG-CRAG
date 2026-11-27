@@ -2,7 +2,7 @@
 
 ### Requirement: Citation links highlight matching source text in the PDF reader
 
-内部引用 SHALL 能携带有界原文摘录，在 PDF 阅读页匹配并高亮原文，切换页和缩放时 SHALL 更新高亮。不能匹配时 MUST 保留阅读能力并提示。外部引用及旧引用 MUST 继续可用。
+完整定位文本 SHALL 允许覆盖最多 8,000 字符的来源窗口，与卡片短预览分离。完整连续匹配 MUST 防止共用前缀误标。内部引用 SHALL 能携带有界原文摘录，在 PDF 阅读页匹配并高亮原文，切换页和缩放时 SHALL 更新高亮。不能匹配时 MUST 保留阅读能力并提示。外部引用及旧引用 MUST 继续可用。
 
 #### Scenario: 正常操作
 

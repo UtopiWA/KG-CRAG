@@ -390,3 +390,36 @@ API、UI、Qdrant 和 Neo4j SHALL 通过显式 Compose profile 按需启动，�
 - **WHEN** 从现有本地论文构建批量候选
 - **THEN** 原稿保持不可变，向量和关键词索引针对同一语料快照
 - **AND** 只有运行时校验通过后才启用，旧快照仍可恢复
+
+### Requirement: Answer drafts stream during model generation
+
+流式查询 SHALL 在模型生成期间交付可展示正文草稿，MUST NOT 仅在完整结果返回后模拟流式。最终校验结果 SHALL 替换草稿，历史只保存最终结果。原始 JSON、思考和工具输入 MUST NOT 进入草稿正文。
+
+#### Scenario: Provider emits text over several chunks
+
+- **WHEN** 答案生成尚未结束但已经产生可解析正文
+- **THEN** 客户端收到草稿事件并更新页面，随后由最终结果确认正文及引用
+
+#### Scenario: Retry, cancellation or error
+
+- **WHEN** 当前生成被重试、停止或失败
+- **THEN** 清理旧草稿，关闭流，不将未核对内容写入历史
+
+#### Scenario: Provider lacks streaming support
+
+- **WHEN** Provider 明确不支持原生流
+- **THEN** 使用有界的普通生成回退，最终结果和用量保持可诊断
+
+### Requirement: 工作台按来源展示顺序统一引用编号
+
+工作台 SHALL 按最终引用分组及组内展示顺序从 E1 连续编号。正文已知引用、引用按钮、证据侧栏及其无障碍名称 MUST 使用一致的展示编号。内部 citation_id 和来源标识 MUST 保持不变，历史回答 MUST 使用同一展示规则。
+
+#### Scenario: 交错来源在分组后连续显示
+
+- **WHEN** 引用依次来自论文 A 的 E2、论文 B 的 E1、论文 B 的 E4
+- **THEN** 论文 A 显示 E1，论文 B 显示 E2、E3，正文相应引用同步显示新编号，原始证据、PDF 页码与摘录不变
+
+#### Scenario: 未知引用与缺失来源安全展示
+
+- **WHEN** 回答有未知方括号文本、空引用列表、无 PDF 链接或独立外部引用
+- **THEN** 未知文本不获得错误引用链接，空列表正常渲染，无链接引用仍可打开对应证据卡片，外部来源标记和安全链接规则不变

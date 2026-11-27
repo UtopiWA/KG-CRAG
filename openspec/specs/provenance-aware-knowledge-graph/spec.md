@@ -166,3 +166,31 @@
 
 - **WHEN** 默认测试未设置真实抽取或 Neo4j 集成开关
 - **THEN** 系统 MUST 使用确定性 Mock 抽取器和内存图存储，真实测试 MUST 明确跳过且不得连接网络、启动数据库或消耗 Token
+
+### Requirement: Graph actions resolve question mentions against active graph entities
+
+图工具 SHALL 从问题中匹配已知实体名称作为种子，按当前活动语料构图。未知或有歧义的实体 MUST 保守返回空结果，查询和实体数量 MUST 有界。
+
+#### Scenario: 正常操作
+
+- **WHEN** 问题提及已知方法或论文
+- **THEN** 通过已知实体进入固定图查询模板并返回可溯源 Evidence
+
+#### Scenario: 数据缺失或达到限制
+
+- **WHEN** 输入不完整、服务失败或达到配置上限
+- **THEN** 返回有界、可诊断的降级结果，保持既有来源与数据可用
+
+### Requirement: Budgeted research extraction supplies full contracts and usage
+
+抽取 SHALL 提供完整关系契约、论文上下文及版本化提示词，保留有效候选及原文溯源。真实调用 MUST 有输出和时间限制，实际用量或显式估算 MUST 记入预算。已缓存正文图 SHALL 能按来源版本加载至实时查询。
+
+#### Scenario: 正常操作
+
+- **WHEN** 一个候选非法或引用不在原文
+- **THEN** 拒绝该候选并保留可验证事实，版本不符的缓存不会进入图
+
+#### Scenario: 数据缺失或达到限制
+
+- **WHEN** 输入不完整、服务失败或达到配置上限
+- **THEN** 返回有界、可诊断的降级结果，保持既有来源与数据可用
