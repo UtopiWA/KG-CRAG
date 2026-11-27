@@ -173,6 +173,35 @@ async def _web_remediation(
     by_id = {item.facet_id: item for item in state.correction.state.facets}
     targets = [by_id[item] for item in decision.target_facet_ids if item in by_id]
     query = build_web_query(state.correction.state.question, targets)
+    if deps.query_planner is not None:
+        internal = state.correction.state
+        manager = BudgetManager(internal.budget)
+        queries, source = await deps.query_planner.plan(
+            internal.question,
+            manager,
+            facets=targets,
+            evidence=internal.candidates,
+            previous=[
+                q
+                for a in internal.action_history
+                for q in (
+                    a.request.dense_query or a.request.query,
+                    a.request.sparse_query or a.request.query,
+                )
+            ],
+        )
+        query = queries.web
+        stop = state.correction.stop.model_copy(update={"budget": manager.ledger})
+        updated = internal.model_copy(update={"budget": manager.ledger, "stop": stop})
+        state = _update(
+            state,
+            correction=state.correction.model_copy(
+                update={"state": updated, "stop": stop},
+            ),
+        )
+        state = _trace(
+            state, deps, "remediate", "web_query_planned", source=source, query=query[:300]
+        )
     try:
         results = await deps.search_provider.search(query, max_results=deps.config.web.max_results)
         trusted = TrustedSourcePolicy(deps.config.web).select(results)
@@ -259,6 +288,28 @@ async def _reretrieve(
                 message="internal re-retrieval exceeds remaining budget",
                 retryable=False,
             ),
+        )
+    if deps.query_planner is not None:
+        current = state.correction.state
+        queries, _source = await deps.query_planner.plan(
+            current.question,
+            manager,
+            facets=targets,
+            evidence=current.candidates,
+            previous=[
+                q
+                for a in current.action_history
+                for q in (
+                    a.request.dense_query or a.request.query,
+                    a.request.sparse_query or a.request.query,
+                )
+            ],
+        )
+        request = request.model_copy(
+            update={
+                "dense_query": queries.dense,
+                "sparse_query": queries.sparse,
+            }
         )
     result = await executor.execute(request, estimate)
     manager.settle(token, result.actual_usage, failed=result.status is ActionStatus.FAILED)

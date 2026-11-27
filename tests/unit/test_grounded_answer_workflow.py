@@ -44,6 +44,7 @@ from kg_crag.models import (
 )
 from kg_crag.providers import LLMGeneration, MockSearchProvider
 from kg_crag.retrieval.mock import MockRetriever
+from kg_crag.retrieval.planning import QueryPlanner, QueryPlanningConfig
 from kg_crag.workflow.answer import run_grounded_answer_workflow
 from kg_crag.workflow.answer_artifacts import AnswerCheckpointStore
 from kg_crag.workflow.nodes import AnswerWorkflowDependencies, prepare_answer_node
@@ -581,14 +582,29 @@ async def test_web_only_triggers_for_internal_knowledge_missing() -> None:
         critic={"enabled": False},
         web=WebSearchConfig(enabled=True, provider="mock"),
     )
-    answer = await run_grounded_answer_workflow(
-        correction, _deps(llm, config=config, search=search), allow_web=True
+    planner_llm = QueueLLM(
+        [
+            json.dumps(
+                {
+                    "dense": "skill library architecture",
+                    "sparse": "skill library",
+                    "web": "architecture skill library paper",
+                }
+            )
+        ]
     )
+    dependencies = replace(
+        _deps(llm, config=config, search=search),
+        query_planner=QueryPlanner(planner_llm, QueryPlanningConfig(), "query-prompt-v1"),
+    )
+    answer = await run_grounded_answer_workflow(correction, dependencies, allow_web=True)
     assert answer.stop_reason is AnswerStopReason.ACCEPTED
     assert answer.used_external is True
     assert answer.external_evidence[0].external is True
     assert len(search.calls) == 1
     assert answer.budget.answer.used.web_calls == 1
+    assert search.calls[0]["query"] == "architecture skill library paper"
+    assert answer.budget.internal.used.llm_calls == correction.state.budget.used.llm_calls + 1
 
 
 @pytest.mark.asyncio

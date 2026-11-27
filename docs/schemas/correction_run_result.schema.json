@@ -81,6 +81,20 @@
           "title": "Action Id",
           "type": "string"
         },
+        "dense_query": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dense Query"
+        },
         "filters": {
           "additionalProperties": {
             "anyOf": [
@@ -118,6 +132,20 @@
           "minLength": 1,
           "title": "Query",
           "type": "string"
+        },
+        "sparse_query": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sparse Query"
         },
         "subqueries": {
           "items": {

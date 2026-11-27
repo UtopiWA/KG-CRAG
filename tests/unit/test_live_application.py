@@ -225,7 +225,7 @@ async def test_voyager_live_question_returns_grounded_answer_without_false_confl
     llm = MockLLMProvider("```json\n" + json.dumps(answer, ensure_ascii=False) + "\n```")
     paper_context = _StaticPaperContext([evidence[0]])
     runtime = LiveQueryRuntime(
-        hybrid=_StaticHybrid(evidence[1:]),  # type: ignore[arg-type]
+        hybrid=_StaticHybrid(evidence),  # type: ignore[arg-type]
         correction_config=corrective,
         correction_dependencies=WorkflowDependencies(config=corrective, executor=executor),
         answer_dependencies=AnswerWorkflowDependencies(
@@ -266,7 +266,7 @@ async def test_voyager_live_question_returns_grounded_answer_without_false_confl
     assert response.actions == []
     assert response.budget.token_usage_source is TokenUsageSource.ESTIMATED
     assert len(llm.calls) == 1
-    assert paper_context.calls == [("paper-voyager", 5)]
+    assert paper_context.calls == []
 
 
 @pytest.mark.asyncio

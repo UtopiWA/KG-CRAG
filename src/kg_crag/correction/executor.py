@@ -50,7 +50,14 @@ class RetrieverTool:
     async def execute(self, request: ActionRequest, estimate: ActionEstimate) -> ActionResult:
         try:
             evidence = await self._retriever.retrieve(
-                request.query, top_k=request.top_k, filters=request.filters
+                (
+                    request.sparse_query
+                    if request.action is CorrectionAction.SPARSE
+                    else request.dense_query
+                )
+                or request.query,
+                top_k=request.top_k,
+                filters=request.filters,
             )
         except Exception:
             return _failed(request, estimate, "retriever action failed")
@@ -70,7 +77,12 @@ class HybridTool:
 
     async def execute(self, request: ActionRequest, estimate: ActionEstimate) -> ActionResult:
         try:
-            result = await self._service.retrieve(request.query, filters=request.filters)
+            result = await self._service.retrieve(
+                request.query,
+                filters=request.filters,
+                dense_query=request.dense_query,
+                sparse_query=request.sparse_query,
+            )
         except Exception:
             return _failed(request, estimate, "hybrid action failed")
         evidence = result.evidence[: request.max_candidates]
@@ -131,7 +143,14 @@ class CompoundTool:
         self._retriever = retriever
 
     async def execute(self, request: ActionRequest, estimate: ActionEstimate) -> ActionResult:
-        queries = request.subqueries or [request.query]
+        queries = request.subqueries or [
+            (
+                request.sparse_query
+                if request.action is CorrectionAction.ADJUST
+                else request.dense_query
+            )
+            or request.query
+        ]
         collected: list[Evidence] = []
         try:
             for query in queries:

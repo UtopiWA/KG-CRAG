@@ -34,3 +34,5 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 | `.docker-data/` | 默认数据库卷与日志 |
 
 新增重要入口或变更模块职责时，同步更新此索引。
+
+查询规划位于 `retrieval/planning.py`，供首次实时检索、内部补查和 Web 共用。模型生成渠道查询，动作选择、证据验证和预算控制由工作流负责。

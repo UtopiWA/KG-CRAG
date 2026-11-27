@@ -17,10 +17,17 @@ corrective_workflow:
   schema_version: v1
   policy_version: policy-v1
   initial_strategy: facet_corrective
+  queries:
+    enabled: true
+    prompt_path: prompts/retrieval-query-v1.txt
+    max_query_chars: 600
+    max_input_chars: 6000
+    max_output_tokens: 768
+    timeout_seconds: 12
   facets:
     version: facet-rules-v3
-    prompt_version: facet-prompt-v2
-    prompt_path: prompts/facet-requirements-v2.txt
+    prompt_version: facet-prompt-v3
+    prompt_path: prompts/facet-requirements-v3.txt
     confidence_threshold: 0.75
     max_facets: 12
     max_description_chars: 300

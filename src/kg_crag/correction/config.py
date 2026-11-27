@@ -12,12 +12,13 @@ from pydantic import Field, field_validator, model_validator
 
 from kg_crag.models.correction import BudgetLimit, CorrectionAction
 from kg_crag.models.domain import StrictModel
+from kg_crag.retrieval.planning import QueryPlanningConfig
 
 
 class FacetRulesConfig(StrictModel):
     version: str = "facet-rules-v3"
-    prompt_version: str = "facet-prompt-v2"
-    prompt_path: str = "prompts/facet-requirements-v2.txt"
+    prompt_version: str = "facet-prompt-v3"
+    prompt_path: str = "prompts/facet-requirements-v3.txt"
     confidence_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
     max_facets: int = Field(default=12, ge=1, le=20)
     max_description_chars: int = Field(default=300, ge=20, le=500)
@@ -91,6 +92,7 @@ class CorrectiveWorkflowConfig(StrictModel):
     initial_strategy: Literal["fixed_hybrid", "type_router", "facet_corrective"] = (
         "facet_corrective"
     )
+    queries: QueryPlanningConfig = Field(default_factory=QueryPlanningConfig)
     facets: FacetRulesConfig = Field(default_factory=FacetRulesConfig)
     coverage: CoverageConfig = Field(default_factory=CoverageConfig)
     actions: ActionBoundsConfig = Field(default_factory=ActionBoundsConfig)

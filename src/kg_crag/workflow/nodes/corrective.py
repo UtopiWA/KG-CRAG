@@ -17,6 +17,7 @@ from kg_crag.correction.requirements import (
 )
 from kg_crag.correction.sufficiency import assess_sufficiency
 from kg_crag.models import (
+    ActionResult,
     ActionStatus,
     BudgetUsage,
     CorrectionDecision,
@@ -28,6 +29,7 @@ from kg_crag.models import (
     StopResult,
     TraceEvent,
 )
+from kg_crag.retrieval.planning import QueryPlanner
 from kg_crag.workflow.artifacts import ContentAddressedCache
 from kg_crag.workflow.edges.corrective import stop_reason_from_state
 from kg_crag.workflow.state import (
@@ -49,6 +51,8 @@ class WorkflowDependencies:
     artifact_cache: ContentAddressedCache | None = None
     matcher: FacetMatcher | None = None
     source_verifier: SourceVerifier | None = None
+    query_planner: QueryPlanner | None = None
+    initial_queries: tuple[str, ...] = ()
 
 
 def _validated_update(state: CorrectionState, **updates: object) -> AgentState:
@@ -282,7 +286,62 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
             }
         )
         return _validated_update(current, decision=decision)
-    result = await deps.executor.execute(current.decision.selected, current.decision.estimate)
+    request = current.decision.selected
+    planning_source = "disabled"
+    if deps.query_planner is not None and request.action.value != "graph":
+        targets = [f for f in current.facets if f.facet_id in request.target_facet_ids]
+        previous = [
+            *deps.initial_queries,
+            *[
+                q
+                for item in current.action_history
+                for q in (
+                    item.request.dense_query or item.request.query,
+                    item.request.sparse_query or item.request.query,
+                )
+            ],
+        ]
+        queries, planning_source = await deps.query_planner.plan(
+            current.question,
+            manager,
+            facets=targets,
+            evidence=current.candidates,
+            previous=previous,
+        )
+        request = request.model_copy(
+            update={
+                "query": current.question,
+                "dense_query": queries.dense,
+                "sparse_query": queries.sparse,
+                "subqueries": [],
+            }
+        )
+    used = set(deps.initial_queries)
+    used.update(
+        q
+        for item in current.action_history
+        for q in (
+            item.request.dense_query or item.request.query,
+            item.request.sparse_query or item.request.query,
+        )
+    )
+    planned = {
+        "sparse": [request.sparse_query],
+        "adjust": [request.sparse_query],
+        "dense": [request.dense_query],
+        "rewrite": [request.dense_query],
+        "decompose": [request.dense_query],
+    }.get(request.action.value, [request.dense_query, request.sparse_query])
+    if deps.query_planner is not None and all(q and q in used for q in planned):
+        result = ActionResult(
+            request=request,
+            status=ActionStatus.EMPTY,
+            estimated_usage=current.decision.estimate,
+            actual_usage=BudgetUsage(),
+            diagnostics={"duplicate_query_skipped": True},
+        )
+    else:
+        result = await deps.executor.execute(request, current.decision.estimate)
     manager.settle(token, result.actual_usage, failed=result.status is ActionStatus.FAILED)
     merged = deduplicate_evidence(
         [*current.candidates, *result.evidence],
@@ -305,6 +364,9 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
             "action_executed",
             {
                 "action": result.request.action.value,
+                "query_planning": planning_source,
+                "dense_query": (result.request.dense_query or "")[:300],
+                "sparse_query": (result.request.sparse_query or "")[:300],
                 "status": result.status.value,
                 "new_evidence": len(result.evidence),
                 "retrieval_rounds": manager.ledger.used.retrieval_rounds,

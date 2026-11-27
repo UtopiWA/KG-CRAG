@@ -18,12 +18,12 @@ from kg_crag.application.services import (
     GroundedAnswerQueryAdapter,
     LiveQueryExecution,
 )
+from kg_crag.correction.budget import BudgetManager
 from kg_crag.correction.config import (
     CorrectiveWorkflowConfig,
     corrective_config_hash,
     load_corrective_workflow_config,
 )
-from kg_crag.correction.coverage import entity_anchor_match_sufficient, entity_anchor_terms
 from kg_crag.correction.executor import (
     ActionExecutor,
     CompoundTool,
@@ -47,8 +47,6 @@ from kg_crag.models import (
     ComponentStatus,
     CorrectionAction,
     CorrectionState,
-    Evidence,
-    EvidenceRequirement,
     QueryRequest,
     QueryResponse,
     RuntimeIdentitySummary,
@@ -73,6 +71,7 @@ from kg_crag.retrieval import (
     load_hybrid_retrieval_config,
 )
 from kg_crag.retrieval.dense import DenseRetriever
+from kg_crag.retrieval.planning import QueryPlanner
 from kg_crag.runtime import build_embedding_service, build_vector_store
 from kg_crag.settings import Settings
 from kg_crag.sparse_store import SparseStore, SQLiteSparseStore, load_sqlite_index_identity
@@ -82,6 +81,7 @@ from kg_crag.workflow.corrective import run_corrective_workflow
 from kg_crag.workflow.nodes.answer import AnswerWorkflowDependencies
 from kg_crag.workflow.nodes.corrective import WorkflowDependencies
 from kg_crag.workflow.progress import report_query_stage
+from kg_crag.workflow.trace import append_trace
 
 
 class LiveQueryRuntime:
@@ -141,11 +141,20 @@ class LiveQueryRuntime:
             cache=self.requirement_cache,
         )
         report_query_stage("retrieving")
-        retrieval = await self.hybrid.retrieve(question)
-        initial_evidence = await self._expand_paper_context(
-            facets,
-            retrieval.evidence,
-        )
+        manager = BudgetManager(facet_budget)
+        planner = self.correction_dependencies.query_planner
+        initial_queries: tuple[str, ...] = ()
+        planning_source = "disabled"
+        if planner is None:
+            retrieval = await self.hybrid.retrieve(question)
+        else:
+            queries, planning_source = await planner.plan(question, manager)
+            initial_queries = (queries.dense, queries.sparse)
+            retrieval = await self.hybrid.retrieve(
+                question, dense_query=queries.dense, sparse_query=queries.sparse
+            )
+        facet_budget = manager.ledger
+        initial_evidence = retrieval.evidence
         identity = build_run_identity(
             question,
             facets,
@@ -167,10 +176,22 @@ class LiveQueryRuntime:
             question=question,
             facets=facets,
             budget=facet_budget,
+            trace=append_trace(
+                [],
+                trace_id=identity.run_id,
+                node="query_plan",
+                event="initial_query_planned",
+                details={
+                    "source": planning_source,
+                    "dense_query": (initial_queries[0] if initial_queries else question)[:300],
+                    "sparse_query": (initial_queries[1] if initial_queries else question)[:300],
+                },
+            ),
         )
         dependencies = replace(
             self.correction_dependencies,
             initial_evidence=tuple(initial_evidence),
+            initial_queries=initial_queries,
         )
         correction = await run_corrective_workflow(initial, dependencies)
         report_query_stage("answering")
@@ -184,53 +205,6 @@ class LiveQueryRuntime:
             correction=correction,
             runtime_identity=self.identity,
         )
-
-    async def _expand_paper_context(
-        self,
-        facets: list[EvidenceRequirement],
-        evidence: list[Evidence],
-    ) -> list[Evidence]:
-        """从同一冻结 Sparse 索引补入首个已锚定论文的摘要优先上下文。"""
-
-        if self.paper_context_store is None:
-            return [item.model_copy(deep=True) for item in evidence]
-        anchors = {anchor for facet in facets for anchor in entity_anchor_terms(facet)}
-        if not anchors:
-            return [item.model_copy(deep=True) for item in evidence]
-        paper_id = next(
-            (
-                item.paper_id
-                for item in evidence
-                if item.paper_id
-                and any(entity_anchor_match_sufficient(facet, item.content) for facet in facets)
-            ),
-            None,
-        )
-        if paper_id is None:
-            return [item.model_copy(deep=True) for item in evidence]
-        try:
-            expanded = await self.paper_context_store.paper_context(
-                paper_id,
-                limit=self.paper_context_limit,
-            )
-        except KGCRAGError:
-            return [item.model_copy(deep=True) for item in evidence]
-        prioritized = [
-            item.model_copy(
-                update={
-                    "metadata": {
-                        **item.metadata,
-                        "paper_context_expansion": True,
-                    }
-                },
-                deep=True,
-            )
-            for item in expanded
-        ]
-        by_source: dict[str, Evidence] = {}
-        for item in [*prioritized, *evidence]:
-            by_source.setdefault(item.source_id, item.model_copy(deep=True))
-        return list(by_source.values())
 
 
 class LiveQueryApplicationService:
@@ -536,9 +510,34 @@ async def build_live_query_runtime(
         bounds=correction_config.actions,
         max_evidence_chars=correction_config.coverage.max_evidence_chars,
     )
+    planning_llm = (
+        OpenAICompatibleLLMProvider(
+            settings.llm_model,
+            api_key=settings.llm_api_key,
+            base_url=settings.llm_base_url,
+            timeout_seconds=correction_config.queries.timeout_seconds,
+            max_output_tokens=correction_config.queries.max_output_tokens,
+            reasoning_effort="low",
+        )
+        if settings.llm_provider == "openai-compatible"
+        else llm
+    )
+    planner = (
+        QueryPlanner(
+            planning_llm,
+            correction_config.queries,
+            load_structured_prompt(
+                workspace_root / correction_config.queries.prompt_path,
+                placeholders=set(),
+            ).template,
+        )
+        if correction_config.queries.enabled
+        else None
+    )
     correction_dependencies = WorkflowDependencies(
         config=correction_config,
         executor=executor,
+        query_planner=planner,
     )
 
     answer_config = load_grounded_answer_config(workspace_root / settings.live_workflow_config_path)
@@ -589,6 +588,7 @@ async def build_live_query_runtime(
         ),
         correction_config=correction_config,
         action_executor=executor,
+        query_planner=planner,
         model_revision=settings.llm_model,
     )
     public_identity = RuntimeIdentitySummary(

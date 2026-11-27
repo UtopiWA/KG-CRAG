@@ -1,5 +1,11 @@
 # 工作台运行手册
 
+## 查询规划
+
+实时启动默认启用 `corrective_workflow.queries`。规划沿用现有模型与地址，使用独立的低推理强度客户端，每次调用计入内部模型预算。Dense 使用语义问句，BM25 使用关键词，Web 使用短搜索词。补查输入缺失需求、有限证据摘要和此前查询，完整问题继续用于重排和回答。
+
+规划错误、超时和预算不足时使用有界回退。可用 `queries.enabled=false` 关闭规划。首次匹配论文的自动摘要扩展已停用。证据需求标签描述待回答内容，实际查询摘要见 `initial_query_planned`、`action_executed` 和 `web_query_planned` Trace。
+
 Vue 工作台通过公共 FastAPI 接口提供问答、证据诊断和 PDF 文献库。首次运行先按[仓库首页](../README.md)安装依赖。
 
 ## 启动与关闭

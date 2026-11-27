@@ -53,6 +53,7 @@ from kg_crag.providers import (
     SearchProvider,
     UsageAwareLLMProvider,
 )
+from kg_crag.retrieval.planning import QueryPlanner
 from kg_crag.workflow.progress import report_query_stage
 from kg_crag.workflow.trace import append_trace
 
@@ -69,6 +70,7 @@ class AnswerWorkflowDependencies:
     correction_config: CorrectiveWorkflowConfig | None = None
     action_executor: ActionExecutor | None = None
     model_revision: str = "unknown"
+    query_planner: QueryPlanner | None = None
     external_coverage_version: str = "external-coverage-v4"
 
 

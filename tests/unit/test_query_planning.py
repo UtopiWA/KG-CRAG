@@ -1,0 +1,133 @@
+"""查询规划的缺口反馈、失败计费和取消回归。"""
+
+import asyncio
+import json
+
+import pytest
+
+from kg_crag.correction.budget import BudgetManager
+from kg_crag.correction.requirements import analyze_question
+from kg_crag.models import BudgetLedger, BudgetLimit, Evidence, EvidenceSourceType
+from kg_crag.providers import MockLLMProvider
+from kg_crag.retrieval.planning import QueryPlanner, QueryPlanningConfig
+
+
+@pytest.mark.asyncio
+async def test_query_plan_keeps_question_and_supplies_gap_feedback() -> None:
+    raw = json.dumps(
+        {
+            "dense": "Compare A and B experimental conclusions",
+            "sparse": "A B experiments conclusions",
+            "web": "A B evaluation conclusions",
+        }
+    )
+    llm = MockLLMProvider(raw)
+    planner = QueryPlanner(llm, QueryPlanningConfig(), "query-prompt-v1")
+    manager = BudgetManager(BudgetLedger())
+    facets = analyze_question("q1", "B experimental conclusions").facets
+    evidence = Evidence(
+        evidence_id="a",
+        source_id="a",
+        source_type=EvidenceSourceType.CHUNK,
+        content="A has already been retrieved",
+    )
+    queries, source = await planner.plan(
+        "Compare A and B",
+        manager,
+        facets=facets,
+        evidence=[evidence],
+        previous=["A experiments"],
+    )
+    assert source == "model"
+    assert queries.sparse == "A B experiments conclusions"
+    payload = json.loads(llm.calls[0]["prompt"])
+    assert payload["question"] == "Compare A and B"
+    assert payload["feedback"]["missing_requirements"][0]["description"] == facets[0].description
+    assert payload["feedback"]["retrieved_excerpts"] == [evidence.content]
+    assert payload["feedback"]["previous_queries"] == ["A experiments"]
+    assert manager.ledger.used.llm_calls == 1
+    assert manager.ledger.reserved.llm_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_invalid_plan_is_charged_once_and_focuses_fallback() -> None:
+    llm = MockLLMProvider('{"dense": " "}')
+    manager = BudgetManager(BudgetLedger())
+    planner = QueryPlanner(llm, QueryPlanningConfig(), "query-prompt-v1")
+    facets = analyze_question("q1", "missing experiment results").facets
+    queries, source = await planner.plan("original question", manager, facets=facets)
+    assert source == "failure_fallback"
+    assert "experiment" in queries.dense
+    assert manager.ledger.used.llm_calls == 1
+    assert len(llm.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_exhausted_budget_does_not_call_model() -> None:
+    llm = MockLLMProvider("{}")
+    manager = BudgetManager(BudgetLedger(limit=BudgetLimit(llm_calls=0)))
+    queries, source = await QueryPlanner(llm, QueryPlanningConfig(), "prompt").plan(
+        "original", manager
+    )
+    assert source == "budget_fallback"
+    assert queries.dense == "original"
+    assert llm.calls == []
+
+
+@pytest.mark.asyncio
+async def test_fallback_preserves_constraints_at_end_of_long_question() -> None:
+    question = "background " * 80 + "exclude A and compare B with C"
+    manager = BudgetManager(BudgetLedger(limit=BudgetLimit(llm_calls=0)))
+    queries, _ = await QueryPlanner(MockLLMProvider("{}"), QueryPlanningConfig(), "prompt").plan(
+        question, manager
+    )
+    assert queries.dense == question
+    assert queries.dense.endswith("exclude A and compare B with C")
+
+
+@pytest.mark.asyncio
+async def test_duplicate_plan_uses_gap_fallback() -> None:
+    llm = MockLLMProvider(json.dumps({"dense": "old", "sparse": "old", "web": "old"}))
+    queries, source = await QueryPlanner(llm, QueryPlanningConfig(), "prompt").plan(
+        "question",
+        BudgetManager(BudgetLedger()),
+        facets=analyze_question("q1", "missing results").facets,
+        previous=["old"],
+    )
+    assert source == "model"
+    assert queries.dense != "old"
+    assert "results" in queries.dense
+
+
+class _CancelledProvider:
+    async def generate(
+        self, prompt: str, *, system_prompt: str | None = None, temperature: float = 0
+    ) -> str:
+        raise asyncio.CancelledError
+
+
+class _SlowProvider:
+    async def generate(
+        self, prompt: str, *, system_prompt: str | None = None, temperature: float = 0
+    ) -> str:
+        await asyncio.sleep(1)
+        raise AssertionError("timeout should cancel the provider")
+
+
+@pytest.mark.asyncio
+async def test_timeout_falls_back_and_charges_attempt() -> None:
+    manager = BudgetManager(BudgetLedger())
+    queries, source = await QueryPlanner(
+        _SlowProvider(), QueryPlanningConfig(timeout_seconds=0.001), "prompt"
+    ).plan("question", manager)
+    assert queries.dense == "question"
+    assert source == "failure_fallback"
+    assert manager.ledger.used.llm_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_cancellation_propagates() -> None:
+    with pytest.raises(asyncio.CancelledError):
+        await QueryPlanner(_CancelledProvider(), QueryPlanningConfig(), "prompt").plan(
+            "question", BudgetManager(BudgetLedger())
+        )

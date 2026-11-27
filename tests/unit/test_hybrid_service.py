@@ -27,6 +27,21 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 HASH = "a" * 64
 
 
+@pytest.mark.asyncio
+async def test_channel_queries_keep_original_for_reranking() -> None:
+    dense = MockRetriever([_evidence("a", "paper-a", "dense", 0.9, 1)])
+    sparse = MockRetriever([_evidence("b", "paper-b", "sparse", 0.8, 1)])
+    reranker = MockReranker()
+    service = _service(dense, sparse, _config(reranker=True), reranker=reranker)
+    result = await service.retrieve(
+        "Compare A and B", dense_query="semantic question", sparse_query="A B comparison"
+    )
+    assert dense.calls[0].query == "semantic question"
+    assert sparse.calls[0].query == "A B comparison"
+    assert reranker.calls[0].query == "Compare A and B"
+    assert result.query == "Compare A and B"
+
+
 def _config(*, reranker: bool, allow_partial: bool = True) -> HybridRetrievalConfig:
     config = load_hybrid_retrieval_config(PROJECT_ROOT / "configs/retrieval.yaml")
     return config.model_copy(

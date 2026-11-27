@@ -56,15 +56,17 @@ class HybridRetrievalService:
         *,
         filters: dict[str, str | int | bool] | None = None,
         persist: bool = False,
+        dense_query: str | None = None,
+        sparse_query: str | None = None,
     ) -> HybridRetrievalResult:
         normalized = query.strip()
         if not normalized:
             raise _hybrid_error(ErrorCode.VALIDATION, "hybrid query must not be empty")
         dense_call = self._call_retriever(
-            "dense", self.dense, normalized, self.config.dense.dense.top_k, filters
+            "dense", self.dense, dense_query or normalized, self.config.dense.dense.top_k, filters
         )
         sparse_call = self._call_retriever(
-            "sparse", self.sparse, normalized, self.config.sparse.top_k, filters
+            "sparse", self.sparse, sparse_query or normalized, self.config.sparse.top_k, filters
         )
         dense_result, sparse_result = await asyncio.gather(dense_call, sparse_call)
         dense_items, dense_stage = dense_result

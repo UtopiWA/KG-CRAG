@@ -1,5 +1,7 @@
 """固定 LangGraph 拓扑、节点纯度、停止路径、Trace 与检查点测试。"""
 
+import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -15,12 +17,61 @@ from kg_crag.models import (
     EvidenceSourceType,
     StopReason,
 )
+from kg_crag.providers import MockLLMProvider
 from kg_crag.retrieval.mock import MockRetriever
+from kg_crag.retrieval.planning import QueryPlanner, QueryPlanningConfig
 from kg_crag.workflow.artifacts import CheckpointStore, ContentAddressedCache
 from kg_crag.workflow.corrective import build_corrective_graph, run_corrective_workflow
 from kg_crag.workflow.nodes import WorkflowDependencies, assess_node
 from kg_crag.workflow.state import agent_state_from_correction
 from kg_crag.workflow.trace import append_trace
+
+
+@pytest.mark.asyncio
+async def test_correction_executes_planned_gap_query() -> None:
+    llm = MockLLMProvider(
+        json.dumps(
+            {
+                "dense": "Voyager skill library architecture",
+                "sparse": "Voyager skill library",
+                "web": "Voyager architecture",
+            }
+        )
+    )
+    dependencies = replace(
+        _deps((), [_evidence()]),
+        query_planner=QueryPlanner(llm, QueryPlanningConfig(), "query-prompt-v1"),
+    )
+    result = await run_corrective_workflow(_state(), dependencies)
+    assert result.stop.reason is StopReason.SUFFICIENT
+    request = result.state.action_history[0].request
+    assert request.query == _state().question
+    assert request.dense_query == "Voyager skill library architecture"
+    assert result.state.budget.used.llm_calls == 1
+    assert json.loads(llm.calls[0]["prompt"])["feedback"]["missing_requirements"]
+
+
+@pytest.mark.asyncio
+async def test_duplicate_correction_skips_retrieval() -> None:
+    initial = _state()
+    planner = QueryPlanner(
+        MockLLMProvider("{}"), QueryPlanningConfig(enabled=False), "query-prompt-v1"
+    )
+    from kg_crag.correction.budget import BudgetManager
+    from kg_crag.correction.requirements import analyze_question
+
+    facets = analyze_question(initial.question_id, initial.question).facets
+    queries, _ = await planner.plan(initial.question, BudgetManager(initial.budget), facets=facets)
+    dependencies = replace(
+        _deps((), [_evidence()]),
+        query_planner=planner,
+        initial_queries=(queries.dense, queries.sparse),
+    )
+    result = await run_corrective_workflow(initial, dependencies)
+    action = result.state.action_history[0]
+    assert action.diagnostics["duplicate_query_skipped"] is True
+    assert action.evidence == []
+    assert action.actual_usage.retrieval_rounds == 0
 
 
 def _evidence() -> Evidence:

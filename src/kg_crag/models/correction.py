@@ -265,6 +265,8 @@ class ActionRequest(StrictModel):
     action: CorrectionAction
     target_facet_ids: list[str] = Field(min_length=1, max_length=20)
     query: str = Field(min_length=1, max_length=2000)
+    dense_query: str | None = Field(default=None, min_length=1, max_length=2000)
+    sparse_query: str | None = Field(default=None, min_length=1, max_length=2000)
     top_k: int = Field(default=10, ge=1, le=100)
     max_candidates: int = Field(default=20, ge=1, le=100)
     max_hops: int = Field(default=1, ge=1, le=3)
