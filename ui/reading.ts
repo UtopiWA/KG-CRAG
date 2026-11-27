@@ -69,7 +69,12 @@ export function citationGroups(citations: Citation[]) {
     if (group) group.citations.push(citation)
     else groups.set(key, { key, title: citation.title, citations: [citation] })
   }
-  return [...groups.values()]
+  // 编号遵循最终分组的阅读顺序，原始编号继续用于来源绑定与卡片选择。
+  let sequence = 0
+  return [...groups.values()].map(group => ({
+    ...group,
+    citations: group.citations.map(citation => ({ ...citation, display_id: `E${++sequence}` })),
+  }))
 }
 
 export function citationPosition(citation: Citation): string {
@@ -77,9 +82,11 @@ export function citationPosition(citation: Citation): string {
 }
 
 export function answerParts(answer: string, citations: Citation[]) {
-  const byId = new Map(citations.map(citation => [citation.citation_id, citation]))
-  return answer.split(/(\[[^\[\]\n]+\])/u).filter(Boolean).map(text => ({
-    text,
-    citation: text.startsWith('[') ? byId.get(text.slice(1, -1)) : undefined,
-  }))
+  const byId = new Map(citationGroups(citations).flatMap(group =>
+    group.citations.map(citation => [citation.citation_id, citation] as const),
+  ))
+  return answer.split(/(\[[^\[\]\n]+\])/u).filter(Boolean).map(text => {
+    const citation = text.startsWith('[') ? byId.get(text.slice(1, -1)) : undefined
+    return { text: citation ? `[${citation.display_id}]` : text, citation }
+  })
 }

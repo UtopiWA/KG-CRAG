@@ -352,7 +352,7 @@ function onComposerKey(event: KeyboardEvent) {
                   <p class="answer-text"><template v-for="(part, index) in answerParts(turn.result.answer, turn.result.citations)" :key="index"><a
                     v-if="part.citation && citationHref(part.citation)" class="inline-citation"
                     :href="citationHref(part.citation)" target="_blank" rel="noopener noreferrer"
-                    :aria-label="[part.citation.citation_id, part.citation.title, citationPosition(part.citation), '在新标签页打开原文'].filter(Boolean).join('，')">{{ part.text }}</a><button v-else-if="part.citation"
+                    :aria-label="[part.citation.display_id, part.citation.title, citationPosition(part.citation), '在新标签页打开原文'].filter(Boolean).join('，')">{{ part.text }}</a><button v-else-if="part.citation"
                     class="inline-citation" type="button" @click="openEvidence(turn, $event, part.citation.citation_id)"
                   >{{ part.text }}</button><template v-else>{{ part.text }}</template></template></p>
                   <div v-if="turn.result.citations.length" class="answer-citations">
@@ -362,11 +362,11 @@ function onComposerKey(event: KeyboardEvent) {
                         <template v-for="citation in group.citations" :key="citation.citation_id">
                           <a v-if="citationHref(citation)" :href="citationHref(citation)" :title="citationPosition(citation)"
                             target="_blank" rel="noopener noreferrer">
-                            <span>{{ citation.citation_id }}</span>
+                            <span>{{ citation.display_id }}</span>
                             <small>{{ citation.external ? '外部网页' : citation.page ? `第 ${citation.page} 页` : 'PDF' }} ↗</small>
                           </a>
                           <button v-else type="button" @click="openEvidence(turn, $event, citation.citation_id)">
-                            <span>{{ citation.citation_id }}</span><small>证据</small>
+                            <span>{{ citation.display_id }}</span><small>证据</small>
                           </button>
                         </template>
                       </div>

@@ -55,6 +55,49 @@ test('引用摘录跨 PDF 文本片段匹配，旧链接与无法匹配的摘录
   assert.equal(readerTarget(readerHref({ paperId: 'p', quote: 'A'.repeat(400) }))?.quote?.length, 300)
 })
 
+test('展示编号跟随论文分组，正文引用与来源绑定一致且不修改历史输入', () => {
+  const citations: Citation[] = [
+    { ...paper, citation_id: 'E2', evidence_id: 'source-a' },
+    { ...paper, citation_id: 'E1', paper_id: 'paper-b', evidence_id: 'source-b1' },
+    { ...paper, citation_id: 'E3', evidence_id: 'source-a2', page: 7, excerpt: 'Second passage.' },
+    { ...paper, citation_id: 'E4', paper_id: 'paper-b', evidence_id: 'source-b2' },
+  ]
+  const original = structuredClone(citations)
+  const displayed = citationGroups(citations).flatMap(group => group.citations)
+  assert.deepEqual(displayed.map(item => item.display_id), ['E1', 'E2', 'E3', 'E4'])
+  assert.deepEqual(displayed.map(item => item.citation_id), ['E2', 'E3', 'E1', 'E4'])
+  assert.deepEqual(displayed.map(item => item.evidence_id), ['source-a', 'source-a2', 'source-b1', 'source-b2'])
+  const parts = answerParts('B [E1] A [E2] A2 [E3] B2 [E4]', citations)
+  assert.equal(parts.map(part => part.text).join(''), 'B [E3] A [E1] A2 [E2] B2 [E4]')
+  const secondPassage = parts.find(part => part.citation?.citation_id === 'E3')!.citation!
+  assert.equal(secondPassage.display_id, 'E2')
+  assert.deepEqual(readerTarget(citationHref(secondPassage)!), {
+    paperId: paper.paper_id, page: 7, citation: true, quote: 'Second passage.',
+  })
+  assert.deepEqual(citations, original)
+})
+
+test('跳号、同名论文和独立外部引用连续显示，未知编号不被展示编号误绑定', () => {
+  const citations: Citation[] = [
+    { ...paper, citation_id: 'E5', paper_id: 'paper-a' },
+    { ...paper, citation_id: 'E8', paper_id: 'paper-b' },
+    { ...paper, citation_id: 'E10', external: true, url: 'https://example.com/' },
+    { ...paper, citation_id: 'E11', paper_id: null },
+  ]
+  const groups = citationGroups(citations)
+  assert.equal(groups.length, 4)
+  assert.deepEqual(groups.flatMap(group => group.citations.map(item => item.display_id)), ['E1', 'E2', 'E3', 'E4'])
+  const parts = answerParts('未知 [E1] [说明]；本地 [E5]；外部 [E10]；无链接 [E11]', citations)
+  assert.equal(parts[1].text, '[E1]')
+  assert.equal(parts[1].citation, undefined)
+  assert.deepEqual(parts.filter(part => part.citation).map(part => part.citation?.citation_id), ['E5', 'E10', 'E11'])
+  assert.equal(citationHref(groups[2].citations[0]), 'https://example.com/')
+  assert.equal(citationHref(groups[3].citations[0]), undefined)
+  assert.deepEqual(citationGroups([]), [])
+  assert.deepEqual(answerParts('', []), [])
+  assert.equal(answerParts('[E5]', [])[0].citation, undefined)
+})
+
 test('检索路径、失败与保守停止用中文显示，未知代码有通用提示', () => {
   assert.equal(sourceLabel('sparse'), '关键词检索')
   assert.equal(statusLabel('failed'), '执行失败')

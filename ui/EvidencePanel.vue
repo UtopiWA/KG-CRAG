@@ -38,7 +38,7 @@ function targets(ids: string[]) {
         <article v-for="item in group.citations" :key="item.citation_id" class="citation-card" :class="{ selected: selectedCitation === item.citation_id }">
           <div class="citation-heading">
             <span class="citation-icon"><component :is="item.external ? Globe2 : FileText" :size="16" /></span>
-            <strong>{{ item.citation_id }}</strong>
+            <strong>{{ item.display_id }}</strong>
             <span v-if="citationPosition(item)" class="muted">{{ citationPosition(item) }}</span>
           </div>
           <blockquote v-if="item.excerpt" class="citation-excerpt">{{ item.excerpt }}</blockquote>
