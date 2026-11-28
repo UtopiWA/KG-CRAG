@@ -42,7 +42,7 @@ from kg_crag.models.library import (
 )
 from kg_crag.settings import Settings
 
-_TERMINAL = frozenset({"ready", "failed", "interrupted"})
+_TERMINAL = frozenset({"ready", "failed", "interrupted", "cancelled"})
 _PDF_LIMIT = 50 * 1024 * 1024
 _PAGE_LIMIT = 500
 
@@ -65,6 +65,7 @@ class LibraryOverview:
     previous: LibrarySnapshot | None
     index_status: IndexStatus
     active_build: LibraryBuild | None = None
+    build_queue: tuple[LibraryBuild, ...] = ()
 
 
 def _regular_names(directory: Path) -> set[str]:
@@ -94,6 +95,7 @@ class LibraryService:
         self._uploads = asyncio.Lock()
         self._build: asyncio.Task[None] | None = None
         self._started = False
+        self._closing = False
         self._catalog_lock = asyncio.Lock()
         self._catalog: tuple[float, object, LibraryOverview] | None = None
         self._catalog_generation = 0
@@ -281,7 +283,16 @@ class LibraryService:
             current,
             active.previous if active else None,
             index_status,
-            next((job for job in jobs if job.stage not in _TERMINAL), None),
+            next(
+                (
+                    job
+                    for job in jobs
+                    if job.stage not in _TERMINAL
+                    and (job.stage != "queued" or not job.auto_activate)
+                ),
+                None,
+            ),
+            tuple(job for job in reversed(jobs) if job.stage == "queued" and job.auto_activate),
         )
 
     async def list(self, offset: int, limit: int, query: str = "") -> LibraryDocuments:
@@ -300,6 +311,7 @@ class LibraryService:
             active_snapshot=overview.current.snapshot_id if overview.current else None,
             previous_snapshot=overview.previous.snapshot_id if overview.previous else None,
             active_build=overview.active_build,
+            build_queue=list(overview.build_queue),
         )
 
     def _input(self, paper_id: str) -> RawPaperInput:
@@ -455,8 +467,9 @@ class LibraryService:
         if self._started:
             return
         self._started = True
+        self._closing = False
         for job in self._jobs():
-            if job.stage not in _TERMINAL:
+            if job.stage not in _TERMINAL and not (job.stage == "queued" and job.auto_activate):
                 self._write_job(
                     job.model_copy(
                         update={
@@ -471,6 +484,10 @@ class LibraryService:
         # 提前准备纯本地目录，首个页面请求不与模型预热竞争文件解析。
         with suppress(OSError, ValueError, KGCRAGError, sqlite3.Error):
             await self._catalog_overview()
+        await self._restore_active()
+        self._ensure_worker()
+
+    async def _restore_active(self) -> None:
         active = self._active()
         if active and self.settings.enable_live_query:
             try:
@@ -491,6 +508,7 @@ class LibraryService:
                     )
 
     async def shutdown(self) -> None:
+        self._closing = True
         if self._build is not None and not self._build.done():
             self._build.cancel()
             with suppress(asyncio.CancelledError):
@@ -506,6 +524,8 @@ class LibraryService:
     async def create_build(self, paper_id: str, *, auto_activate: bool = False) -> LibraryBuild:
         if not self.settings.enable_live_query:
             raise _error(ApplicationErrorCode.DEPENDENCY_UNAVAILABLE, "请先启用实时问答配置。", 503)
+        if auto_activate:
+            return await self._enqueue_build(paper_id)
         async with self._changes:
             jobs = self._jobs()
             for job in jobs:
@@ -556,6 +576,124 @@ class LibraryService:
             self._write_job(job)
             self._build = asyncio.create_task(self._run_job(job, raw, base))
             return job
+
+    async def _enqueue_build(self, paper_id: str) -> LibraryBuild:
+        async with self._changes:
+            pending = [job for job in self._jobs() if job.stage not in _TERMINAL]
+            same = next(
+                (job for job in pending if job.paper_id == paper_id and job.operation == "build"),
+                None,
+            )
+            if same is not None:
+                return same
+            if self._closing or any(not job.auto_activate for job in pending):
+                raise _error(ApplicationErrorCode.CONFLICT, "索引维护中，请稍后提交。", 409)
+            if len(pending) >= self.settings.library_build_queue_limit:
+                raise _error(ApplicationErrorCode.BUDGET_STOPPED, "索引队列已满，请稍后提交。", 409)
+            raw = await asyncio.to_thread(self._input, paper_id)
+            await asyncio.to_thread(self._space_check, raw.size_bytes)
+            document = await self.document(paper_id)
+            job = LibraryBuild(
+                build_id=uuid.uuid4().hex,
+                paper_id=paper_id,
+                title=document.title,
+                stage="queued",
+                configuration_hash=await asyncio.to_thread(self.indexer.configuration_hash),
+                created_at=datetime.now(UTC),
+                auto_activate=True,
+            )
+            self._write_job(job)
+            self._ensure_worker()
+            return job
+
+    def _ensure_worker(self) -> None:
+        if self._closing or not self.settings.enable_live_query:
+            return
+        if (self._build is None or self._build.done()) and any(
+            job.stage == "queued" and job.auto_activate for job in self._jobs()
+        ):
+            self._build = asyncio.create_task(self._drain_builds())
+
+    async def _drain_builds(self) -> None:
+        current: LibraryBuild | None = None
+        try:
+            while not self._closing:
+                async with self._changes:
+                    current = next(
+                        (
+                            job
+                            for job in reversed(self._jobs())
+                            if job.stage == "queued" and job.auto_activate
+                        ),
+                        None,
+                    )
+                    if current is None:
+                        return
+                    current = current.model_copy(update={"stage": "parsing"})
+                    self._write_job(current)
+                    try:
+                        config_hash = await asyncio.to_thread(self.indexer.configuration_hash)
+                        if current.configuration_hash != config_hash:
+                            raise ValueError("queued configuration changed")
+                        # 出队才绑定基准，保证后续任务包含前序刚发布的文献。
+                        base = await asyncio.to_thread(self._current)
+                        raw = await asyncio.to_thread(self._input, current.paper_id)
+                        base_id = base.snapshot_id if base else None
+                        ready = next(
+                            (
+                                job
+                                for job in self._jobs()
+                                if job.stage == "ready"
+                                and job.operation == "build"
+                                and job.paper_id == current.paper_id
+                                and job.base_snapshot == base_id
+                                and job.candidate_snapshot != base_id
+                                and job.configuration_hash == config_hash
+                            ),
+                            None,
+                        )
+                        current = current.model_copy(
+                            update={
+                                "base_snapshot": base_id,
+                                "candidate_snapshot": ready.candidate_snapshot if ready else None,
+                            }
+                        )
+                        self._write_job(current)
+                    except Exception:
+                        self._write_job(
+                            current.model_copy(
+                                update={
+                                    "stage": "failed",
+                                    "retryable": True,
+                                    "message": "排队任务的输入、配置或基准无法校验，请重试。",
+                                }
+                            )
+                        )
+                        continue
+                await self._run_job(current, raw, base)
+        except asyncio.CancelledError:
+            if current and self.build_details(current.build_id).stage not in _TERMINAL:
+                self._write_job(
+                    current.model_copy(
+                        update={
+                            "stage": "interrupted",
+                            "retryable": True,
+                            "message": "构建已中断。",
+                        }
+                    )
+                )
+            raise
+
+    async def cancel_queued_build(self, build_id: str) -> LibraryBuild:
+        async with self._changes:
+            job = self.build_details(build_id)
+            if job.stage == "cancelled":
+                return job
+            if job.stage != "queued" or not job.auto_activate:
+                raise _error(ApplicationErrorCode.CONFLICT, "只能取消尚未开始的排队任务。", 409)
+            cancelled = job.model_copy(update={"stage": "cancelled", "message": "已取消排队。"})
+            self._write_job(cancelled)
+            return cancelled
 
     async def delete_document(self, paper_id: str) -> LibraryBuild:
         async with self._changes:

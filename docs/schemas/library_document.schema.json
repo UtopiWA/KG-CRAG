@@ -13,7 +13,8 @@
             "activating",
             "ready",
             "failed",
-            "interrupted"
+            "interrupted",
+            "cancelled"
           ],
           "type": "string"
         },

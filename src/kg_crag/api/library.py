@@ -188,6 +188,11 @@ def create_library_router(library: LibraryService) -> APIRouter:
     async def build_status(build_id: BuildKey) -> LibraryBuild:
         return await asyncio.to_thread(library.build_details, build_id)
 
+    @router.delete("/builds/{build_id}")
+    async def cancel_build(build_id: BuildKey, request: Request) -> LibraryBuild:
+        require_same_origin(request)
+        return await library.cancel_queued_build(build_id)
+
     @router.post("/snapshots/{snapshot_id}/activate")
     async def activate(snapshot_id: SnapshotKey, request: Request) -> LibraryActivation:
         require_same_origin(request)

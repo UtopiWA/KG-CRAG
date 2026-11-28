@@ -96,10 +96,24 @@
             "activating",
             "ready",
             "failed",
-            "interrupted"
+            "interrupted",
+            "cancelled"
           ],
           "title": "Stage",
           "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
         }
       },
       "required": [
@@ -126,7 +140,8 @@
                 "activating",
                 "ready",
                 "failed",
-                "interrupted"
+                "interrupted",
+                "cancelled"
               ],
               "type": "string"
             },
@@ -249,6 +264,14 @@
     "build_enabled": {
       "title": "Build Enabled",
       "type": "boolean"
+    },
+    "build_queue": {
+      "items": {
+        "$ref": "#/$defs/LibraryBuild"
+      },
+      "maxItems": 200,
+      "title": "Build Queue",
+      "type": "array"
     },
     "index_status": {
       "default": "missing",

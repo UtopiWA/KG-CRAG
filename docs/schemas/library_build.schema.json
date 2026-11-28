@@ -94,10 +94,24 @@
         "activating",
         "ready",
         "failed",
-        "interrupted"
+        "interrupted",
+        "cancelled"
       ],
       "title": "Stage",
       "type": "string"
+    },
+    "title": {
+      "anyOf": [
+        {
+          "maxLength": 300,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Title"
     }
   },
   "required": [

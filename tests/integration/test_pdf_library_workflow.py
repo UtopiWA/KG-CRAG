@@ -254,8 +254,128 @@ async def test_delete_cancellation_releases_task_without_hiding_document(
     assert captured.value.status_code == 409
     await library.shutdown()
     assert library.build_details(job.build_id).stage == "interrupted"
+
     assert (await library.document(document.paper_id)).pdf_available
     assert not library._deleted()
+
+
+@pytest.mark.parametrize("fail_second", [False, True])
+async def test_build_queue_fifo_latest_base_failure_and_cancellation(
+    tmp_path: Path, monkeypatch: MonkeyPatch, fail_second: bool
+) -> None:
+    from kg_crag.ingestion.arxiv import atomic_write
+    from kg_crag.ingestion.storage import stable_json_bytes
+
+    library = _library(tmp_path, live_enabled=True)
+    library.settings.library_build_queue_limit = 3
+    papers = []
+    for index in range(4):
+
+        async def stream(index: int = index) -> AsyncIterator[bytes]:
+            yield _pdf(f"Queued paper {index}", f"marker {index}")
+
+        papers.append(await library.upload(stream(), f"queue{index}.pdf"))
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    bases: list[set[str]] = []
+
+    async def build(
+        raw: RawPaperInput, base: LibrarySnapshot | None, stage: Callable[[BuildStage], None]
+    ) -> LibrarySnapshot:
+        bases.append(set(base.versions) if base else set())
+        if raw.paper_id == papers[0].paper_id:
+            entered.set()
+            await release.wait()
+        if fail_second and raw.paper_id == papers[1].paper_id:
+            raise OSError("offline failure")
+        versions = {**(base.versions if base else {}), raw.paper_id: "c" * 64}
+        return LibrarySnapshot(
+            snapshot_id=str(len(versions)) * 64,
+            dense_prefix="papers",
+            sparse_root="data/processed/sparse-index",
+            sparse_version="b" * 64,
+            versions=versions,
+        )
+
+    async def publish(active: ActiveIndex, *, persist: bool = False) -> None:
+        atomic_write(library.root / "active.json", stable_json_bytes(active))
+        library._invalidate_catalog()
+
+    monkeypatch.setattr(library.indexer, "build", build)
+    monkeypatch.setattr(library, "_load_active", publish)
+    await library.start()
+    first = await library.create_build(papers[0].paper_id, auto_activate=True)
+    await entered.wait()
+    second = await library.create_build(papers[1].paper_id, auto_activate=True)
+    third = await library.create_build(papers[2].paper_id, auto_activate=True)
+    assert (
+        await library.create_build(papers[1].paper_id, auto_activate=True)
+    ).build_id == second.build_id
+    with pytest.raises(ApplicationServiceError, match="队列已满"):
+        await library.create_build(papers[3].paper_id, auto_activate=True)
+    with pytest.raises(ApplicationServiceError):
+        await library.cancel_queued_build(first.build_id)
+    overview = await library.list(0, 10, "not matching")
+    assert [job.build_id for job in overview.build_queue] == [second.build_id, third.build_id]
+    assert (await library.cancel_queued_build(third.build_id)).stage == "cancelled"
+    fourth = await library.create_build(papers[3].paper_id, auto_activate=True)
+    release.set()
+    assert library._build is not None
+    await library._build
+    assert bases == [
+        set(),
+        {papers[0].paper_id},
+        {p.paper_id for p in papers[: 1 if fail_second else 2]},
+    ]
+    assert library.build_details(first.build_id).stage == "ready"
+    assert library.build_details(second.build_id).stage == ("failed" if fail_second else "ready")
+    assert library.build_details(third.build_id).stage == "cancelled"
+    assert library.build_details(fourth.build_id).stage == "ready"
+    current = library._current()
+    assert current and set(current.versions) == {
+        p.paper_id for p in papers[: 1 if fail_second else 2]
+    } | {papers[3].paper_id}
+    assert not (await library.list(0, 10)).build_queue
+
+
+async def test_queue_restart_keeps_waiting_jobs_and_does_not_repeat_interrupted_job(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    library = _library(tmp_path, live_enabled=True)
+    papers = []
+    for index in range(2):
+
+        async def stream(index: int = index) -> AsyncIterator[bytes]:
+            yield _pdf(f"Restart paper {index}", f"restart {index}")
+
+        papers.append(await library.upload(stream(), f"restart{index}.pdf"))
+    entered = asyncio.Event()
+    called: list[str] = []
+
+    async def build(
+        raw: RawPaperInput, base: LibrarySnapshot | None, stage: Callable[[BuildStage], None]
+    ) -> LibrarySnapshot:
+        called.append(raw.paper_id)
+        if raw.paper_id == papers[0].paper_id:
+            entered.set()
+            await asyncio.Event().wait()
+        raise OSError("offline end")
+
+    monkeypatch.setattr(library.indexer, "build", build)
+    await library.start()
+    first = await library.create_build(papers[0].paper_id, auto_activate=True)
+    await entered.wait()
+    second = await library.create_build(papers[1].paper_id, auto_activate=True)
+    await library.shutdown()
+    assert library.build_details(first.build_id).stage == "interrupted"
+    assert library.build_details(second.build_id).stage == "queued"
+    library = LibraryService(tmp_path, library.settings, library.application)
+    monkeypatch.setattr(library.indexer, "build", build)
+    await library.start()
+    assert library._build is not None
+    await library._build
+    assert called == [paper.paper_id for paper in papers]
+    assert library.build_details(second.build_id).stage == "failed"
 
 
 async def test_deleted_sources_cannot_return_through_startup_fallback(

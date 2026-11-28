@@ -19,6 +19,7 @@ BuildStage = Literal[
     "ready",
     "failed",
     "interrupted",
+    "cancelled",
 ]
 IndexStatus = Literal["available", "missing", "unverified"]
 
@@ -44,6 +45,7 @@ class LibraryDocuments(StrictModel):
     build_enabled: bool
     index_status: IndexStatus = "missing"
     active_build: LibraryBuild | None = None
+    build_queue: list[LibraryBuild] = Field(default_factory=list, max_length=200)
 
 
 class LibraryBuildRequest(StrictModel):
@@ -54,6 +56,7 @@ class LibraryBuildRequest(StrictModel):
 class LibraryBuild(StrictModel):
     build_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     paper_id: str
+    title: str | None = Field(default=None, max_length=300)
     operation: Literal["build", "delete"] = "build"
     stage: BuildStage
     created_at: datetime
