@@ -1,6 +1,7 @@
 """回答反思工作流的离线分支、预算与恢复测试。"""
 
 import json
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -83,6 +84,44 @@ class UsageQueueLLM(QueueLLM):
             temperature=temperature,
         )
         return LLMGeneration(content=content, input_tokens=120, output_tokens=40)
+
+
+@pytest.mark.parametrize("repair_succeeds", [True, False])
+async def test_invalid_schema_retry_does_not_replay_visible_stream(repair_succeeds: bool) -> None:
+    from kg_crag.workflow.progress import observe_answer_drafts
+
+    class StreamingQueue(UsageQueueLLM):
+        stream_calls = 0
+
+        async def generate_stream(
+            self,
+            prompt: str,
+            *,
+            on_text: Callable[[str], None],
+            system_prompt: str | None = None,
+            temperature: float = 0,
+        ) -> LLMGeneration:
+            self.stream_calls += 1
+            response = await self.generate_with_usage(prompt)
+            on_text(response.content)
+            return replace(response, streamed=True)
+
+    malformed = json.loads(_answer_json())
+    malformed["unexpected"] = "not a supported field"
+    bad = json.dumps(malformed)
+    llm = StreamingQueue([bad, _answer_json() if repair_succeeds else bad])
+    drafts: list[str] = []
+    with observe_answer_drafts(drafts.append):
+        result = await run_grounded_answer_workflow(
+            _correction(StopReason.SUFFICIENT, evidence=[_evidence()]), _deps(llm)
+        )
+    assert llm.stream_calls == 1 and len(llm.calls) == 2
+    assert drafts.count("") == 1
+    assert result.stop_reason is (
+        AnswerStopReason.ACCEPTED if repair_succeeds else AnswerStopReason.GENERATION_FAILED
+    )
+    if not repair_succeeds:
+        assert "格式或引用校验" in result.answer
 
 
 class RetryableQueueLLM(QueueLLM):

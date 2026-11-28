@@ -7,6 +7,7 @@ import hashlib
 import json
 import shutil
 import sqlite3
+import time
 import uuid
 from collections.abc import AsyncIterable, Callable, Sequence
 from contextlib import suppress
@@ -80,6 +81,44 @@ class LibraryService:
         self._changes = asyncio.Lock()
         self._uploads = asyncio.Lock()
         self._build: asyncio.Task[None] | None = None
+        self._catalog_lock = asyncio.Lock()
+        self._catalog: tuple[float, object, LibraryOverview] | None = None
+        self._catalog_generation = 0
+
+    def _invalidate_catalog(self) -> None:
+        self._catalog_generation += 1
+        self._catalog = None
+
+    def _catalog_key(self) -> object:
+        paths = [
+            self.root / "active.json",
+            self.workspace / self.settings.live_workflow_config_path,
+            self.workspace / self.settings.live_retrieval_config_path,
+        ]
+        return (
+            self._catalog_generation,
+            self.indexer.baseline,
+            tuple(
+                (path.stat().st_mtime_ns, path.stat().st_size) if path.is_file() else None
+                for path in paths
+            ),
+        )
+
+    async def _catalog_overview(self) -> LibraryOverview:
+        async with self._catalog_lock:
+            key = self._catalog_key()
+            cached = self._catalog
+            if cached and cached[0] > time.monotonic() and cached[1] == key:
+                return cached[2]
+            overview = await asyncio.to_thread(self._overview)
+            # 构建线程在读目录期间推进状态时，不缓存过期结果。
+            if self._catalog_key() == key:
+                self._catalog = (
+                    time.monotonic() + self.settings.library_catalog_cache_seconds,
+                    key,
+                    overview,
+                )
+            return overview
 
     @property
     def _raw_root(self) -> Path:
@@ -134,6 +173,7 @@ class LibraryService:
 
     def _write_job(self, job: LibraryBuild) -> None:
         atomic_write(self.root / "jobs" / f"{job.build_id}.json", stable_json_bytes(job))
+        self._invalidate_catalog()
 
     def _overview(self) -> LibraryOverview:
         active = None
@@ -183,7 +223,7 @@ class LibraryService:
         return LibraryOverview(items, current, active.previous if active else None, index_status)
 
     async def list(self, offset: int, limit: int) -> LibraryDocuments:
-        overview = await asyncio.to_thread(self._overview)
+        overview = await self._catalog_overview()
         return LibraryDocuments(
             items=overview.documents[offset : offset + limit],
             total=len(overview.documents),
@@ -226,7 +266,7 @@ class LibraryService:
         raise _error(ApplicationErrorCode.NOT_FOUND, "找不到已校验的 PDF 原文。", 404)
 
     async def document(self, paper_id: str) -> LibraryDocument:
-        overview = await asyncio.to_thread(self._overview)
+        overview = await self._catalog_overview()
         for item in overview.documents:
             if item.paper_id == paper_id:
                 return item
@@ -296,6 +336,7 @@ class LibraryService:
         )
         record = UploadRecord(document=document, sha256=digest, imported_at=datetime.now(UTC))
         atomic_write(self.root / "documents" / f"{digest}.json", stable_json_bytes(record))
+        self._invalidate_catalog()
         return document
 
     async def upload(self, stream: AsyncIterable[bytes], filename: str) -> LibraryDocument:
@@ -492,6 +533,7 @@ class LibraryService:
         await candidate.prepare()
         if persist:
             atomic_write(self.root / "active.json", stable_json_bytes(active))
+            self._invalidate_catalog()
         self.application.replace_live_query(candidate)
 
     async def resolve_existing_papers(self, paper_ids: Sequence[str]) -> tuple[RawPaperInput, ...]:

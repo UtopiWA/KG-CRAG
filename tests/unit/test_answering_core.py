@@ -14,7 +14,11 @@ from kg_crag.answering import (
     parse_grounded_answer,
 )
 from kg_crag.answering.config import AnswerGenerationConfig
-from kg_crag.answering.context import render_answer_claims
+from kg_crag.answering.context import (
+    AnswerResponseError,
+    generated_answer_schema,
+    render_answer_claims,
+)
 from kg_crag.answering.prompt import load_structured_prompt
 from kg_crag.correction.coverage import build_coverage_matrix
 from kg_crag.correction.sufficiency import assess_sufficiency
@@ -45,6 +49,41 @@ def _facet(name: str = "architecture") -> EvidenceRequirement:
         expected_evidence_types=[EvidenceSourceType.CHUNK],
         condition=SatisfactionCondition(kind=ConditionKind.TERMS, terms=[name]),
     )
+
+
+def test_generation_schema_matches_parser_and_defaults_only_metadata() -> None:
+    from kg_crag.answering.context import BoundEvidence
+
+    facet = _facet()
+    binding = BoundEvidence("E1", _evidence(), (facet.facet_id,), _evidence().content)
+    payload = {
+        "claims": [
+            {
+                "text": "Architecture uses a skill library.",
+                "citation_ids": ["E1"],
+                "facet_ids": [facet.facet_id],
+            }
+        ]
+    }
+    result = parse_grounded_answer(
+        json.dumps(payload), [binding], [facet], config=AnswerGenerationConfig()
+    )
+    assert result.confidence == 0 and result.claims[0].claim_type.value == "fact"
+    assert "confidence" in generated_answer_schema()
+    payload["claims"][0]["claim_type"] = "PRIVATE_INVALID_VALUE"
+    with pytest.raises(AnswerResponseError) as caught:
+        parse_grounded_answer(
+            json.dumps(payload), [binding], [facet], config=AnswerGenerationConfig()
+        )
+    assert "claims/0/claim_type" in caught.value.schema_errors
+    assert "PRIVATE_INVALID_VALUE" not in caught.value.schema_errors
+
+
+def test_generation_failure_notice_is_not_a_knowledge_gap() -> None:
+    result = build_conservative_candidate(
+        supported=None, missing_facet_ids=[], reason="answer_generation_failed"
+    )
+    assert "格式或引用校验" in result.answer
 
 
 def _evidence() -> Evidence:

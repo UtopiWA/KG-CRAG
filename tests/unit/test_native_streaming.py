@@ -1,7 +1,8 @@
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from types import SimpleNamespace
+from typing import NoReturn
 
 import pytest
 
@@ -11,6 +12,28 @@ from kg_crag.api.query_stream import stream_query
 from kg_crag.models import GroundedClaim, QueryResponse
 from kg_crag.providers import OpenAICompatibleLLMProvider
 from kg_crag.workflow.progress import report_answer_draft
+
+
+async def test_background_retry_does_not_reset_or_replay_drafts() -> None:
+    from kg_crag.providers import MockLLMProvider
+    from kg_crag.workflow.nodes.answer import _generate_with_usage
+    from kg_crag.workflow.progress import observe_answer_drafts
+
+    class Provider(MockLLMProvider):
+        async def generate_stream(
+            self,
+            prompt: str,
+            *,
+            on_text: Callable[[str], None],
+            system_prompt: str | None = None,
+            temperature: float = 0,
+        ) -> NoReturn:
+            raise AssertionError("background retry must not stream")
+
+    events = []
+    with observe_answer_drafts(events.append):
+        result = await _generate_with_usage(Provider("repaired"), "prompt", stream=False)
+    assert result.content == "repaired" and events == []
 
 
 def test_partial_json_only_exposes_answer_text() -> None:

@@ -37,6 +37,8 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 新增重要入口或变更模块职责时，同步更新此索引。
 
+`LibraryService._catalog_overview` 合并列表/详情并发目录读取，短期缓存由上传、任务和活动索引变化失效。回答生成以 `answering/context.py` 的真实生成 Schema 约束 Prompt，缺省非事实元数据可保守补全；首轮展示原生草稿，后台重试不覆盖草稿，错误仅记录字段路径而非正文。快照回退是整体索引切换，与单篇文件删除不同。
+
 查询规划位于 `retrieval/planning.py`，供首次实时检索、内部补查和 Web 共用。模型生成渠道查询，动作选择、证据验证和预算控制由工作流负责。
 
 证据质量链路见 [上下文、图谱与表格](evidence_quality.md)。`application/research.py` 在初检和内部补查后提供原文窗口与有界缓存的原表数值，深入档可由模型选择已知来源 ID。`application/tables.py` 提供后台原表读取和完整连续 PDF 文本定位，`answering/packing.py` 装配回答上下文。`graph/cached.py` 校验活动语料的正文事实，实时运行时按缓存变化刷新图快照。文献详情只提供 PDF 阅读，阅读器按摘录高亮文本或原表区域。

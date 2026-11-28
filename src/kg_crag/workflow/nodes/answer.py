@@ -14,6 +14,7 @@ from kg_crag.answering.context import (
     AnswerResponseError,
     BoundEvidence,
     build_answer_context,
+    generated_answer_schema,
     parse_grounded_answer,
     render_answer_claims,
 )
@@ -180,6 +181,8 @@ def render_generation_prompt(
     fixed = deps.answer_prompt.render(
         max_chars=ANSWER_PROMPT_CHAR_LIMIT, evidence_context="", **values
     )
+    schema = "\nJSON Schema (以此为准):\n" + generated_answer_schema()
+    fixed += schema
     prompt_limit = ANSWER_PROMPT_CHAR_LIMIT
     if deps.config.generation.adaptive_budget or deps.config.generation.max_context_chars > 16_000:
         budget = state.budget
@@ -207,15 +210,19 @@ def render_generation_prompt(
         evidence_context=context_text,
         **values,
     )
-    return prompt, context_text, bindings
+    return prompt + schema, context_text, bindings
 
 
 async def _generate_with_usage(
-    provider: LLMProvider, prompt: str, bindings: list[BoundEvidence] | None = None
+    provider: LLMProvider,
+    prompt: str,
+    bindings: list[BoundEvidence] | None = None,
+    *,
+    stream: bool = True,
 ) -> LLMGeneration:
     """优先获取逐请求实际用量，普通测试替身继续兼容文本接口。"""
 
-    if answer_drafts_enabled() and isinstance(provider, StreamingLLMProvider):
+    if stream and answer_drafts_enabled() and isinstance(provider, StreamingLLMProvider):
         raw, previous = "", ""
         report_answer_draft("")
 
@@ -315,7 +322,10 @@ async def generate_answer_node(
     # 只有实际开始生成时才丢弃上一版，预算不足时可保留通过验证的部分结论。
     state = _validated(state, candidate=None, evaluation=None)
     try:
-        generation = await _generate_with_usage(deps.llm, prompt, bindings)
+        # 仅首轮展示实时草稿，重试不清空并重播未经校验的替代正文。
+        generation = await _generate_with_usage(
+            deps.llm, prompt, bindings, stream=manager.ledger.used.answer_calls == 0
+        )
     except Exception as error:
         manager.settle(token, failed=True)
         detail = (
@@ -393,6 +403,7 @@ async def generate_answer_node(
                 {
                     "answer_calls": manager.ledger.used.answer_calls,
                     "failure_category": error.category.value,
+                    "schema_errors": error.schema_errors,
                     "input_tokens": usage.input_tokens,
                     "output_tokens": usage.output_tokens,
                     "usage_estimated": usage_estimated,

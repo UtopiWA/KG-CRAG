@@ -183,7 +183,7 @@ onBeforeUnmount(() => {
     <div class="library-heading">
       <h2 id="library-heading">文献库</h2>
       <div class="document-actions">
-        <button v-if="page?.build_enabled && page.previous_snapshot" class="secondary-button" type="button" :disabled="busy" @click="activate(page.previous_snapshot)">恢复上一版索引</button>
+        <button v-if="page?.build_enabled && page.previous_snapshot" class="secondary-button" type="button" :disabled="busy" title="整套检索索引恢复到上次启用前的版本，保留所有 PDF；不会删除单篇文献。" @click="activate(page.previous_snapshot)">回退整个索引</button>
         <input ref="fileInput" type="file" accept="application/pdf,.pdf" aria-label="选择 PDF" hidden @change="importFile" />
         <button class="primary-button" type="button" :disabled="busy" @click="fileInput?.click()"><UploadCloud :size="17" /> 上传 PDF</button>
       </div>

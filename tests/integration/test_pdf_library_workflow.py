@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,7 +19,7 @@ from qdrant_client import AsyncQdrantClient
 
 from kg_crag.api.app import create_app
 from kg_crag.application import library_index, live
-from kg_crag.application.library import LibraryService
+from kg_crag.application.library import LibraryOverview, LibraryService
 from kg_crag.application.library_index import LibrarySnapshot
 from kg_crag.application.services import build_default_application_service
 from kg_crag.ingestion.raw import RawPaperInput
@@ -76,6 +77,36 @@ def _upload(client: TestClient, document: bytes, name: str = "test.pdf") -> str:
     assert response.status_code == 201, response.text
     paper_id: str = response.json()["paper_id"]
     return paper_id
+
+
+async def test_catalog_coalesces_reads_and_invalidates_on_upload(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    library = _library(tmp_path)
+    count = 0
+    original = library._overview
+
+    def overview() -> LibraryOverview:
+        nonlocal count
+        count += 1
+        return original()
+
+    monkeypatch.setattr(library, "_overview", overview)
+    await asyncio.gather(library.list(0, 10), library.list(10, 10))
+    assert count == 1
+
+    async def stream() -> AsyncIterator[bytes]:
+        yield _pdf("Cache invalidation", "cache marker")
+
+    document = await library.upload(stream(), "cache.pdf")
+    assert (await library.list(0, 10)).total == 1
+    assert (await library.document(document.paper_id)).title == "Cache invalidation"
+    assert count == 2
+    library.settings.library_catalog_cache_seconds = 0
+    library._invalidate_catalog()
+    await library.list(0, 10)
+    await library.list(0, 10)
+    assert count == 4
 
 
 def _await_build(client: TestClient, paper_id: str) -> dict[str, str]:

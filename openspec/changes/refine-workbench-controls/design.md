@@ -4,7 +4,7 @@
 
 滚动维护 follow 状态：新提问主动回底；wheel 向上、触摸及导航键暂停，scroll 判断是否回到底部；仅 follow 时增量绘制后回底，回底按钮恢复。后台更新不影响当前会话。
 
-草稿解析仅呈现 claims 的 text/citation_ids/facet_ids，根据最终 render_answer_claims 的段落规则增量拼接。前端按来源分组规则显示引用占位，最终只补全链接和侧栏；未通过核查的重试或错误清理草稿，不宣称草稿已验证。
+草稿解析仅呈现 claims 的 text/citation_ids/facet_ids，根据最终 render_answer_claims 的段落规则增量拼接。前端按来源分组规则显示引用占位，最终核查并补全链接和侧栏；后续 stabilize-answer-delivery-and-library 修订为只展示首轮草稿，重试后台进行、不清空重播，最终失败给出明确错误，不宣称草稿已验证。
 
 LibraryView 使用组件保活维护上传、选择与索引轮询。上传通过异步传输事件显示字节百分比和服务器校验状态；索引仍是已有 202 后台任务及显式启用。移除 TableBrowser 组件及仅用于它的样式，保留后台表格定位接口。刷新关闭上传不支持续传，本 change 不引入新的持久上传队列。
 

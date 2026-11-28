@@ -30,14 +30,18 @@ _LIST_ITEM = re.compile(r"^(?:[-*•]\s+|\d+(?:\.(?!\d)|[)、]))")
 
 class _GeneratedClaim(StrictModel):
     text: str = Field(min_length=1, max_length=3000)
-    claim_type: ClaimType
+    claim_type: ClaimType = ClaimType.FACT
     citation_ids: list[str] = Field(default_factory=list, max_length=8)
     facet_ids: list[str] = Field(default_factory=list, max_length=20)
 
 
 class _GeneratedAnswer(StrictModel):
     claims: list[_GeneratedClaim] = Field(min_length=1, max_length=100)
-    confidence: float = Field(ge=0.0, le=1.0)
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+def generated_answer_schema() -> str:
+    return json.dumps(_GeneratedAnswer.model_json_schema(), ensure_ascii=False)
 
 
 class AnswerResponseFailure(StrEnum):
@@ -56,8 +60,9 @@ class AnswerResponseFailure(StrEnum):
 class AnswerResponseError(ValueError):
     """保留有限失败类别，但不携带模型原文。"""
 
-    def __init__(self, category: AnswerResponseFailure) -> None:
+    def __init__(self, category: AnswerResponseFailure, schema_errors: str = "") -> None:
         self.category = category
+        self.schema_errors = schema_errors
         messages = {
             AnswerResponseFailure.RESPONSE_TOO_LARGE: "answer response exceeds size limit",
             AnswerResponseFailure.INVALID_JSON: "answer response is not valid JSON",
@@ -249,7 +254,12 @@ def parse_grounded_answer(
     try:
         payload = _GeneratedAnswer.model_validate(decoded)
     except ValidationError as error:
-        raise AnswerResponseError(AnswerResponseFailure.INVALID_SCHEMA) from error
+        # 不保留 input/msg，避免模型正文或额外私密字段进入日志。
+        details = ";".join(
+            "/".join(str(part) for part in item["loc"]) + ":" + item["type"]
+            for item in error.errors(include_input=False)[:8]
+        )[:800]
+        raise AnswerResponseError(AnswerResponseFailure.INVALID_SCHEMA, details) from error
     if len(payload.claims) > config.max_claims:
         raise AnswerResponseError(AnswerResponseFailure.TOO_MANY_CLAIMS)
     by_id = {item.citation_id: item for item in bindings}

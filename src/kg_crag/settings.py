@@ -41,6 +41,7 @@ class Settings(BaseSettings):
         default=None, pattern=r"^[a-z][a-z0-9_]{1,47}$"
     )
     library_data_root: str = "data/workbench"
+    library_catalog_cache_seconds: float = Field(default=2.0, ge=0, le=30)
     library_storage_limit_bytes: int = Field(default=4_294_967_296, gt=0, le=4_294_967_296)
     library_build_timeout_seconds: int = Field(default=1800, gt=0, le=3600)
     conversation_max_sessions: int = Field(default=30, ge=1, le=50)
