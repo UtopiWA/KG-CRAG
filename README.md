@@ -25,6 +25,8 @@ python -m venv .venv
 
 ## 文档入口
 
+文献详情支持单篇删除及后台同步索引，历史回答保留，原文引用失效时明确提示；后台原稿和缓存继续保留。操作边界见[工作台手册](docs/application.md)。
+
 | 主题 | 文档 |
 |---|---|
 | 本地与 Compose 运行、PDF 文献库 | [工作台手册](docs/application.md) |

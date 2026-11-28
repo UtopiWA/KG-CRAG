@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { uploadPdf } from './library.ts'
+import { deleteDocument, uploadPdf } from './library.ts'
 import type { UploadProgress } from './library.ts'
 
 class Transfer {
@@ -19,6 +19,17 @@ class Transfer {
   setRequestHeader(name: string, value: string) { assert.equal(name, 'Content-Type'); assert.equal(value, 'application/pdf') }
   send(_file: File) {}
 }
+
+test('删除使用后台任务接口，保留受控文献编号', async context => {
+  const previous = globalThis.fetch
+  context.after(() => { globalThis.fetch = previous })
+  globalThis.fetch = async (input, options) => {
+    assert.equal(String(input), '/v1/library/documents/by-id?paper_id=arxiv%3A2311.12983')
+    assert.equal(options?.method, 'DELETE')
+    return new Response(JSON.stringify({build_id:'job', operation:'delete', stage:'queued'}), {status:202})
+  }
+  assert.equal((await deleteDocument('arxiv:2311.12983')).operation, 'delete')
+})
 
 test('异步上传显示字节进度和校验阶段，收到服务结果后完成', async context => {
   const previous = globalThis.XMLHttpRequest

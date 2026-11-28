@@ -5,7 +5,7 @@ import { getDocument as openPdf, GlobalWorkerOptions, TextLayer } from 'pdfjs-di
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import 'pdfjs-dist/web/pdf_viewer.css'
-import { getDocument, pdfUrl } from './library'
+import { pdfUrl } from './library'
 import type { ReaderTarget } from './reading'
 import { matchingTextSpans } from './reading'
 
@@ -172,12 +172,19 @@ watch([page, scale], () => {
 
 onMounted(async () => {
   document.addEventListener('fullscreenchange', syncFullscreen)
-  void getDocument(props.target.paperId).then(item => {
-    if (destroyed) return
-    title.value = item.title
-    document.title = `${item.title} · PDF 阅读`
-  }).catch(() => {})
   try {
+    const availability = await fetch('/v1/library/documents/by-id?' + new URLSearchParams({ paper_id: props.target.paperId }))
+    if (destroyed) return
+    if (availability.status === 410) {
+      status.value = ''
+      error.value = '该文献已删除，引用已失效。历史回答仍然保留。'
+      return
+    }
+    if (availability.ok) {
+      const item = await availability.json()
+      title.value = item.title
+      document.title = `${item.title} · PDF 阅读`
+    }
     documentTask = openPdf({
       url: pdfUrl(props.target.paperId), isEvalSupported: false, useSystemFonts: true, maxImageSize: 16_777_216,
     })
@@ -188,10 +195,10 @@ onMounted(async () => {
     if (!pageUnavailable.value) goTo(props.target.page ?? 1)
     await nextTick()
     if (rendering === 0) await renderPage()
-  } catch {
+  } catch (cause) {
     if (!destroyed) {
       status.value = ''
-      error.value = '找不到已校验的本地 PDF，或文件暂时无法读取。'
+      error.value = (cause as {status?:number} | undefined)?.status === 410 ? '该文献已删除，引用已失效。历史回答仍然保留。' : '找不到已校验的本地 PDF，或文件暂时无法读取。'
     }
   }
 })

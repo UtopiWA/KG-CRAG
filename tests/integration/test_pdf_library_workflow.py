@@ -19,10 +19,11 @@ from qdrant_client import AsyncQdrantClient
 
 from kg_crag.api.app import create_app
 from kg_crag.application import library_index, live
-from kg_crag.application.library import LibraryOverview, LibraryService
+from kg_crag.application.library import ActiveIndex, LibraryOverview, LibraryService
 from kg_crag.application.library_index import LibrarySnapshot
-from kg_crag.application.services import build_default_application_service
+from kg_crag.application.services import ApplicationServiceError, build_default_application_service
 from kg_crag.ingestion.raw import RawPaperInput
+from kg_crag.models import ApplicationErrorCode
 from kg_crag.models.library import BuildStage, LibraryBuild
 from kg_crag.providers import EmbeddingService
 from kg_crag.retrieval import DenseRAGConfig
@@ -119,6 +120,103 @@ def _await_build(client: TestClient, paper_id: str) -> dict[str, str]:
             return job
         time.sleep(0.025)
     raise AssertionError("build did not finish")
+
+
+def _await_delete(client: TestClient, paper_id: str) -> dict[str, str]:
+    response = client.delete(f"{LIBRARY}/documents/by-id", params={"paper_id": paper_id})
+    assert response.status_code == 202, response.text
+    for _ in range(160):
+        job = client.get(f"{LIBRARY}/builds/{response.json()['build_id']}").json()
+        if job["stage"] in {"ready", "failed", "interrupted"}:
+            assert job["operation"] == "delete"
+            return job
+        time.sleep(0.025)
+    raise AssertionError("delete did not finish")
+
+
+def test_delete_unindexed_document_and_restore_upload(tmp_path: Path) -> None:
+    library = _library(tmp_path)
+    app = create_app(settings=library.settings, service=library.application, library=library)
+    data = _pdf("Delete a document", "restore marker")
+    with TestClient(app) as client:
+        paper = _upload(client, data)
+        pdf = library._input(paper).pdf_path
+        job = _await_delete(client, paper)
+        assert job["stage"] == "ready"
+        assert pdf.read_bytes() == data
+        assert client.get(f"{LIBRARY}/documents").json()["total"] == 0
+        assert (
+            client.get(f"{LIBRARY}/documents/by-id", params={"paper_id": paper}).status_code == 410
+        )
+        assert (
+            client.delete(f"{LIBRARY}/documents/by-id", params={"paper_id": paper}).status_code
+            == 410
+        )
+        assert _upload(client, data) == paper
+        restored = client.get(f"{LIBRARY}/documents/by-id", params={"paper_id": paper}).json()
+        assert not restored["indexed"] and restored["pdf_available"]
+
+
+async def test_delete_cancellation_releases_task_without_hiding_document(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    library = _library(tmp_path, live_enabled=True)
+
+    async def stream() -> AsyncIterator[bytes]:
+        yield _pdf("Cancellation", "cancel marker")
+
+    document = await library.upload(stream(), "cancel.pdf")
+    base = LibrarySnapshot(
+        snapshot_id="a" * 64,
+        dense_prefix="papers",
+        sparse_root="sparse",
+        sparse_version="b" * 64,
+        versions={document.paper_id: "c" * 64},
+    )
+    monkeypatch.setattr(library, "_current", lambda: base)
+    started = asyncio.Event()
+
+    async def remove(
+        paper_id: str, base: LibrarySnapshot, stage: Callable[[BuildStage], None]
+    ) -> LibrarySnapshot:
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(library.indexer, "remove", remove)
+    job = await library.delete_document(document.paper_id)
+    await started.wait()
+    with pytest.raises(ApplicationServiceError) as captured:
+        await library.delete_document(document.paper_id)
+    assert captured.value.status_code == 409
+    await library.shutdown()
+    assert library.build_details(job.build_id).stage == "interrupted"
+    assert (await library.document(document.paper_id)).pdf_available
+    assert not library._deleted()
+
+
+async def test_deleted_sources_cannot_return_through_startup_fallback(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    library = _library(tmp_path, live_enabled=True)
+    snapshot = LibrarySnapshot(
+        snapshot_id="a" * 64,
+        dense_prefix="papers",
+        sparse_root="sparse",
+        sparse_version="b" * 64,
+        versions={},
+    )
+    monkeypatch.setattr(library, "_active", lambda: ActiveIndex(current=snapshot))
+    library._set_deleted("deleted-paper", True)
+
+    async def unavailable(active: ActiveIndex, *, persist: bool = False) -> None:
+        raise ApplicationServiceError(
+            ApplicationErrorCode.DEPENDENCY_UNAVAILABLE, "offline", status_code=503
+        )
+
+    monkeypatch.setattr(library, "_load_active", unavailable)
+    await library.start()
+    assert library.application.live_query is None
 
 
 def test_pdf_upload_duplicate_invalid_and_range(tmp_path: Path) -> None:
@@ -282,7 +380,8 @@ def test_pdf_candidate_does_not_change_live_until_activated(
         assert library.application.live_query is not original_live
         indexed = client.get(f"{LIBRARY}/documents").json()["items"][0]
         assert indexed["indexed"] and indexed["searchable"]
-        second = _upload(client, _pdf("Second paper", "second marker"))
+        second_pdf = _pdf("Second paper", "second marker")
+        second = _upload(client, second_pdf)
         normal_build = library.indexer.build
 
         async def failed_build(
@@ -317,3 +416,97 @@ def test_pdf_candidate_does_not_change_live_until_activated(
     )
     with TestClient(restarted_app) as client:
         assert client.get(f"{LIBRARY}/documents").json()["active_snapshot"] == snapshot
+        assert (
+            client.delete(
+                f"{LIBRARY}/documents/by-id",
+                params={"paper_id": first},
+                headers={"Origin": "https://example.com"},
+            ).status_code
+            == 403
+        )
+        original_remove = restarted.indexer.remove
+
+        async def failed_remove(
+            paper_id: str, base: LibrarySnapshot, stage: Callable[[BuildStage], None]
+        ) -> LibrarySnapshot:
+            raise OSError("offline deletion failure")
+
+        monkeypatch.setattr(restarted.indexer, "remove", failed_remove)
+        assert _await_delete(client, first)["stage"] == "failed"
+        assert (
+            client.get(f"{LIBRARY}/documents/by-id/pdf", params={"paper_id": first}).status_code
+            == 200
+        )
+        assert client.get(f"{LIBRARY}/documents").json()["active_snapshot"] == snapshot
+
+        async def unchanged_remove(
+            paper_id: str, base: LibrarySnapshot, stage: Callable[[BuildStage], None]
+        ) -> LibrarySnapshot:
+            return base
+
+        monkeypatch.setattr(restarted.indexer, "remove", unchanged_remove)
+        assert _await_delete(client, first)["stage"] == "failed"
+        assert not restarted._deleted()
+        monkeypatch.setattr(restarted.indexer, "remove", original_remove)
+
+        # 未入索引的删除不动现有快照，重复上传恢复文献后再建库。
+        assert _await_delete(client, second)["stage"] == "ready"
+        assert client.get(f"{LIBRARY}/documents").json()["active_snapshot"] == snapshot
+        assert (
+            client.get(f"{LIBRARY}/documents/by-id/pdf", params={"paper_id": second}).status_code
+            == 410
+        )
+        assert _upload(client, second_pdf) == second
+        combined = _await_build(client, second)
+        assert (
+            client.post(
+                f"{LIBRARY}/snapshots/{combined['candidate_snapshot']}/activate"
+            ).status_code
+            == 200
+        )
+        deletion = _await_delete(client, first)
+        assert deletion["stage"] == "ready", deletion
+        current = restarted._current()
+        assert current and set(current.versions) == {second}
+        assert (
+            live.indexed_paper_versions(
+                tmp_path / current.sparse_root / current.sparse_version / "index.sqlite3"
+            )
+            == current.versions
+        )
+        assert (
+            client.post(
+                f"{LIBRARY}/snapshots/{combined['candidate_snapshot']}/activate"
+            ).status_code
+            == 409
+        )
+        for suffix in ("", "/pdf", "/tables"):
+            assert (
+                client.get(
+                    f"{LIBRARY}/documents/by-id{suffix}", params={"paper_id": first}
+                ).status_code
+                == 410
+            )
+        assert (
+            client.post(
+                f"{LIBRARY}/documents/by-id/locate",
+                json={"paper_id": first, "page": 1, "quote": "deleted quote"},
+            ).status_code
+            == 410
+        )
+        empty = _await_delete(client, second)
+        assert empty["stage"] == "ready", empty
+        assert restarted._current() and restarted._current().versions == {}
+        assert client.get(f"{LIBRARY}/documents").json()["total"] == 0
+
+    empty_library = LibraryService(tmp_path, library.settings, library.application)
+    empty_app = create_app(
+        settings=library.settings, service=library.application, library=empty_library
+    )
+    with TestClient(empty_app) as client:
+        assert client.get(f"{LIBRARY}/documents").json()["total"] == 0
+        assert empty_library._current() and empty_library._current().versions == {}
+        assert (
+            client.get(f"{LIBRARY}/documents/by-id/pdf", params={"paper_id": first}).status_code
+            == 410
+        )

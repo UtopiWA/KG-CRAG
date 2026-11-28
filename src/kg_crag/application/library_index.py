@@ -161,6 +161,29 @@ class LibraryIndexer:
         deadline = time.monotonic() + self.settings.library_build_timeout_seconds
         stage("parsing")
         papers = await asyncio.to_thread(self._parse, raw_papers, base)
+        return await self._build_processed(papers, base, stage, deadline)
+
+    async def remove(
+        self, paper_id: str, base: LibrarySnapshot, stage: Callable[[BuildStage], None]
+    ) -> LibrarySnapshot:
+        config = load_ingestion_config(self.workspace / self.settings.live_workflow_config_path)
+        papers = await asyncio.to_thread(
+            discover_processed, self.workspace / config.paths.processed_root, versions=base.versions
+        )
+        if len(papers) != len(base.versions) or _snapshot(papers) != base.snapshot_id:
+            raise ValueError("active processed artifacts do not match the index")
+        remaining = [paper for paper in papers if paper.paper_id != paper_id]
+        return await self._build_processed(
+            remaining, base, stage, time.monotonic() + self.settings.library_build_timeout_seconds
+        )
+
+    async def _build_processed(
+        self,
+        papers: list[ProcessedPaper],
+        base: LibrarySnapshot | None,
+        stage: Callable[[BuildStage], None],
+        deadline: float,
+    ) -> LibrarySnapshot:
         snapshot = await asyncio.to_thread(_snapshot, papers)
         config = load_hybrid_retrieval_config(
             self.workspace / self.settings.live_retrieval_config_path

@@ -29,6 +29,7 @@ export interface LibraryPage {
 export interface Build {
   build_id: string
   paper_id: string
+  operation?: 'build' | 'delete'
   stage: Stage
   candidate_snapshot: string | null
   retryable: boolean
@@ -85,6 +86,10 @@ export function createBuild(paperId: string) {
 
 export function loadBuild(buildId: string) {
   return apiRequest<Build>(`${base}/builds/${encodeURIComponent(buildId)}`, {}, 8000)
+}
+
+export function deleteDocument(paperId: string) {
+  return apiRequest<Build>(`${base}/documents/by-id?${fileQuery(paperId)}`, { method: 'DELETE' })
 }
 
 export function activateSnapshot(snapshotId: string) {

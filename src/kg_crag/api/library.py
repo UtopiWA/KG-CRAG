@@ -50,6 +50,11 @@ def create_library_router(library: LibraryService) -> APIRouter:
     async def document(paper_id: PaperKey) -> LibraryDocument:
         return await library.document(paper_id)
 
+    @router.delete("/documents/by-id", status_code=202)
+    async def delete_document(paper_id: PaperKey, request: Request) -> LibraryBuild:
+        require_same_origin(request)
+        return await library.delete_document(paper_id)
+
     @router.get("/documents/by-id/pdf", response_class=FileResponse)
     async def pdf(paper_id: PaperKey) -> FileResponse:
         path = await library.pdf(paper_id)

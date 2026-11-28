@@ -14,6 +14,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 
 import pymupdf
 from pydantic import Field
@@ -84,14 +85,43 @@ class LibraryService:
         self._catalog_lock = asyncio.Lock()
         self._catalog: tuple[float, object, LibraryOverview] | None = None
         self._catalog_generation = 0
+        self._deleted_lock = Lock()
 
     def _invalidate_catalog(self) -> None:
         self._catalog_generation += 1
         self._catalog = None
 
+    def _deleted(self) -> set[str]:
+        path = self.root / "deleted.json"
+        if not path.is_file():
+            return set()
+        values = json.loads(path.read_bytes())
+        if (
+            not isinstance(values, list)
+            or len(values) > 200
+            or any(not isinstance(v, str) for v in values)
+        ):
+            raise ValueError("invalid deleted document registry")
+        return set(values)
+
+    def _set_deleted(self, paper_id: str, deleted: bool) -> None:
+        with self._deleted_lock:
+            values = self._deleted()
+            if deleted:
+                values.add(paper_id)
+            else:
+                values.discard(paper_id)
+            atomic_write(self.root / "deleted.json", json.dumps(sorted(values)).encode())
+        self._invalidate_catalog()
+
+    def _check_deleted(self, paper_id: str) -> None:
+        if paper_id in self._deleted():
+            raise _error(ApplicationErrorCode.NOT_FOUND, "该文献已删除，引用已失效。", 410)
+
     def _catalog_key(self) -> object:
         paths = [
             self.root / "active.json",
+            self.root / "deleted.json",
             self.workspace / self.settings.live_workflow_config_path,
             self.workspace / self.settings.live_retrieval_config_path,
         ]
@@ -194,9 +224,16 @@ class LibraryService:
                 )
             )
         latest_jobs: dict[str, LibraryBuild] = {}
+        cleared_jobs: set[str] = set()
         for job in self._jobs():
+            if job.paper_id in latest_jobs or job.paper_id in cleared_jobs:
+                continue
+            if job.operation == "delete" and job.stage == "ready":
+                cleared_jobs.add(job.paper_id)
+                continue
             latest_jobs.setdefault(job.paper_id, job)
         versions = current.versions if current else {}
+        deleted = self._deleted()
         items = [
             item.model_copy(
                 update={
@@ -211,7 +248,7 @@ class LibraryService:
                 }
             )
             for item in sorted(
-                documents,
+                [item for item in documents if item.paper_id not in deleted],
                 key=lambda item: (
                     item.paper_id not in versions,
                     item.source != "upload",
@@ -234,6 +271,7 @@ class LibraryService:
         )
 
     def _input(self, paper_id: str) -> RawPaperInput:
+        self._check_deleted(paper_id)
         for record in self._upload_records():
             if record.document.paper_id != paper_id:
                 continue
@@ -266,6 +304,7 @@ class LibraryService:
         raise _error(ApplicationErrorCode.NOT_FOUND, "找不到已校验的 PDF 原文。", 404)
 
     async def document(self, paper_id: str) -> LibraryDocument:
+        self._check_deleted(paper_id)
         overview = await self._catalog_overview()
         for item in overview.documents:
             if item.paper_id == paper_id:
@@ -299,6 +338,10 @@ class LibraryService:
             (item[0] for item in legacy.values() if item[2] == digest), None
         )
         if duplicate:
+            if duplicate.paper_id in self._deleted():
+                if self._build is not None and not self._build.done():
+                    raise _error(ApplicationErrorCode.CONFLICT, "文献任务完成后才能重新上传。", 409)
+                self._set_deleted(duplicate.paper_id, False)
             return duplicate
         try:
             # 字节输入避免损坏 PDF 在 Windows 解析失败时留下打开的文件句柄。
@@ -383,7 +426,9 @@ class LibraryService:
                     job.model_copy(
                         update={
                             "stage": "interrupted",
-                            "message": "上次构建已中断。",
+                            "message": "上次删除已中断。"
+                            if job.operation == "delete"
+                            else "上次构建已中断。",
                             "retryable": True,
                         }
                     )
@@ -394,12 +439,18 @@ class LibraryService:
                 await self._load_active(active)
                 return
             except ApplicationServiceError:
+                if self._deleted():
+                    # 已删除来源不能因启动降级重新进入基线运行时。
+                    await self.application.shutdown()
+                    self.application.live_query = None
+                    return
                 if active.previous is None:
                     return
-            with suppress(ApplicationServiceError):
-                await self._load_active(
-                    ActiveIndex(current=active.previous, previous=active.current), persist=True
-                )
+            if not (set(active.previous.versions) & self._deleted()):
+                with suppress(ApplicationServiceError):
+                    await self._load_active(
+                        ActiveIndex(current=active.previous, previous=active.current), persist=True
+                    )
 
     async def shutdown(self) -> None:
         if self._build is not None and not self._build.done():
@@ -420,7 +471,7 @@ class LibraryService:
             jobs = self._jobs()
             for job in jobs:
                 if job.stage not in _TERMINAL:
-                    if job.paper_id == paper_id:
+                    if job.paper_id == paper_id and job.operation == "build":
                         return job
                     raise _error(
                         ApplicationErrorCode.CONFLICT, "已有构建正在运行。", 409, retryable=True
@@ -438,6 +489,7 @@ class LibraryService:
                     job
                     for job in jobs
                     if job.stage == "ready"
+                    and job.operation == "build"
                     and job.base_snapshot == base_id
                     and job.candidate_snapshot != base_id
                     and job.configuration_hash == configuration_hash
@@ -461,6 +513,95 @@ class LibraryService:
             self._write_job(job)
             self._build = asyncio.create_task(self._run_job(job, raw, base))
             return job
+
+    async def delete_document(self, paper_id: str) -> LibraryBuild:
+        async with self._changes:
+            if self._build is not None and not self._build.done():
+                raise _error(ApplicationErrorCode.CONFLICT, "已有文献处理任务，请等待完成。", 409)
+            await self.document(paper_id)
+            try:
+                base = await asyncio.to_thread(self._current)
+            except (KGCRAGError, OSError, ValueError, KeyError, sqlite3.Error) as exc:
+                raise _error(
+                    ApplicationErrorCode.DEPENDENCY_UNAVAILABLE,
+                    "当前索引无法校验，删除尚未执行。",
+                    503,
+                ) from exc
+            if base and paper_id in base.versions and not self.settings.enable_live_query:
+                raise _error(
+                    ApplicationErrorCode.DEPENDENCY_UNAVAILABLE,
+                    "请启用实时模式以同步检索索引。",
+                    503,
+                )
+            job = LibraryBuild(
+                build_id=uuid.uuid4().hex,
+                paper_id=paper_id,
+                operation="delete",
+                stage="queued",
+                created_at=datetime.now(UTC),
+                base_snapshot=base.snapshot_id if base else None,
+                configuration_hash=self.indexer.configuration_hash(),
+            )
+            self._write_job(job)
+            self._build = asyncio.create_task(self._run_delete(job, base))
+            return job
+
+    async def _run_delete(self, job: LibraryBuild, base: LibrarySnapshot | None) -> None:
+        def advance(stage: BuildStage) -> None:
+            if stage != "ready":
+                self._space_check()
+            self._write_job(job.model_copy(update={"stage": stage}))
+
+        try:
+            if base and job.paper_id in base.versions:
+                candidate = await self.indexer.remove(job.paper_id, base, advance)
+                expected = {
+                    paper: version
+                    for paper, version in base.versions.items()
+                    if paper != job.paper_id
+                }
+                if candidate.versions != expected:
+                    raise ValueError("deletion candidate does not preserve the remaining corpus")
+                async with self._changes:
+                    if (
+                        self._current() != base
+                        or self.indexer.configuration_hash() != job.configuration_hash
+                    ):
+                        raise ValueError("index changed during deletion")
+                    if set(candidate.versions) & self._deleted():
+                        raise ValueError("candidate contains deleted documents")
+                    atomic_write(
+                        self.root / "snapshots" / f"{candidate.snapshot_id}.json",
+                        stable_json_bytes(candidate),
+                    )
+                    await self._load_active(
+                        ActiveIndex(current=candidate, previous=base), persist=True
+                    )
+                    self._set_deleted(job.paper_id, True)
+            else:
+                self._set_deleted(job.paper_id, True)
+            advance("ready")
+        except asyncio.CancelledError:
+            self._write_job(
+                job.model_copy(
+                    update={
+                        "stage": "interrupted",
+                        "message": "删除已中断，可重试。",
+                        "retryable": True,
+                    }
+                )
+            )
+            raise
+        except Exception:
+            self._write_job(
+                job.model_copy(
+                    update={
+                        "stage": "failed",
+                        "message": "删除未完成，请检查索引依赖并重试。",
+                        "retryable": True,
+                    }
+                )
+            )
 
     async def _run_job(
         self,
@@ -527,6 +668,8 @@ class LibraryService:
             )
 
     async def _load_active(self, active: ActiveIndex, *, persist: bool = False) -> None:
+        if set(active.current.versions) & self._deleted():
+            raise _error(ApplicationErrorCode.CONFLICT, "此索引包含已删除的文献，不能恢复。", 409)
         candidate = build_live_query_service(
             active.current.settings_for(self.settings), workspace_root=self.workspace
         )

@@ -44,6 +44,7 @@ class LibraryBuildRequest(StrictModel):
 class LibraryBuild(StrictModel):
     build_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     paper_id: str
+    operation: Literal["build", "delete"] = "build"
     stage: BuildStage
     created_at: datetime
     configuration_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ArrowLeft, ArrowRight, BookOpenText, FileText, UploadCloud } from 'lucide-vue-next'
+import { ArrowLeft, ArrowRight, BookOpenText, FileText, Trash2, UploadCloud } from 'lucide-vue-next'
 import { RequestError } from './api'
-import { activateSnapshot, createBuild, getDocument, listDocuments, loadBuild, stageLabel, uploadPdf } from './library'
+import { activateSnapshot, createBuild, deleteDocument, getDocument, listDocuments, loadBuild, stageLabel, uploadPdf } from './library'
 import type { Build, LibraryDocument, LibraryPage, UploadProgress } from './library'
 import { libraryPageCount, libraryPageOffset, libraryPageSize, parseLibraryPage } from './pagination'
 import { readerHref } from './reading'
@@ -16,6 +16,7 @@ const pageInput = ref('1')
 const pageInputError = ref(false)
 const loading = ref(true)
 const busy = ref(false)
+const deletingDocument = ref(false)
 const uploadState = ref<UploadProgress>()
 const uploadName = ref('')
 const error = ref('')
@@ -92,10 +93,22 @@ async function observe(buildId: string, version: number) {
     const result = await loadBuild(buildId)
     if (version !== selection) return
     build.value = result
+    if (result.operation === 'delete' && result.stage === 'ready') {
+      selected.value = undefined
+      build.value = undefined
+      await refresh()
+      emit('activated')
+      return
+    }
     if (inProgress.value) polling = setTimeout(() => void observe(buildId, version), 1500)
     else await refresh()
   } catch (cause) {
-    if (version === selection) showError(cause)
+    if (version === selection) {
+      showError(cause)
+      if (build.value?.operation === 'delete' && inProgress.value) {
+        polling = setTimeout(() => void observe(buildId, version), 3000)
+      }
+    }
   }
 }
 
@@ -170,6 +183,23 @@ async function activate(snapshot: string) {
   }
 }
 
+async function removeSelected() {
+  const document = selected.value
+  if (!document || busy.value || inProgress.value) return
+  if (!window.confirm(`删除“${document.title}”？文献将退出文献库和检索；历史回答保留，其中的原文引用将失效。`)) return
+  const version = selection
+  deletingDocument.value = true
+  busy.value = true
+  error.value = ''
+  try {
+    const result = await deleteDocument(document.paper_id)
+    if (version !== selection) return
+    build.value = result
+    await observe(result.build_id, version)
+  } catch (cause) { showError(cause) }
+  finally { busy.value = false; deletingDocument.value = false }
+}
+
 onMounted(refresh)
 onBeforeUnmount(() => {
   pageRequest++
@@ -183,7 +213,6 @@ onBeforeUnmount(() => {
     <div class="library-heading">
       <h2 id="library-heading">文献库</h2>
       <div class="document-actions">
-        <button v-if="page?.build_enabled && page.previous_snapshot" class="secondary-button" type="button" :disabled="busy" title="整套检索索引恢复到上次启用前的版本，保留所有 PDF；不会删除单篇文献。" @click="activate(page.previous_snapshot)">回退整个索引</button>
         <input ref="fileInput" type="file" accept="application/pdf,.pdf" aria-label="选择 PDF" hidden @change="importFile" />
         <button class="primary-button" type="button" :disabled="busy" @click="fileInput?.click()"><UploadCloud :size="17" /> 上传 PDF</button>
       </div>
@@ -199,6 +228,7 @@ onBeforeUnmount(() => {
         <p v-if="loading && !page" class="muted" role="status">正在读取文献…</p>
         <p v-else-if="!page?.items.length" class="muted">暂无文献。</p>
         <button v-for="document in page?.items" :key="document.paper_id" type="button" class="document-row"
+          :disabled="deletingDocument || (build?.operation === 'delete' && inProgress)"
           :aria-pressed="selected?.paper_id === document.paper_id" @click="selectDocument(document)">
           <span class="citation-icon"><FileText :size="16" /></span>
           <div><strong>{{ document.title }}</strong><span>{{ document.source === 'upload' ? '本地上传' : '项目语料' }}</span></div>
@@ -229,11 +259,12 @@ onBeforeUnmount(() => {
             <a v-if="selected.pdf_available" class="secondary-button" :href="readerHref({ paperId: selected.paper_id })"
               target="_blank" rel="noopener noreferrer"><BookOpenText :size="16" /> 在新标签页打开 PDF</a>
             <button v-if="page?.build_enabled" type="button" class="primary-button" :disabled="busy || inProgress || !selected.pdf_available || selected.indexed"
-              @click="startBuild">{{ build?.retryable ? '重试构建' : '构建索引' }}</button>
+              @click="startBuild">{{ build?.retryable && build.operation !== 'delete' ? '重试构建' : '构建索引' }}</button>
+            <button type="button" class="secondary-button" :disabled="busy || inProgress" @click="removeSelected"><Trash2 :size="16" /> 删除文献</button>
           </div>
           <p v-if="!selected.pdf_available" class="muted">此文献没有可读取的本地原文。</p>
           <div v-if="build" class="build-state" role="status">
-            <strong>{{ build.stage === 'ready' && !selected.indexed ? '待启用' : stageLabel[build.stage] }}</strong>
+            <strong>{{ build.operation === 'delete' ? (inProgress ? '正在删除并同步索引…' : build.stage === 'ready' ? '已删除' : '删除未完成，请重试') : build.stage === 'ready' && !selected.indexed ? '待启用' : stageLabel[build.stage] }}</strong>
             <progress v-if="inProgress" aria-label="正在构建索引"></progress>
             <button v-if="page?.build_enabled && build.stage === 'ready' && build.candidate_snapshot && !selected.indexed"
               type="button" class="primary-button" :disabled="busy" @click="activate(build.candidate_snapshot)">启用新索引</button>

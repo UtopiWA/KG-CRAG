@@ -61,6 +61,15 @@
       "default": null,
       "title": "Message"
     },
+    "operation": {
+      "default": "build",
+      "enum": [
+        "build",
+        "delete"
+      ],
+      "title": "Operation",
+      "type": "string"
+    },
     "paper_id": {
       "title": "Paper Id",
       "type": "string"
