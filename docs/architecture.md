@@ -41,6 +41,8 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 `semantic-support-v3.txt` 在既有评估中判断完整对象身份，别名须由短原文支持；程序核验 ID、摘录及 direct/alias 结论。`workflow/answer.py` 区分 Web 候选、有效支持及评估失败，无有效支持不生成。`application/services.py` 从独立 Web Trace 投影补查动作、查询与覆盖数量，失败分类只输出安全标识；新增字段兼容旧会话。
 
+最终缺口由 `answering/checker.py` 的阻断性发现与有效覆盖共同计算，决策和结果共享规则，不能被旧 Web 覆盖清除。`answering/critic.py` 按 BoundEvidence 为每个引用分配原文窗口，容量不足明确核查失败；默认 `answer-critic-v6.txt`。应用以 validation_codes 和要点原因解释最终核查，保留早期搜索成功的事实。
+
 `application/local_startup.py` 为本机启动提供默认 Qdrant 复用、Compose 启动及有界就绪等待，`scripts/start_workbench.py` 仅编排。远程/自定义服务与离线模式不自动管理 Docker，原有卷保留，不自动启动 Neo4j。
 
 文献删除复用后台 jobs，`operation=delete`。`LibraryIndexer.remove` 按剩余 processed 版本生成同源 Dense/Sparse 快照（可为空），`LibraryService` 自动启用并记录 deleted.json；当前图来源随快照更新。删除标记阻止原文及定位读取、旧快照恢复，原稿和缓存不擦除。普通 UI 只有单篇删除，整体回退保留维护 API。

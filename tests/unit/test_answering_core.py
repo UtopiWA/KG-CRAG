@@ -458,14 +458,16 @@ async def test_critic_identifies_unsupported_and_rejects_unknown_ids() -> None:
         )
         == []
     )
-    await critic.evaluate(
-        question="What architecture?",
-        candidate=candidate,
-        evidence_context="evidence " * 5000,
-        facets=facets[0].description,
-        conflicts="none",
-    )
-    assert len(str(provider.calls[-1]["prompt"])) <= 10_000
+    calls = len(provider.calls)
+    with pytest.raises(ValueError, match="structured source bindings"):
+        await critic.evaluate(
+            question="What architecture?",
+            candidate=candidate,
+            evidence_context="evidence " * 5000,
+            facets=facets[0].description,
+            conflicts="none",
+        )
+    assert len(provider.calls) == calls
     provider.response = json.dumps(
         {
             "findings": [
@@ -537,6 +539,77 @@ async def test_critic_provider_failure_cannot_be_treated_as_pass() -> None:
         critic_failed=True,
     )
     assert evaluation.critic_used and not evaluation.acceptable
+
+
+async def test_critic_keeps_later_cited_source_with_long_first_source() -> None:
+    from pathlib import Path
+
+    from kg_crag.answering.context import BoundEvidence
+
+    candidate, _, bindings, facets, _ = _candidate()
+    first = bindings[0]
+    second = BoundEvidence(
+        "E2",
+        first.evidence.model_copy(update={"evidence_id": "ev-2", "source_id": "chunk-2"}),
+        first.facet_ids,
+        "The second source describes architecture with shared routines.",
+    )
+    first = BoundEvidence("E1", first.evidence, first.facet_ids, "Architecture details. " * 1000)
+    claim = candidate.claims[0].model_copy(update={"citation_ids": ["E1", "E2"]})
+    citation = candidate.citations[0].model_copy(
+        update={"citation_id": "E2", "evidence_id": "ev-2"}
+    )
+    candidate = candidate.model_copy(
+        update={"claims": [claim], "citations": [candidate.citations[0], citation]}
+    )
+    provider = MockLLMProvider('{"findings":[]}')
+    critic = SemanticCritic(
+        provider,
+        load_structured_prompt(
+            Path("prompts/answer-critic-v6.txt"),
+            placeholders={"question", "claims", "evidence_context", "facets", "conflicts"},
+        ),
+        max_prompt_chars=4000,
+        max_response_chars=2000,
+    )
+    assert (
+        await critic.evaluate(
+            question="What architecture?",
+            candidate=candidate,
+            evidence_context="unused",
+            evidence_bindings=[first, second],
+            facets=facets[0].description,
+            conflicts="none",
+        )
+        == []
+    )
+    prompt = str(provider.calls[0]["prompt"])
+    assert "[E1]" in prompt and "[E2]" in prompt
+    assert second.rendered_content in prompt
+    assert len(prompt) <= 4000
+
+    before = len(provider.calls)
+    fixed = critic.prompt.render(
+        max_chars=4000,
+        question="What architecture?",
+        evidence_context="",
+        claims=json.dumps(
+            [claim.model_dump(mode="json")], ensure_ascii=False, separators=(",", ":")
+        ),
+        facets=facets[0].description,
+        conflicts="none",
+    )
+    critic.max_prompt_chars = len(fixed) + 100
+    with pytest.raises(ValueError, match="capacity"):
+        await critic.evaluate(
+            question="What architecture?",
+            candidate=candidate,
+            evidence_context="unused",
+            evidence_bindings=[first, second],
+            facets=facets[0].description,
+            conflicts="none",
+        )
+    assert len(provider.calls) == before
 
 
 def test_decision_table_and_conservative_answer_are_bounded() -> None:

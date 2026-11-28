@@ -19,6 +19,7 @@ const reasons = {
   web_no_support: '未找到能支持所问要点的网页证据。',
   web_search_failed: '网页搜索未能完成。',
   web_evidence_assessment_failed: '网页已返回，但来源评估未能完成。',
+  answer_validation_failed: '检索找到了候选材料，但对应回答尚未通过最终核查。',
   '工作流选择的有界纠错动作': '针对证据缺口进行补查。',
 }
 const endings = {
@@ -51,6 +52,21 @@ export function failureLabel(code: string): string {
     response_too_large: '模型返回的回答超过长度上限。',
     too_many_claims: '模型返回的结论数量超过上限。',
     internal_validation: '回答未通过内部校验。',
+  }
+  return label(labels, code, '')
+}
+
+export function validationLabel(code: string): string {
+  const labels: Record<string, string> = {
+    source_mismatch: '回答引用的来源与所问对象或内容不匹配。',
+    unsupported: '引用原文未能充分支持生成的结论。',
+    wrong_attribution: '回答中的结论存在归因问题。',
+    facet_mismatch: '回答偏离了所问的对象或方面。',
+    incomplete: '回答尚未覆盖全部必需要点。',
+    critic_failed: '最终核查未能完成。',
+    abstention: '回答未从已有证据中形成所需结论。',
+    blocking_conflict: '引用证据存在尚未解决的冲突。',
+    uncited_number: '回答中的数值缺少有效引用。',
   }
   return label(labels, code, '')
 }

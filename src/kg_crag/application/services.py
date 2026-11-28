@@ -12,6 +12,7 @@ from typing import Any, Protocol
 import anyio
 
 from kg_crag import __version__
+from kg_crag.answering.checker import blocking_findings
 from kg_crag.answering.context import generation_failure_category
 from kg_crag.ingestion.config import load_ingestion_config
 from kg_crag.ingestion.pdf import PyMuPDFParser
@@ -299,6 +300,9 @@ class GroundedAnswerQueryAdapter:
             failure_category=generation_failure_category(result.trace)
             if result.stop_reason.value == "generation_failed"
             else None,
+            validation_codes=list(
+                dict.fromkeys(item.code.value for item in blocking_findings(result.evaluation))
+            ),
             runtime_identity=runtime_identity,
         )
         self._traces[result.trace_id] = TraceSummary(
@@ -369,6 +373,8 @@ class GroundedAnswerQueryAdapter:
                     reason=(
                         "blocking_conflict"
                         if conflicts_by_facet[requirement.facet_id]
+                        else "answer_validation_failed"
+                        if requirement.facet_id in missing and blocking_findings(result.evaluation)
                         else "external_coverage"
                         if external_evidence_by_facet[requirement.facet_id]
                         and requirement.facet_id not in missing

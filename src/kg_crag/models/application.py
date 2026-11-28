@@ -159,6 +159,7 @@ class QueryResponse(StrictModel):
     budget: ApplicationBudgetSummary = Field(default_factory=ApplicationBudgetSummary)
     stop_reason: str = Field(min_length=1, max_length=200)
     failure_category: str | None = Field(default=None, max_length=64)
+    validation_codes: list[str] = Field(default_factory=list, max_length=16)
     runtime_identity: RuntimeIdentitySummary | None = None
     replay_fixture_version: str | None = Field(default=None, max_length=64)
     replay_notice: str | None = Field(default=None, max_length=300)

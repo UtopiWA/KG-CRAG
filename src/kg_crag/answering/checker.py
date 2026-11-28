@@ -148,3 +148,40 @@ def merge_critic_findings(
         acceptable=acceptable,
         critic_used=True,
     )
+
+
+def blocking_findings(evaluation: AnswerEvaluation | None) -> list[AnswerFinding]:
+    if evaluation is None:
+        return []
+    return [
+        finding
+        for finding in evaluation.findings
+        if finding.severity is FindingSeverity.ERROR
+        or finding.code
+        in {
+            AnswerCheckCode.UNSUPPORTED,
+            AnswerCheckCode.WRONG_ATTRIBUTION,
+            AnswerCheckCode.CRITIC_FAILED,
+        }
+    ]
+
+
+def validation_gap_facets(
+    candidate: GroundedAnswerCandidate | None, evaluation: AnswerEvaluation | None
+) -> set[str]:
+    """最终阻断性发现恢复要点缺口，支持通过结论或引用定位。"""
+
+    claims = candidate.claims if candidate else []
+    candidate_facets = {value for claim in claims for value in claim.facet_ids}
+    missing: set[str] = set()
+    for finding in blocking_findings(evaluation):
+        affected = set(finding.facet_ids)
+        for claim in claims:
+            if claim.claim_id in finding.claim_ids or set(claim.citation_ids) & set(
+                finding.citation_ids
+            ):
+                affected.update(claim.facet_ids)
+        if not affected and finding.code is not AnswerCheckCode.INCOMPLETE:
+            affected = candidate_facets
+        missing.update(affected)
+    return missing

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Citation } from './api.ts'
-import { endingLabel, failureLabel, reasonLabel, sourceLabel, statusLabel } from './diagnostics.ts'
+import { endingLabel, failureLabel, reasonLabel, sourceLabel, statusLabel, validationLabel } from './diagnostics.ts'
 import { answerParts, citationGroups, citationHref, citationPosition, readerHref, readerTarget, matchingTextSpans } from './reading.ts'
 
 const paper: Citation = {
@@ -121,4 +121,7 @@ test('网页补证与生成错误使用安全中文分类，未知信息不展�
   assert.ok(failureLabel('provider_request').includes('服务'))
   assert.ok(failureLabel('unsupported_facet_binding').includes('要点'))
   assert.equal(failureLabel('<private response>'), '')
+  assert.ok(validationLabel('source_mismatch').includes('不匹配'))
+  assert.ok(reasonLabel('answer_validation_failed').includes('最终核查'))
+  assert.equal(validationLabel('<private critic reason>'), '')
 })

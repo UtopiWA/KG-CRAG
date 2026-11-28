@@ -611,6 +611,14 @@
           "minLength": 1,
           "title": "Trace Id",
           "type": "string"
+        },
+        "validation_codes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Validation Codes",
+          "type": "array"
         }
       },
       "required": [

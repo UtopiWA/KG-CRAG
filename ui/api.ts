@@ -53,6 +53,7 @@ export interface QueryResult {
   }
   stop_reason: string
   failure_category?: string | null
+  validation_codes?: string[]
 }
 
 export interface Readiness {

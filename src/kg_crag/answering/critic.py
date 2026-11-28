@@ -6,10 +6,51 @@ import json
 
 from pydantic import Field, ValidationError
 
+from kg_crag.answering.context import BoundEvidence
 from kg_crag.answering.prompt import StructuredPrompt
 from kg_crag.models import AnswerFinding, GroundedAnswerCandidate
 from kg_crag.models.domain import StrictModel
 from kg_crag.providers import LLMProvider
+from kg_crag.retrieval.context_windows import query_windows
+
+
+def _source_context(
+    candidate: GroundedAnswerCandidate,
+    bindings: list[BoundEvidence],
+    question: str,
+    limit: int,
+) -> str:
+    """均分引用来源的正文额度，不能让前一来源挤掉后续引用。"""
+
+    by_id = {binding.citation_id: binding for binding in bindings}
+    blocks: list[tuple[str, BoundEvidence]] = []
+    for citation in candidate.citations:
+        binding = by_id.get(citation.citation_id)
+        if binding is None or binding.evidence.evidence_id != citation.evidence_id:
+            raise ValueError("critic is missing a cited source binding")
+        item = binding.evidence
+        title = json.dumps(str(item.metadata.get("title", ""))[:300], ensure_ascii=False)
+        source = str(item.location.url) if item.external else item.paper_id or item.source_id
+        header = (
+            f"[{binding.citation_id}] title={title} source={source} page={item.location.page}\n"
+        )
+        blocks.append((header, binding))
+    if not blocks:
+        return ""
+    free = limit - sum(len(header) for header, _ in blocks) - 2 * (len(blocks) - 1)
+    per_source = free // len(blocks)
+    if per_source < 120:
+        raise ValueError("critic capacity cannot fit all cited sources")
+    packed: list[str] = []
+    for header, binding in blocks:
+        claims = "\n".join(
+            claim.text for claim in candidate.claims if binding.citation_id in claim.citation_ids
+        )
+        content = query_windows(binding.rendered_content, question + "\n" + claims, per_source)
+        if not content.strip():
+            raise ValueError("critic cited source has no readable text")
+        packed.append(header + content)
+    return "\n\n".join(packed)
 
 
 class _CriticPayload(StrictModel):
@@ -38,6 +79,7 @@ class SemanticCritic:
         evidence_context: str,
         facets: str,
         conflicts: str,
+        evidence_bindings: list[BoundEvidence] | None = None,
     ) -> list[AnswerFinding]:
         values = {
             "question": question,
@@ -49,17 +91,22 @@ class SemanticCritic:
             "facets": facets,
             "conflicts": conflicts,
         }
-        # max_prompt_chars 是整个 Prompt 的硬上限。先为模板、问题和结论预留
-        # 空间，再截取 Evidence，避免较长证据包在调用 Critic 前必然失败。
+        # 为完整指令与结论预留后，按每个结构化引用分配原文窗口。
         fixed = self.prompt.render(
             max_chars=self.max_prompt_chars,
             evidence_context="",
             **values,
         )
         remaining = self.max_prompt_chars - len(fixed)
+        if evidence_bindings is not None:
+            context = _source_context(candidate, evidence_bindings, question, remaining)
+        elif len(evidence_context) <= remaining:
+            context = evidence_context
+        else:
+            raise ValueError("critic capacity requires structured source bindings")
         rendered = self.prompt.render(
             max_chars=self.max_prompt_chars,
-            evidence_context=evidence_context[:remaining],
+            evidence_context=context,
             **values,
         )
         raw = await self.provider.generate(rendered, temperature=0.0)

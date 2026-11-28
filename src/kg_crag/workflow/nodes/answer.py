@@ -7,7 +7,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from kg_crag.answering.budget import AnswerBudgetManager, over_budget_dimensions
-from kg_crag.answering.checker import deterministic_check, merge_critic_findings
+from kg_crag.answering.checker import (
+    blocking_findings,
+    deterministic_check,
+    merge_critic_findings,
+    validation_gap_facets,
+)
 from kg_crag.answering.config import GroundedAnswerConfig
 from kg_crag.answering.conservative import build_conservative_candidate
 from kg_crag.answering.context import (
@@ -41,7 +46,6 @@ from kg_crag.models import (
     CorrectionRunResult,
     ErrorCode,
     ErrorDetail,
-    FindingSeverity,
     GroundedAnswerCandidate,
     GroundedAnswerResult,
     ReflectionAction,
@@ -525,6 +529,7 @@ async def check_answer_node(
                         question=state.correction.state.question,
                         candidate=state.candidate,
                         evidence_context=context_text,
+                        evidence_bindings=_bindings,
                         facets=json.dumps(
                             [
                                 {
@@ -597,6 +602,14 @@ async def check_answer_node(
     )
 
 
+def _missing_answer_facets(state: AnswerWorkflowState) -> set[str]:
+    missing = set(state.correction.stop.missing_facet_ids)
+    missing -= {item.facet_id for item in state.external_coverage if item.matched}
+    # 最终核查高于早期覆盖；先消除检索缺口，再恢复回答未通过的要点。
+    missing.update(validation_gap_facets(state.candidate, state.evaluation))
+    return missing
+
+
 def decide_answer_node(
     state: AnswerWorkflowState,
     deps: AnswerWorkflowDependencies,
@@ -604,35 +617,7 @@ def decide_answer_node(
     allow_web: bool,
     internal_can_retrieve: bool,
 ) -> AnswerWorkflowState:
-    missing = set(state.correction.stop.missing_facet_ids)
-    if state.evaluation is not None:
-        evidence_gap_codes = {
-            AnswerCheckCode.INCOMPLETE,
-            AnswerCheckCode.UNSUPPORTED,
-            AnswerCheckCode.WRONG_ATTRIBUTION,
-            AnswerCheckCode.SOURCE_MISMATCH,
-            AnswerCheckCode.FACET_MISMATCH,
-        }
-        claims_by_id = {
-            item.claim_id: set(item.facet_ids)
-            for item in (state.candidate.claims if state.candidate else [])
-        }
-        candidate_facets = {value for values in claims_by_id.values() for value in values}
-        for finding in state.evaluation.findings:
-            if finding.code not in evidence_gap_codes:
-                continue
-            missing.update(finding.facet_ids)
-            for claim_id in finding.claim_ids:
-                missing.update(claims_by_id.get(claim_id, set()))
-            if (
-                finding.code is not AnswerCheckCode.INCOMPLETE
-                and not finding.facet_ids
-                and not finding.claim_ids
-            ):
-                # 部分 Provider 能识别证据问题却省略定位 ID；此时只回退到
-                # 候选已声明的 facet，不把未作答维度无界加入 Web 查询。
-                missing.update(candidate_facets)
-    missing -= {item.facet_id for item in state.external_coverage if item.matched}
+    missing = _missing_answer_facets(state)
     decision = decide_reflection(
         internal_stop=state.correction.stop.reason,
         evaluation=state.evaluation,
@@ -667,17 +652,7 @@ def decide_answer_node(
 def _safe_candidate(state: AnswerWorkflowState) -> GroundedAnswerCandidate | None:
     if state.candidate is None or state.evaluation is None:
         return None
-    errors = [
-        finding
-        for finding in state.evaluation.findings
-        if finding.severity is FindingSeverity.ERROR
-        or finding.code
-        in {
-            AnswerCheckCode.UNSUPPORTED,
-            AnswerCheckCode.WRONG_ATTRIBUTION,
-            AnswerCheckCode.CRITIC_FAILED,
-        }
-    ]
+    errors = blocking_findings(state.evaluation)
     # 缺少某个维度不影响其他结论。无法定位的语义或验证错误则不能局部放行。
     if any(
         finding.code is AnswerCheckCode.CRITIC_FAILED
@@ -706,15 +681,7 @@ def finalize_answer_node(
     started_at: datetime,
     forced_reason: str | None = None,
 ) -> AnswerWorkflowState:
-    external_covered = {item.facet_id for item in state.external_coverage if item.matched}
-    missing = set(state.correction.stop.missing_facet_ids) - external_covered
-    if state.evaluation is not None:
-        missing.update(
-            facet_id
-            for item in state.evaluation.findings
-            if item.code is AnswerCheckCode.INCOMPLETE
-            for facet_id in item.facet_ids
-        )
+    missing = _missing_answer_facets(state)
     candidate = state.candidate
     accepted = bool(
         forced_reason is None
@@ -735,6 +702,7 @@ def finalize_answer_node(
             missing_facet_ids=sorted(missing),
             reason=reason,
             failure_category=generation_failure_category(state.trace),
+            validation_codes=[item.code.value for item in blocking_findings(state.evaluation)],
         )
         if reason == "answer_generation_failed":
             stop_reason = AnswerStopReason.GENERATION_FAILED

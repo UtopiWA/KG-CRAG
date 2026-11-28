@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ArrowUpRight, BookOpenText, FileText, Globe2, X } from 'lucide-vue-next'
 import type { QueryResult } from './api'
-import { actionLabel, budgetLimitLabel, endingLabel, failureLabel, reasonLabel, sourceLabel, statusLabel } from './diagnostics'
+import { actionLabel, budgetLimitLabel, endingLabel, failureLabel, reasonLabel, sourceLabel, statusLabel, validationLabel } from './diagnostics'
 import { citationGroups, citationHref, citationPosition } from './reading'
 
 const props = defineProps<{
@@ -82,6 +82,9 @@ function targets(ids: string[]) {
       <h3>为何结束</h3>
       <p class="diagnostic-ending">{{ endingLabel(result.stop_reason) }}</p>
       <p v-if="result.failure_category && failureLabel(result.failure_category)" class="muted">{{ failureLabel(result.failure_category) }}</p>
+      <template v-for="code in result.validation_codes ?? []" :key="code">
+        <p v-if="validationLabel(code)" class="muted">{{ validationLabel(code) }}</p>
+      </template>
       <p v-for="dimension in result.budget.exhausted_dimensions" :key="dimension" class="muted">{{ budgetLimitLabel(dimension) }}</p>
       <p class="muted">
         {{ (result.budget.elapsed_ms / 1000).toFixed(1) }} 秒 · 模型调用 {{ result.budget.model_calls }} 次

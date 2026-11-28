@@ -11,6 +11,7 @@ def build_conservative_candidate(
     missing_facet_ids: list[str],
     reason: str,
     failure_category: str | None = None,
+    validation_codes: list[str] | None = None,
     internal_evidence_count: int = 0,
     external_evidence_count: int = 0,
     budget_summary: CombinedBudgetSummary | None = None,
@@ -42,4 +43,10 @@ def build_conservative_candidate(
             notice = "回答生成失败，未能通过格式或引用校验。请重试本轮问题。"
     elif reason == "evidence_assessment_failed":
         notice = "来源评估未能完成，请稍后重试。"
+    elif validation_codes:
+        notice = (
+            "已找到相关材料，但回答的来源对应关系未通过核查，暂时无法确认结论。"
+            if "source_mismatch" in validation_codes
+            else "已找到相关材料，但生成结论未通过最终核查，暂时无法确认结论。"
+        )
     return GroundedAnswerCandidate(answer=notice, confidence=0.0)

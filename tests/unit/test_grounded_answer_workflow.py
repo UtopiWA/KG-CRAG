@@ -895,6 +895,70 @@ async def test_unsupported_web_does_not_discard_existing_internal_partial_answer
     assert result.stop_reason is AnswerStopReason.CONSERVATIVE
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        AnswerCheckCode.SOURCE_MISMATCH,
+        AnswerCheckCode.UNSUPPORTED,
+        AnswerCheckCode.WRONG_ATTRIBUTION,
+        AnswerCheckCode.FACET_MISMATCH,
+    ],
+)
+async def test_final_web_validation_gap_survives_earlier_coverage(code: AnswerCheckCode) -> None:
+    class RejectingCritic(StubCritic):
+        async def evaluate(self, **values: object) -> list[AnswerFinding]:
+            self.calls += 1
+            candidate = values["candidate"]
+            return [
+                AnswerFinding(
+                    code=code,
+                    reason="fixture mismatch",
+                    citation_ids=candidate.claims[0].citation_ids,  # type: ignore[union-attr]
+                )
+            ]
+
+    search = MockSearchProvider(
+        [
+            SearchResult(
+                provider_result_id="web-supported",
+                title="Architecture paper",
+                url="https://arxiv.org/abs/1234.5678",
+                accessed_at=datetime.now(UTC),
+                excerpt="The architecture uses a skill library.",
+                source_type=WebSourceType.ARXIV,
+                score=0.9,
+            )
+        ]
+    )
+    llm = QueueLLM([_answer_json()])
+    critic = RejectingCritic()
+    config = GroundedAnswerConfig(enabled=True, web=WebSearchConfig(enabled=True, provider="mock"))
+    result = await run_grounded_answer_workflow(
+        _correction(StopReason.INTERNAL_KNOWLEDGE_MISSING),
+        _deps(llm, config=config, search=search, critic=critic),
+        allow_web=True,
+    )
+    assert any(item.matched for item in result.external_coverage)
+    assert result.stop_reason is AnswerStopReason.CONSERVATIVE
+    assert result.missing_required_facet_ids == [_facet().facet_id]
+    assert "核查" in result.answer
+    assert len(llm.calls) == 1 and critic.calls == 1 and len(search.calls) == 1
+    final_decision = [e for e in result.trace if e.event == "reflection_decided"][-1]
+    assert final_decision.details["missing_facets"] == 1
+
+    async def execute(request: QueryRequest) -> GroundedAnswerResult:
+        return result
+
+    response = await GroundedAnswerQueryAdapter(execute).query(
+        QueryRequest(question="What architecture?", mode=ApplicationMode.LIVE),
+        request_id="check-gap",
+    )
+    assert response.validation_codes == [code.value]
+    assert response.facets[0].status.value == "missing"
+    assert response.facets[0].reason == "answer_validation_failed"
+    assert response.actions[-1].matched_facet_count == 1
+
+
 @pytest.mark.asyncio
 async def test_critic_can_trigger_exactly_one_bounded_regeneration() -> None:
     correction = _correction(StopReason.SUFFICIENT, evidence=[_evidence()])

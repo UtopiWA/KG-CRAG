@@ -103,7 +103,7 @@ grounded_answer:
   enabled: false
   prompts:
     answer_path: prompts/grounded-answer-v9.txt
-    critic_path: prompts/answer-critic-v5.txt
+    critic_path: prompts/answer-critic-v6.txt
     checker_version: answer-checker-v1
     policy_version: answer-policy-v5
   generation:
