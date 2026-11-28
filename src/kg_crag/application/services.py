@@ -14,6 +14,7 @@ import anyio
 from kg_crag import __version__
 from kg_crag.answering.checker import blocking_findings
 from kg_crag.answering.context import generation_failure_category
+from kg_crag.application.retrieval_process import project_retrieval_steps
 from kg_crag.ingestion.config import load_ingestion_config
 from kg_crag.ingestion.pdf import PyMuPDFParser
 from kg_crag.ingestion.pipeline import IngestionPipeline
@@ -295,6 +296,7 @@ class GroundedAnswerQueryAdapter:
             facets=facets,
             actions=actions,
             retrieval_path=list(dict.fromkeys(item.value for item in result.retrieval_path)),
+            retrieval_steps=project_retrieval_steps(result, correction),
             budget=budget,
             stop_reason=result.stop_reason.value,
             failure_category=generation_failure_category(result.trace)

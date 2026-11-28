@@ -583,6 +583,14 @@
           "title": "Retrieval Path",
           "type": "array"
         },
+        "retrieval_steps": {
+          "items": {
+            "$ref": "#/$defs/RetrievalStepSummary"
+          },
+          "maxItems": 21,
+          "title": "Retrieval Steps",
+          "type": "array"
+        },
         "runtime_identity": {
           "anyOf": [
             {
@@ -629,6 +637,126 @@
         "stop_reason"
       ],
       "title": "QueryResponse",
+      "type": "object"
+    },
+    "RetrievalQuerySummary": {
+      "additionalProperties": false,
+      "properties": {
+        "channel": {
+          "$ref": "#/$defs/PublicSourceType"
+        },
+        "query": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Query"
+        },
+        "result_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Result Count"
+        },
+        "status": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Status",
+          "type": "string"
+        },
+        "truncated": {
+          "default": false,
+          "title": "Truncated",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "channel",
+        "status"
+      ],
+      "title": "RetrievalQuerySummary",
+      "type": "object"
+    },
+    "RetrievalStepSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Action",
+          "type": "string"
+        },
+        "phase": {
+          "enum": [
+            "initial",
+            "supplemental"
+          ],
+          "title": "Phase",
+          "type": "string"
+        },
+        "queries": {
+          "items": {
+            "$ref": "#/$defs/RetrievalQuerySummary"
+          },
+          "maxItems": 20,
+          "title": "Queries",
+          "type": "array"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "sequence": {
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "status": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Status",
+          "type": "string"
+        },
+        "target_facet_ids": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Target Facet Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "sequence",
+        "phase",
+        "action",
+        "status"
+      ],
+      "title": "RetrievalStepSummary",
       "type": "object"
     },
     "RuntimeIdentitySummary": {

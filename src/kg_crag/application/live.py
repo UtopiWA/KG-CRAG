@@ -79,6 +79,7 @@ from kg_crag.retrieval import (
     load_hybrid_retrieval_config,
 )
 from kg_crag.retrieval.dense import DenseRetriever
+from kg_crag.retrieval.diagnostics import execution_queries, query_record
 from kg_crag.retrieval.planning import QueryPlanner
 from kg_crag.runtime import build_embedding_service, build_vector_store
 from kg_crag.settings import Settings
@@ -89,7 +90,7 @@ from kg_crag.workflow.corrective import run_corrective_workflow
 from kg_crag.workflow.nodes.answer import AnswerWorkflowDependencies
 from kg_crag.workflow.nodes.corrective import WorkflowDependencies
 from kg_crag.workflow.progress import report_query_stage
-from kg_crag.workflow.trace import append_trace
+from kg_crag.workflow.trace import append_query_trace, append_trace
 
 
 class LiveQueryRuntime:
@@ -331,6 +332,18 @@ class LiveQueryRuntime:
             for item in retrieval.evidence
         ]
         graph_count = 0
+        initial_records = [
+            query_record(
+                stage.stage,
+                (initial_queries[0] if initial_queries else question)
+                if stage.stage == "dense"
+                else (initial_queries[1] if initial_queries else question),
+                stage.status.value,
+                stage.output_candidates,
+            )
+            for stage in retrieval.stages
+            if stage.stage in {"dense", "sparse"} and stage.call_count
+        ]
         if graph_tool is not None and facets:
             graph_request = build_action_request(
                 CorrectionAction.GRAPH,
@@ -346,6 +359,7 @@ class LiveQueryRuntime:
             graph_evidence = [e for e in graph_result.evidence if e.evidence_id not in known_ids]
             graph_count = len(graph_evidence)
             initial_evidence.extend(graph_evidence)
+            initial_records.extend(execution_queries(graph_result.diagnostics))
         initial_evidence, research_details = await refine(question, initial_evidence)
         identity = build_run_identity(
             question,
@@ -391,6 +405,17 @@ class LiveQueryRuntime:
             evidence_refiner=refine if self.research_assistant is not None else None,
             semantic_assessor=semantic,
             config=config,
+        )
+        initial = initial.model_copy(
+            update={
+                "trace": append_query_trace(
+                    initial.trace,
+                    trace_id=identity.run_id,
+                    node="initial_retrieve",
+                    phase="initial",
+                    records=initial_records,
+                )
+            }
         )
         correction = await run_corrective_workflow(initial, dependencies)
         report_query_stage("answering")
@@ -712,7 +737,7 @@ async def build_live_query_runtime(
         CorrectionAction.HYBRID: HybridTool(hybrid),
         CorrectionAction.REWRITE: CompoundTool(dense),
         CorrectionAction.DECOMPOSE: CompoundTool(dense),
-        CorrectionAction.ADJUST: CompoundTool(sparse),
+        CorrectionAction.ADJUST: CompoundTool(sparse, channel="sparse"),
     }
     if graph_tool is not None:
         tools[CorrectionAction.GRAPH] = graph_tool

@@ -146,6 +146,24 @@ class RuntimeIdentitySummary(StrictModel):
     graph_version: str | None = Field(default=None, max_length=128)
 
 
+class RetrievalQuerySummary(StrictModel):
+    channel: PublicSourceType
+    query: str | None = Field(default=None, min_length=1, max_length=2000)
+    status: str = Field(min_length=1, max_length=100)
+    result_count: int | None = Field(default=None, ge=0)
+    truncated: bool = False
+
+
+class RetrievalStepSummary(StrictModel):
+    sequence: int = Field(ge=0, le=100)
+    phase: Literal["initial", "supplemental"]
+    action: str = Field(min_length=1, max_length=100)
+    status: str = Field(min_length=1, max_length=100)
+    queries: list[RetrievalQuerySummary] = Field(default_factory=list, max_length=20)
+    target_facet_ids: list[str] = Field(default_factory=list, max_length=20)
+    reason: str | None = Field(default=None, max_length=100)
+
+
 class QueryResponse(StrictModel):
     schema_version: Literal["v1"] = "v1"
     mode: ApplicationMode
@@ -156,6 +174,7 @@ class QueryResponse(StrictModel):
     facets: list[FacetSummary] = Field(default_factory=list, max_length=40)
     actions: list[ActionSummary] = Field(default_factory=list, max_length=20)
     retrieval_path: list[str] = Field(default_factory=list, max_length=10)
+    retrieval_steps: list[RetrievalStepSummary] = Field(default_factory=list, max_length=21)
     budget: ApplicationBudgetSummary = Field(default_factory=ApplicationBudgetSummary)
     stop_reason: str = Field(min_length=1, max_length=200)
     failure_category: str | None = Field(default=None, max_length=64)

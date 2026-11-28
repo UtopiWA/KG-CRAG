@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 from kg_crag.answering import build_answer_identity
 from kg_crag.answering.budget import AnswerBudgetManager
+from kg_crag.answering.checker import blocking_findings
 from kg_crag.answering.config import grounded_answer_config_hash
 from kg_crag.answering.context import AnswerResponseFailure
 from kg_crag.correction.actions import action_catalog, build_action_request
@@ -29,6 +30,7 @@ from kg_crag.models import (
     StopReason,
     StopResult,
 )
+from kg_crag.retrieval.diagnostics import execution_queries, restore_query
 from kg_crag.web import (
     TrustedSourcePolicy,
     build_external_coverage,
@@ -45,7 +47,7 @@ from kg_crag.workflow.nodes.answer import (
     generate_answer_node,
     prepare_answer_node,
 )
-from kg_crag.workflow.trace import append_trace
+from kg_crag.workflow.trace import append_query_trace, append_trace
 
 _STRUCTURE_RETRY_CONSTRAINTS = (
     "上次输出未通过结构或引用校验。只返回一个简短且合法的 JSON 对象，"
@@ -155,6 +157,34 @@ def _charge_reflection(
     return _update(state, budget=manager.ledger, remediation_used=True)
 
 
+def _planning_feedback(state: AnswerWorkflowState) -> tuple[list[str], list[str]]:
+    internal = state.correction.state
+    previous = [
+        value
+        for event in internal.trace
+        if event.event == "retrieval_query_executed"
+        and event.details.get("channel") in {"dense", "sparse"}
+        if (value := restore_query(event.details)) is not None
+    ]
+    previous.extend(
+        query
+        for action in internal.action_history
+        for query in (
+            action.request.dense_query or action.request.query,
+            action.request.sparse_query or action.request.query,
+        )
+    )
+    reasons = (
+        [f"{facet.facet_id}: {facet.reason}" for facet in internal.sufficiency.facets]
+        if internal.sufficiency
+        else []
+    )
+    reasons.extend(
+        "final_validation:" + finding.code.value for finding in blocking_findings(state.evaluation)
+    )
+    return list(dict.fromkeys(previous)), reasons
+
+
 async def _web_remediation(
     state: AnswerWorkflowState,
     deps: AnswerWorkflowDependencies,
@@ -177,19 +207,14 @@ async def _web_remediation(
     if deps.query_planner is not None:
         internal = state.correction.state
         manager = BudgetManager(internal.budget)
+        previous, reasons = _planning_feedback(state)
         queries, source = await deps.query_planner.plan(
             internal.question,
             manager,
             facets=targets,
             evidence=internal.candidates,
-            previous=[
-                q
-                for a in internal.action_history
-                for q in (
-                    a.request.dense_query or a.request.query,
-                    a.request.sparse_query or a.request.query,
-                )
-            ],
+            previous=previous,
+            gap_reasons=reasons,
         )
         query = queries.web
         stop = state.correction.stop.model_copy(update={"budget": manager.ledger})
@@ -340,19 +365,14 @@ async def _reretrieve(
         )
     if deps.query_planner is not None:
         current = state.correction.state
+        previous, reasons = _planning_feedback(state)
         queries, _source = await deps.query_planner.plan(
             current.question,
             manager,
             facets=targets,
             evidence=current.candidates,
-            previous=[
-                q
-                for a in current.action_history
-                for q in (
-                    a.request.dense_query or a.request.query,
-                    a.request.sparse_query or a.request.query,
-                )
-            ],
+            previous=previous,
+            gap_reasons=reasons,
         )
         request = request.model_copy(
             update={
@@ -361,6 +381,17 @@ async def _reretrieve(
             }
         )
     result = await executor.execute(request, estimate)
+    state = _update(
+        state,
+        trace=append_query_trace(
+            state.trace,
+            trace_id=state.identity.run_id,
+            node="remediate",
+            phase="supplemental",
+            records=execution_queries(result.diagnostics),
+            max_events=deps.config.max_trace_events,
+        ),
+    )
     manager.settle(token, result.actual_usage, failed=result.status is ActionStatus.FAILED)
     current = state.correction.state
     errors = list(current.errors)

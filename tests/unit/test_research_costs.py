@@ -137,7 +137,7 @@ def runtime(
 
     class Hybrid:
         async def retrieve(self, question: str, **kwargs: object) -> SimpleNamespace:
-            return SimpleNamespace(evidence=[source])
+            return SimpleNamespace(evidence=[source], stages=[])
 
     value = LiveQueryRuntime(
         hybrid=Hybrid(),  # type: ignore[arg-type]

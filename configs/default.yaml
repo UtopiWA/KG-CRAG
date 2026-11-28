@@ -46,7 +46,7 @@ corrective_workflow:
     prompt_path: prompts/semantic-support-v4.txt
   queries:
     enabled: true
-    prompt_path: prompts/retrieval-query-v5.txt
+    prompt_path: prompts/retrieval-query-v6.txt
     max_query_chars: 600
     max_input_chars: 6000
     max_output_tokens: 768

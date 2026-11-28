@@ -9,9 +9,14 @@ const actions = {
 }
 const statuses = {
   succeeded: '已完成', skipped: '已跳过', empty: '未找到证据', failed: '执行失败', cache_hit: '复用已有结果',
+  attempted: '已发起，结果未完整记录',
 }
 const reasons = {
   duplicate_query_skipped: '查询已执行过，本轮跳过重复检索。',
+  legacy_query_record: '旧记录只有补查摘要，没有保存完整的实际查询渠道与输入。',
+  graph_entity_missing: '没有唯一匹配的已知图实体，未执行图查询。',
+  retrieval_failed: '检索服务未能完成本次查询。',
+  no_results: '本次查询未返回可用证据。',
   blocking_conflict: '已有证据相互冲突。', threshold_met: '已找到足够的内部来源。',
   insufficient_internal_sources: '符合要求的内部来源不足。', external_coverage: '外部来源提供了补充证据。',
   internal_knowledge_missing: '文献库缺少回答此要点所需的证据。',

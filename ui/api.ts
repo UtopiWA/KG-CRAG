@@ -21,10 +21,29 @@ export interface Citation {
   external: boolean
 }
 
+export interface RetrievalQuery {
+  channel: string
+  query: string | null
+  status: string
+  result_count?: number | null
+  truncated?: boolean
+}
+
+export interface RetrievalStep {
+  sequence: number
+  phase: 'initial' | 'supplemental'
+  action: string
+  status: string
+  queries: RetrievalQuery[]
+  target_facet_ids: string[]
+  reason?: string | null
+}
+
 export interface QueryResult {
   answer: string
   citations: Citation[]
   retrieval_path: string[]
+  retrieval_steps?: RetrievalStep[]
   facets: {
     facet_id: string
     label: string

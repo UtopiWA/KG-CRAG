@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping, Sequence
 from typing import Protocol
@@ -25,6 +26,7 @@ from kg_crag.models import (
     GraphRelationType,
 )
 from kg_crag.retrieval.base import Retriever
+from kg_crag.retrieval.diagnostics import query_diagnostics, query_record
 from kg_crag.retrieval.graph import GraphRetriever
 from kg_crag.retrieval.hybrid import HybridRetrievalService
 
@@ -50,19 +52,20 @@ class RetrieverTool:
         self._retriever = retriever
 
     async def execute(self, request: ActionRequest, estimate: ActionEstimate) -> ActionResult:
+        channel = "sparse" if request.action is CorrectionAction.SPARSE else "dense"
+        query = (
+            request.sparse_query if channel == "sparse" else request.dense_query
+        ) or request.query
         try:
             evidence = await self._retriever.retrieve(
-                (
-                    request.sparse_query
-                    if request.action is CorrectionAction.SPARSE
-                    else request.dense_query
-                )
-                or request.query,
+                query,
                 top_k=request.top_k,
                 filters=request.filters,
             )
         except Exception:
-            return _failed(request, estimate, "retriever action failed")
+            return _failed(request, estimate, "retriever action failed").model_copy(
+                update={"diagnostics": query_diagnostics([query_record(channel, query, "failed")])}
+            )
         evidence = evidence[: request.max_candidates]
         return ActionResult(
             request=request,
@@ -70,6 +73,9 @@ class RetrieverTool:
             evidence=evidence,
             estimated_usage=estimate,
             actual_usage=BudgetUsage(retrieval_rounds=1, candidates=len(evidence)),
+            diagnostics=query_diagnostics(
+                [query_record(channel, query, "succeeded" if evidence else "empty", len(evidence))]
+            ),
         )
 
 
@@ -86,7 +92,20 @@ class HybridTool:
                 sparse_query=request.sparse_query,
             )
         except Exception:
-            return _failed(request, estimate, "hybrid action failed")
+            return _failed(request, estimate, "hybrid action failed").model_copy(
+                update={
+                    "diagnostics": query_diagnostics(
+                        [
+                            query_record(
+                                "dense", request.dense_query or request.query.strip(), "attempted"
+                            ),
+                            query_record(
+                                "sparse", request.sparse_query or request.query.strip(), "attempted"
+                            ),
+                        ]
+                    )
+                }
+            )
         evidence = result.evidence[: request.max_candidates]
         return ActionResult(
             request=request,
@@ -95,6 +114,20 @@ class HybridTool:
             estimated_usage=estimate,
             actual_usage=BudgetUsage(retrieval_rounds=1, candidates=len(evidence)),
             diagnostics={
+                **query_diagnostics(
+                    [
+                        query_record(
+                            stage.stage,
+                            request.dense_query or request.query.strip()
+                            if stage.stage == "dense"
+                            else request.sparse_query or request.query.strip(),
+                            stage.status.value,
+                            stage.output_candidates,
+                        )
+                        for stage in result.stages
+                        if stage.stage in {"dense", "sparse"} and stage.call_count
+                    ]
+                ),
                 "degraded": result.degraded,
                 "degraded_stages": ",".join(result.degraded_stages),
             },
@@ -143,7 +176,10 @@ class GraphTool:
                     status=ActionStatus.EMPTY,
                     estimated_usage=estimate,
                     actual_usage=BudgetUsage(retrieval_rounds=1),
-                    diagnostics={"entity_resolution": "no_unique_known_entity"},
+                    diagnostics={
+                        "entity_resolution": "no_unique_known_entity",
+                        **query_diagnostics([query_record("graph", None, "skipped", 0)]),
+                    },
                 )
         template = (
             GraphQueryTemplate.BOUNDED_PATH
@@ -167,10 +203,20 @@ class GraphTool:
             max_candidates=request.max_candidates,
             max_hops=request.max_hops,
         )
+        query = json.dumps(
+            {
+                "entities": graph_request.entity_names,
+                "relations": [r.value for r in graph_request.relation_types],
+                "max_hops": graph_request.max_hops,
+            },
+            ensure_ascii=False,
+        )
         try:
             result = await self._retriever.retrieve(graph_request)
         except Exception:
-            return _failed(request, estimate, "graph action failed")
+            return _failed(request, estimate, "graph action failed").model_copy(
+                update={"diagnostics": query_diagnostics([query_record("graph", query, "failed")])}
+            )
         evidence = result.evidence[: request.max_candidates]
         return ActionResult(
             request=request,
@@ -181,6 +227,13 @@ class GraphTool:
             diagnostics={
                 "database_calls": result.database_calls,
                 "rejected_paths": result.rejected_paths,
+                **query_diagnostics(
+                    [
+                        query_record(
+                            "graph", query, "succeeded" if evidence else "empty", len(evidence)
+                        )
+                    ]
+                ),
             },
         )
 
@@ -188,8 +241,9 @@ class GraphTool:
 class CompoundTool:
     """重写/分解/调参只委派给创建时固定的内部 Retriever。"""
 
-    def __init__(self, retriever: Retriever) -> None:
+    def __init__(self, retriever: Retriever, *, channel: str = "dense") -> None:
         self._retriever = retriever
+        self._channel = channel
 
     async def execute(self, request: ActionRequest, estimate: ActionEstimate) -> ActionResult:
         queries = request.subqueries or [
@@ -201,15 +255,21 @@ class CompoundTool:
             or request.query
         ]
         collected: list[Evidence] = []
+        records = []
         try:
             for query in queries:
-                collected.extend(
-                    await self._retriever.retrieve(
-                        query, top_k=request.top_k, filters=request.filters
-                    )
+                records.append(query_record(self._channel, query, "attempted"))
+                found = await self._retriever.retrieve(
+                    query, top_k=request.top_k, filters=request.filters
+                )
+                collected.extend(found)
+                records[-1] = query_record(
+                    self._channel, query, "succeeded" if found else "empty", len(found)
                 )
         except Exception:
-            return _failed(request, estimate, "compound action failed")
+            return _failed(request, estimate, "compound action failed").model_copy(
+                update={"diagnostics": query_diagnostics(records)}
+            )
         evidence = deduplicate_evidence(collected, limit=request.max_candidates)
         return ActionResult(
             request=request,
@@ -221,6 +281,7 @@ class CompoundTool:
                 subquestions=len(request.subqueries),
                 candidates=len(evidence),
             ),
+            diagnostics=query_diagnostics(records),
         )
 
 

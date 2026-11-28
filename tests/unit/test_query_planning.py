@@ -156,3 +156,100 @@ async def test_bounded_feedback_keeps_gap_and_latest_query_instead_of_dropping_t
     assert payload["feedback"]["retrieved_excerpts"]
     assert payload["feedback"]["previous_queries"][-1].startswith("query 7")
     assert len(llm.calls[0]["prompt"]) <= 2000
+
+
+async def test_oversized_single_feedback_entries_share_space_without_losing_types() -> None:
+    llm = MockLLMProvider(
+        '{"dense":"topic results","sparse":"topic results","web":"topic results"}'
+    )
+    question = "topic results with an explicit final constraint"
+    await QueryPlanner(llm, QueryPlanningConfig(max_input_chars=2000), "prompt").plan(
+        question,
+        BudgetManager(BudgetLedger()),
+        facets=analyze_question("q1", "topic missing results").facets,
+        evidence=[
+            Evidence(
+                evidence_id="e1",
+                source_id="c1",
+                source_type=EvidenceSourceType.CHUNK,
+                content="topic source " * 100,
+            )
+        ],
+        previous=["old query " * 2000 + "latest ending"],
+        gap_reasons=["missing result " * 2000 + "reason ending"],
+    )
+    assert len(llm.calls) == 1
+    payload = json.loads(llm.calls[0]["prompt"])
+    assert len(llm.calls[0]["prompt"]) <= 2000
+    assert payload["question"] == question
+    assert all(
+        payload["feedback"][field]
+        for field in (
+            "missing_requirements",
+            "retrieved_excerpts",
+            "previous_queries",
+            "gap_reasons",
+        )
+    )
+    assert payload["feedback"]["previous_queries"][-1].endswith("latest ending")
+    assert payload["feedback"]["gap_reasons"][0].endswith("reason ending")
+
+
+async def test_cropped_source_does_not_authorize_term_or_graph_entity() -> None:
+    llm = MockLLMProvider(
+        '{"dense":"topic SOP","sparse":"topic SOP","web":"topic SOP","graph_entities":["SOP"]}'
+    )
+    evidence = [
+        Evidence(
+            evidence_id=f"e{i}",
+            source_id=f"c{i}",
+            source_type=EvidenceSourceType.CHUNK,
+            content=text,
+        )
+        for i, text in enumerate(("topic source " * 60, "SOP describes a procedure"))
+    ]
+    queries, _ = await QueryPlanner(llm, QueryPlanningConfig(max_input_chars=2000), "prompt").plan(
+        "topic",
+        BudgetManager(BudgetLedger()),
+        evidence=evidence,
+        previous=["previous " * 2000],
+        gap_reasons=["missing " * 2000],
+    )
+    payload = json.loads(llm.calls[0]["prompt"])
+    assert "SOP" not in " ".join(payload["feedback"]["retrieved_excerpts"])
+    assert queries.dense == "topic" and not queries.graph_entities
+
+
+async def test_visible_source_terms_allowed_but_composite_entity_not_shortened() -> None:
+    raw = (
+        '{"dense":"GAIA-RAG uses SOP","sparse":"GAIA-RAG SOP",'
+        '"web":"GAIA-RAG SOP","graph_entities":["GAIA","GAIA-RAG"]}'
+    )
+    evidence = Evidence(
+        evidence_id="e1",
+        source_id="c1",
+        source_type=EvidenceSourceType.CHUNK,
+        content="SOP is mentioned by this source",
+    )
+    queries, _ = await QueryPlanner(MockLLMProvider(raw), QueryPlanningConfig(), "prompt").plan(
+        "GAIA-RAG mechanism",
+        BudgetManager(BudgetLedger()),
+        evidence=[evidence],
+    )
+    assert queries.dense == "GAIA-RAG uses SOP"
+    assert queries.graph_entities == ["GAIA-RAG"]
+
+
+async def test_question_that_fills_input_capacity_uses_intact_fallback_without_model() -> None:
+    question = "x" * 1980 + " final condition"
+    llm = MockLLMProvider("invalid")
+    queries, source = await QueryPlanner(
+        llm, QueryPlanningConfig(max_input_chars=2000), "prompt"
+    ).plan(
+        question,
+        BudgetManager(BudgetLedger()),
+        previous=["previous query"],
+        gap_reasons=["missing"],
+    )
+    assert queries.dense == question and source == "fallback"
+    assert not llm.calls

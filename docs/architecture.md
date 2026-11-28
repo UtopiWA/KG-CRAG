@@ -7,7 +7,7 @@ KG-CRAG 是模块化单体。FastAPI 提供查询、摄取和文献库接口，V
 ```text
 PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 问题 → facet / 查询规划 → Hybrid + Graph → 自动证据整理 / 原始表格 → 充分性 → 有界纠错 → 回答与校验 → 引用 / Trace
-上传 PDF → 构建候选 → 校验同源索引并预备运行时 → 自动启用 → 新请求使用活动快照
+上传 PDF → FIFO 排队并逐篇构建 → 校验同源索引并预备运行时 → 自动启用 → 新请求使用活动快照
 冻结题集 + 策略观察 → 统一 runner → 逐题结果 / Trace / 汇总
 ```
 
@@ -16,7 +16,7 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 | 工作台 | `ui/` 包含 Vue、检索摘要和独立 PDF.js 阅读页。详细 Trace 由 API 提供。`scripts/start_workbench.py` 在单端口运行本地工作台。 |
 | API 与应用 | `src/kg_crag/api/` 提供普通查询、NDJSON 查询流及其他 HTTP 接口。调度和持久化位于 `application/`，包括实时、回放、文献库、会话记忆和追问改写。 |
 | 公共契约 | `models/` 定义严格模型，`docs/schemas/` 保存 JSON Schema。 |
-| 摄取与索引 | `ingestion/` 获取、解析、清洗和切分论文，`pdf_layout.py` 处理表格与图注；`indexing/` 校验已发布 Chunk，规划和构建索引。工作台支持单篇构建和本地批量启用。 |
+| 摄取与索引 | `ingestion/` 获取、解析、清洗和切分论文，`pdf_layout.py` 处理表格与图注；`indexing/` 校验已发布 Chunk，规划和构建索引。工作台支持持久化队列逐篇构建及本地批处理。 |
 | 检索与存储 | `retrieval/` 实现 Dense、BM25、融合、重排及图检索；`vector_store/`、`sparse_store/`、`graph_store/` 隔离后端。 |
 | 证据充分性与 Agent | `correction/` 定义 facet、覆盖、动作和预算；`workflow/` 使用固定状态图及结构化条件边。 |
 | 回答、图和外部证据 | `generation/`、`answering/` 管理上下文、回答与引用；`graph/` 管理事实及来源；`web/` 管理受控 Web Evidence。 |
@@ -51,7 +51,9 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 `LibraryService._catalog_overview` 合并列表/详情并发目录读取，短期缓存由上传、任务和活动索引变化失效；冷读使用 scandir 和按文件版本缓存的配置，并在启动时预热目录。API 列表返回 offset/limit 切片及 Server-Timing。回答生成仍由真实 Schema 约束，但工作台只交付最终核查结果，`ui/presentation.ts` 在客户端渐进展示同一最终文本，错误仅记录字段路径。快照回退是整体索引切换，与单篇文件删除不同。
 
-查询规划位于 `retrieval/planning.py`，供首次实时检索、内部补查和 Web 共用。模型生成渠道查询，动作选择、证据验证和预算控制由工作流负责。
+查询规划位于 `retrieval/planning.py`，供首次实时检索、内部补查和 Web 共用。`retrieval/diagnostics.py` 在工具调用处记录实际查询并分段写入 Trace，`application/retrieval_process.py` 投影兼容的 `retrieval_steps`，Vue 按首次查询、补查、结果显示。长度与来源边界见[检索过程](retrieval_process.md)。
+
+`LibraryService` 复用持久 jobs 管理有界 FIFO 自动构建队列，单 worker 出队时绑定最新基准，失败继续、等待可取消，重启只恢复尚未开始的自动项。目录投影当前任务与全局队列，页面允许连续提交；维护操作保持互斥。
 
 证据质量链路见 [上下文、图谱与表格](evidence_quality.md)。`application/research.py` 在初检和内部补查后提供原文窗口与有界缓存的原表数值，深入档可由模型选择已知来源 ID。`application/tables.py` 提供后台原表读取和完整连续 PDF 文本定位，`answering/packing.py` 装配回答上下文。`graph/cached.py` 校验活动语料的正文事实，实时运行时按缓存变化刷新图快照。文献详情只提供 PDF 阅读，阅读器按摘录高亮文本或原表区域。
 

@@ -860,11 +860,18 @@ async def test_web_support_gate_and_public_process(mode: str) -> None:
     assert action.web_query == search.calls[0]["query"]
     if mode == "long_query":
         assert len(action.web_query or "") > 300
+        feedback = json.loads(planner.calls[0])["feedback"]
+        assert feedback["missing_requirements"]
+        assert feedback["gap_reasons"]
     assert action.result_count == (0 if mode == "empty" else 1)
     assert action.status == (
         "failed" if mode == "assessment_failed" else "succeeded" if has_support else "empty"
     )
     assert action.target_facet_ids == [_facet().facet_id]
+    step = response.retrieval_steps[-1]
+    assert step.phase == "supplemental" and step.action == "web_search"
+    assert step.queries[0].query == search.calls[0]["query"]
+    assert step.queries[0].status == action.status
 
 
 async def test_unsupported_web_does_not_discard_existing_internal_partial_answer() -> None:

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createBuild, deleteDocument, listDocuments, stageLabel, uploadPdf } from './library.ts'
+import { cancelQueuedBuild, createBuild, deleteDocument, listDocuments, stageLabel, uploadPdf } from './library.ts'
 import { listConversations, renameConversation } from './api.ts'
 import type { UploadProgress } from './library.ts'
 
@@ -31,6 +31,17 @@ test('普通构建自动发布且能够展示发布阶段', async context => {
   }
   assert.equal((await createBuild('paper-one')).auto_activate, true)
   assert.equal(stageLabel.activating, '正在完成索引')
+})
+
+test('取消排队仅调用对应持久任务的 DELETE', async context => {
+  const previous = globalThis.fetch
+  context.after(() => { globalThis.fetch = previous })
+  globalThis.fetch = async (input, options) => {
+    assert.equal(String(input), '/v1/library/builds/queued-job')
+    assert.equal(options?.method, 'DELETE')
+    return new Response(JSON.stringify({build_id:'queued-job',stage:'cancelled'}))
+  }
+  assert.equal((await cancelQueuedBuild('queued-job')).stage, 'cancelled')
 })
 
 test('搜索参数正确编码，重命名使用 PATCH 而不创建新会话', async context => {

@@ -39,6 +39,7 @@ from kg_crag.models import (
     FacetStatus,
     HybridRetrievalResult,
     QueryRequest,
+    RetrievalStageSummary,
     RuntimeIdentitySummary,
     SatisfactionCondition,
     TokenUsageSource,
@@ -77,6 +78,15 @@ class _StaticHybrid:
             sparse_index_version="sparse-v1",
             fusion_version="fusion-v1",
             evidence=self.evidence,
+            stages=[
+                RetrievalStageSummary(
+                    stage=channel,
+                    status="succeeded" if self.evidence else "empty",
+                    call_count=1,
+                    output_candidates=len(self.evidence),
+                )
+                for channel in ("dense", "sparse")
+            ],
         )
 
 
@@ -270,6 +280,12 @@ async def test_voyager_live_question_returns_grounded_answer_without_false_confl
     assert response.facets[0].status is FacetStatus.COVERED
     assert response.facets[0].reason == "threshold_met"
     assert response.actions == []
+    assert response.retrieval_steps[0].phase == "initial"
+    assert [item.channel.value for item in response.retrieval_steps[0].queries] == [
+        "dense",
+        "sparse",
+    ]
+    assert all(item.query == question for item in response.retrieval_steps[0].queries)
     assert response.budget.token_usage_source is TokenUsageSource.ESTIMATED
     assert len(llm.calls) == 1
     assert paper_context.calls == []

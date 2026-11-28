@@ -1,10 +1,10 @@
 import { apiRequest, describeError, RequestError } from './api.ts'
 
-export type Stage = 'queued' | 'parsing' | 'dense' | 'sparse' | 'validating' | 'activating' | 'ready' | 'failed' | 'interrupted'
+export type Stage = 'queued' | 'parsing' | 'dense' | 'sparse' | 'validating' | 'activating' | 'ready' | 'failed' | 'interrupted' | 'cancelled'
 
 export const stageLabel: Record<Stage, string> = {
   queued: '等待构建', parsing: '解析 PDF', dense: '构建向量索引', sparse: '构建关键词索引',
-  validating: '校验索引', activating: '正在完成索引', ready: '索引已就绪', failed: '构建失败', interrupted: '构建中断',
+  validating: '校验索引', activating: '正在完成索引', ready: '索引已就绪', failed: '构建失败', interrupted: '构建中断', cancelled: '已取消排队',
 }
 
 export interface LibraryDocument {
@@ -16,6 +16,7 @@ export interface LibraryDocument {
   page_count: number | null
   size_bytes: number | null
   latest_build_id: string | null
+  build_stage?: Stage | null
 }
 
 export interface LibraryPage {
@@ -25,12 +26,14 @@ export interface LibraryPage {
   build_enabled: boolean
   index_status: 'available' | 'missing' | 'unverified'
   active_build?: Build | null
+  build_queue?: Build[]
 }
 
 export interface Build {
   build_id: string
   paper_id: string
   operation?: 'build' | 'delete'
+  title?: string | null
   stage: Stage
   candidate_snapshot: string | null
   retryable: boolean
@@ -90,6 +93,10 @@ export function createBuild(paperId: string) {
 
 export function loadBuild(buildId: string) {
   return apiRequest<Build>(`${base}/builds/${encodeURIComponent(buildId)}`, {}, 8000)
+}
+
+export function cancelQueuedBuild(buildId: string) {
+  return apiRequest<Build>(`${base}/builds/${encodeURIComponent(buildId)}`, { method: 'DELETE' })
 }
 
 export function deleteDocument(paperId: string) {

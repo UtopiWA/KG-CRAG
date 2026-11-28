@@ -2,11 +2,36 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 from kg_crag.models import TraceEvent
 from kg_crag.models.foundation import ScalarValue
+from kg_crag.retrieval.diagnostics import split_query_details
+
+
+def append_query_trace(
+    existing: list[TraceEvent],
+    *,
+    trace_id: str,
+    node: str,
+    phase: str,
+    records: Sequence[Mapping[str, ScalarValue]],
+    max_events: int = 100,
+) -> list[TraceEvent]:
+    trace = existing
+    for record in records:
+        trace = append_trace(
+            trace,
+            trace_id=trace_id,
+            node=node,
+            event="retrieval_query_executed",
+            details={"retrieval_phase": phase, **split_query_details(record)},
+            max_events=max_events,
+        )
+    return trace
+
 
 _FORBIDDEN = (
     "prompt",

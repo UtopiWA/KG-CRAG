@@ -32,6 +32,7 @@ from kg_crag.models import (
     StopResult,
     TraceEvent,
 )
+from kg_crag.retrieval.diagnostics import execution_queries
 from kg_crag.retrieval.planning import QueryPlanner
 from kg_crag.workflow.artifacts import ContentAddressedCache
 from kg_crag.workflow.edges.corrective import stop_reason_from_state
@@ -40,7 +41,7 @@ from kg_crag.workflow.state import (
     agent_state_from_correction,
     correction_state_from_agent,
 )
-from kg_crag.workflow.trace import append_trace
+from kg_crag.workflow.trace import append_query_trace, append_trace
 
 
 @dataclass(frozen=True)
@@ -366,7 +367,7 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
             evidence=current.candidates,
             previous=previous,
             gap_reasons=[
-                entry.reason
+                f"{entry.facet_id}: {entry.reason}"
                 for entry in current.sufficiency.facets
                 if entry.facet_id in request.target_facet_ids
             ]
@@ -443,7 +444,13 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
         budget=manager.ledger,
         errors=errors,
         trace=append_trace(
-            trace,
+            append_query_trace(
+                trace,
+                trace_id=current.identity.run_id,
+                node="execute",
+                phase="supplemental",
+                records=execution_queries(result.diagnostics),
+            ),
             trace_id=current.identity.run_id,
             node="execute",
             event="action_executed",

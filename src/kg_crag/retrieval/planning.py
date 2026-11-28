@@ -15,11 +15,12 @@ from kg_crag.models import BudgetUsage, Evidence, EvidenceRequirement
 from kg_crag.models.domain import StrictModel
 from kg_crag.providers import LLMProvider, UsageAwareLLMProvider
 from kg_crag.providers.structured import json_body
+from kg_crag.retrieval.context_windows import query_windows
 
 
 class QueryPlanningConfig(StrictModel):
     enabled: bool = True
-    prompt_path: str = "prompts/retrieval-query-v5.txt"
+    prompt_path: str = "prompts/retrieval-query-v6.txt"
     max_query_chars: int = Field(default=600, ge=100, le=1000)
     max_input_chars: int = Field(default=6000, ge=2000, le=8000)
     max_output_tokens: int = Field(default=768, ge=256, le=1000)
@@ -66,8 +67,16 @@ def normalized_query(value: str) -> str:
 def query_is_grounded(query: str, question: str, evidence_text: str) -> bool:
     """阻断无来源的新专名、数字及括号答案；中性翻译仍由版本化 Prompt 约束。"""
     source = normalized_query(question + " " + evidence_text)
-    specifics = re.findall(r"\b(?:[A-Z][A-Z0-9-]{1,}|[A-Za-z]*[0-9][A-Za-z0-9_.-]*)\b", query)
-    if any(normalized_query(term) not in source for term in specifics):
+    specifics = re.findall(
+        r"\b(?:[A-Z][A-Z0-9-]{1,}|[A-Z][a-z]+[A-Z][A-Za-z0-9_.-]*|[A-Za-z]*[0-9][A-Za-z0-9_.-]*)\b",
+        query,
+    )
+    if any(
+        not re.search(
+            r"(?<![a-z0-9])" + re.escape(normalized_query(term)) + r"(?![a-z0-9])", source
+        )
+        for term in specifics
+    ):
         return False
     for group in re.findall(r"[\uff08(]([^\uff09)]+)[\uff09)]", query):
         if normalized_query(group) not in source:
@@ -103,11 +112,15 @@ class QueryPlanner:
         remaining = max(0, 2000 - len(question) - 1)
         fallback = (question + " " + focus[:remaining]).strip()
         default = RetrievalQueries(dense=fallback, sparse=fallback, web=fallback)
-        feedback: dict[str, list[str] | list[dict[str, str]]] = {
-            "missing_requirements": [{"description": f.description} for f in facets],
-            "retrieved_excerpts": [e.content[:300] for e in evidence[:6]],
-            "previous_queries": list(previous)[-8:],
-            "gap_reasons": list(gap_reasons)[:12],
+        feedback: dict[str, list[str | dict[str, str]]] = {
+            "missing_requirements": [
+                {"facet_id": f.facet_id, "description": f.description} for f in facets[:20]
+            ],
+            "retrieved_excerpts": [
+                query_windows(e.content, question + " " + focus, 300) for e in evidence[:6]
+            ],
+            "previous_queries": [value for value in previous[-8:]],
+            "gap_reasons": [value for value in gap_reasons[:12]],
         }
         payload = json.dumps({"question": question, "feedback": feedback}, ensure_ascii=False)
         # 超限优先缩减反馈条数，各保留一个缺口、原文和历史查询，避免补查丢失原因。
@@ -116,8 +129,6 @@ class QueryPlanner:
             for key in (
                 "retrieved_excerpts",
                 "previous_queries",
-                "missing_requirements",
-                "gap_reasons",
             ):
                 values = feedback[key]
                 if len(values) > 1:
@@ -125,7 +136,36 @@ class QueryPlanner:
                     trimmed = True
                     break
             if not trimmed:
-                break
+                # 只剩单条时仍可缩短内容，为每种反馈保留位置，不能整体丢掉补查原因。
+                entries = [
+                    (len(value if isinstance(value, str) else value["description"]), key, index)
+                    for key, values in feedback.items()
+                    for index, value in enumerate(values)
+                ]
+                if not entries:
+                    break
+                length, key, index = max(entries)
+                if length <= 64:
+                    # 缺口与原因尽量都保留；只有最短槽位仍超限才减少条目。
+                    for key in ("missing_requirements", "gap_reasons"):
+                        if len(feedback[key]) > 1:
+                            feedback[key].pop()
+                            trimmed = True
+                            break
+                    if not trimmed:
+                        break
+                    payload = json.dumps(
+                        {"question": question, "feedback": feedback}, ensure_ascii=False
+                    )
+                    continue
+                value = feedback[key][index]
+                text = value if isinstance(value, str) else value["description"]
+                size = max(64, length - max(32, len(payload) - self.config.max_input_chars))
+                # 历史和原因的尾部也可能包含关键限定，按首尾保留而非只取前缀。
+                shortened = text[: size // 2 - 2] + " … " + text[-(size // 2 - 2) :]
+                feedback[key][index] = (
+                    shortened if isinstance(value, str) else {**value, "description": shortened}
+                )
             payload = json.dumps({"question": question, "feedback": feedback}, ensure_ascii=False)
         if not self.config.enabled or len(payload) > self.config.max_input_chars:
             return default, "fallback"
@@ -168,7 +208,7 @@ class QueryPlanner:
             ):
                 raise ValueError("query exceeds configured limit")
             used = {normalized_query(q) for q in previous}
-            source_text = " ".join(e.content[:300] for e in evidence[:6])
+            source_text = " ".join(str(value) for value in feedback["retrieved_excerpts"])
             queries = RetrievalQueries(
                 **{
                     channel: fallback
@@ -181,7 +221,16 @@ class QueryPlanner:
                         ("web", queries.web),
                     )
                 },
-                graph_entities=queries.graph_entities,
+                graph_entities=[
+                    name
+                    for name in queries.graph_entities
+                    if re.search(
+                        r"(?<![a-z0-9_.+-])"
+                        + re.escape(normalized_query(name))
+                        + r"(?![a-z0-9_.+-])",
+                        normalized_query(question),
+                    )
+                ],
             )
         except Exception:
             # 结构无效也可能已有可信 usage，不把最坏预留冒充实际开销。

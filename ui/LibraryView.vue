@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowLeft, ArrowRight, BookOpenText, FileText, Search, Trash2, UploadCloud } from 'lucide-vue-next'
 import { RequestError } from './api'
-import { createBuild, deleteDocument, getDocument, listDocuments, loadBuild, stageLabel, uploadPdf } from './library'
+import { cancelQueuedBuild, createBuild, deleteDocument, getDocument, listDocuments, loadBuild, stageLabel, uploadPdf } from './library'
 import type { Build, LibraryDocument, LibraryPage, UploadProgress } from './library'
 import { libraryPageCount, libraryPageOffset, libraryPageSize, parseLibraryPage } from './pagination'
 import { readerHref } from './reading'
@@ -31,10 +31,17 @@ let pageRequest = 0
 // 构建轮询刷新列表时跟随正在加载的页码。
 let requestedPage = 1
 
-const inProgress = computed(() => build.value && !['ready', 'failed', 'interrupted'].includes(build.value.stage))
+const inProgress = computed(() => build.value && !['ready', 'failed', 'interrupted', 'cancelled'].includes(build.value.stage))
+const queued = computed(() => page.value?.build_queue ?? [])
+const processing = computed(() => !!inProgress.value || queued.value.length > 0)
+const selectedPending = computed(() => selected.value && (
+  (inProgress.value && build.value?.paper_id === selected.value.paper_id)
+  || queued.value.some(job => job.paper_id === selected.value?.paper_id)
+))
 const totalPages = computed(() => libraryPageCount(page.value?.total ?? 0))
 
 function membership(document: LibraryDocument) {
+  if (document.build_stage && !['ready', 'cancelled'].includes(document.build_stage)) return stageLabel[document.build_stage]
   if (document.indexed) return '已入索引'
   if (page.value?.index_status === 'unverified') return '索引状态待确认'
   if (page.value?.index_status === 'missing') return '尚无索引'
@@ -59,8 +66,11 @@ async function refresh(target = requestedPage) {
       : await listDocuments(libraryPageOffset(visiblePage), libraryPageSize, query)
     if (request !== pageRequest) return
     page.value = visibleResult
-    if (visibleResult.active_build && visibleResult.active_build.build_id !== build.value?.build_id) {
-      track(visibleResult.active_build)
+    const current = visibleResult.items.find(item => item.paper_id === selected.value?.paper_id)
+    if (current) selected.value = current
+    const task = visibleResult.active_build ?? visibleResult.build_queue?.[0]
+    if (task && task.build_id !== build.value?.build_id) {
+      track(task)
     }
     currentPage.value = visiblePage
     requestedPage = visiblePage
@@ -115,7 +125,7 @@ async function observe(buildId: string, version: number) {
     if (version !== jobVersion) return
     progressError.value = ''
     build.value = result
-    if (result.stage === 'ready') {
+    if (result.stage === 'ready' || result.stage === 'cancelled') {
       build.value = undefined
       if (result.operation === 'delete' && selected.value?.paper_id === result.paper_id) selected.value = undefined
       await refresh()
@@ -125,7 +135,7 @@ async function observe(buildId: string, version: number) {
         const current = await getDocument(document.paper_id)
         if (selectedVersion === selection) selected.value = current
       }
-      if (result.operation === 'delete' || result.auto_activate) emit('activated')
+      if (result.stage === 'ready' && (result.operation === 'delete' || result.auto_activate)) emit('activated')
       return
     }
     if (inProgress.value) polling = setTimeout(() => void observe(buildId, version), 1500)
@@ -152,8 +162,8 @@ async function selectDocument(document: LibraryDocument) {
     if (current.latest_build_id && !inProgress.value) {
       const previous = await loadBuild(current.latest_build_id)
       if (version !== selection || inProgress.value) return
-      if (!['ready', 'failed', 'interrupted'].includes(previous.stage)) track(previous)
-      else if (previous.stage !== 'ready') build.value = previous
+      if (!['ready', 'failed', 'interrupted', 'cancelled'].includes(previous.stage)) track(previous)
+      else if (previous.stage !== 'ready' && previous.stage !== 'cancelled') build.value = previous
     }
   } catch (cause) {
     if (version === selection) showError(cause)
@@ -189,7 +199,8 @@ async function startBuild() {
   error.value = ''
   try {
     const result = await createBuild(selected.value.paper_id)
-    track(result)
+    if (!inProgress.value) track(result)
+    await refresh()
   } catch (cause) {
     showError(cause)
   } finally {
@@ -199,7 +210,7 @@ async function startBuild() {
 
 async function removeSelected() {
   const document = selected.value
-  if (!document || busy.value || inProgress.value) return
+  if (!document || busy.value || processing.value) return
   if (!window.confirm(`删除“${document.title}”？文献将退出文献库和检索；历史回答保留，其中的原文引用将失效。`)) return
   deletingDocument.value = true
   busy.value = true
@@ -209,6 +220,20 @@ async function removeSelected() {
     track(result)
   } catch (cause) { showError(cause) }
   finally { busy.value = false; deletingDocument.value = false }
+}
+
+async function cancelWaiting(task: Build) {
+  busy.value = true
+  try {
+    await cancelQueuedBuild(task.build_id)
+    if (build.value?.build_id === task.build_id) {
+      jobVersion++
+      clearTimeout(polling)
+      build.value = undefined
+    }
+    await refresh()
+  } catch (cause) { showError(cause) }
+  finally { busy.value = false }
 }
 
 onMounted(refresh)
@@ -237,9 +262,13 @@ onBeforeUnmount(() => {
       <progress v-else-if="uploadState.phase === 'validating'" aria-label="正在校验 PDF"></progress>
     </div>
     <p v-if="error" class="library-error" role="alert">{{ error }}</p>
-    <div v-if="inProgress" class="build-state" role="status">
-      <strong>{{ build?.operation === 'delete' ? '正在删除并同步索引…' : `正在构建文献索引 · ${stageLabel[build!.stage]}` }}</strong>
-      <progress aria-label="文献处理进度"></progress>
+    <div v-if="processing" class="build-state library-queue" role="status">
+      <strong>索引处理队列</strong>
+      <p v-if="inProgress && build?.stage !== 'queued'">{{ build?.title || '当前文献' }} · {{ build?.operation === 'delete' ? '正在删除并同步索引…' : stageLabel[build!.stage] }}</p>
+      <progress v-if="inProgress" aria-label="文献处理进度"></progress>
+      <ol v-if="queued.length">
+        <li v-for="(task, index) in queued" :key="task.build_id"><span>{{ index + 1 }}. {{ task.title || '文献' }} · 等待处理</span><button type="button" class="secondary-button" :disabled="busy" @click="cancelWaiting(task)">取消排队</button></li>
+      </ol>
       <span v-if="progressError">{{ progressError }}</span>
     </div>
     <div class="library-grid">
@@ -277,9 +306,9 @@ onBeforeUnmount(() => {
           <div class="document-actions">
             <a v-if="selected.pdf_available" class="secondary-button" :href="readerHref({ paperId: selected.paper_id })"
               target="_blank" rel="noopener noreferrer"><BookOpenText :size="16" /> 在新标签页打开 PDF</a>
-            <button v-if="page?.build_enabled" type="button" class="primary-button" :disabled="busy || inProgress || !selected.pdf_available"
-              @click="startBuild">{{ selected.indexed ? '重新构建索引' : '构建索引' }}</button>
-            <button type="button" class="secondary-button" :disabled="busy || inProgress" @click="removeSelected"><Trash2 :size="16" /> 删除文献</button>
+            <button v-if="page?.build_enabled" type="button" class="primary-button" :disabled="busy || !!selectedPending || !selected.pdf_available || build?.operation === 'delete' && !!inProgress"
+              @click="startBuild">{{ selectedPending ? '已加入处理队列' : processing ? '加入索引队列' : selected.indexed ? '重新构建索引' : '构建索引' }}</button>
+            <button type="button" class="secondary-button" :disabled="busy || processing" @click="removeSelected"><Trash2 :size="16" /> 删除文献</button>
           </div>
           <p v-if="!selected.pdf_available" class="muted">此文献没有可读取的本地原文。</p>
           <div v-if="build && !inProgress && build.paper_id === selected.paper_id" class="build-state" role="status">
