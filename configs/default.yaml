@@ -17,7 +17,13 @@ corrective_workflow:
   schema_version: v1
   policy_version: policy-v1
   initial_strategy: facet_corrective
+  depths:
+    quick: {sources: 4, source_chars: 1000, context_chars: 6000, answer_chars: 6000, pages: 3, tables: 2, retrieval_rounds: 1}
+    standard: {sources: 8, source_chars: 1600, context_chars: 12000, answer_chars: 12000, pages: 6, tables: 4, retrieval_rounds: 2}
+    deep: {sources: 16, source_chars: 2400, context_chars: 24000, answer_chars: 24000, pages: 12, tables: 8, retrieval_rounds: 2, model_selection: true, force_facets: true}
   research:
+    model_selection: false
+    table_cache_pages: 128
     enabled: true
     max_input_chars: 36000
     max_sources: 16
@@ -29,7 +35,7 @@ corrective_workflow:
     timeout_seconds: 60
     max_output_tokens: 4000
     max_repairs: 1
-    prompt_path: prompts/research-evidence-v2.txt
+    prompt_path: prompts/research-evidence-v3.txt
   semantic_assessment:
     enabled: true
     max_sources: 16
@@ -37,7 +43,7 @@ corrective_workflow:
     source_window_chars: 3000
     timeout_seconds: 25
     max_output_tokens: 2400
-    prompt_path: prompts/semantic-support-v1.txt
+    prompt_path: prompts/semantic-support-v2.txt
   queries:
     enabled: true
     prompt_path: prompts/retrieval-query-v4.txt
@@ -96,7 +102,7 @@ grounded_answer:
   schema_version: v1
   enabled: false
   prompts:
-    answer_path: prompts/grounded-answer-v5.txt
+    answer_path: prompts/grounded-answer-v6.txt
     critic_path: prompts/answer-critic-v4.txt
     checker_version: answer-checker-v1
     policy_version: answer-policy-v4

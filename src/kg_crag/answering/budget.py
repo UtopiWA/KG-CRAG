@@ -48,7 +48,12 @@ def over_budget_dimensions(ledger: AnswerBudgetLedger, requested: AnswerBudgetUs
     used, reserved, needed, limit = map(
         _values, (ledger.used, ledger.reserved, requested, ledger.limit)
     )
-    return [name for name in needed if used[name] + reserved[name] + needed[name] > limit[name]]
+    dimensions = [
+        name for name in needed if used[name] + reserved[name] + needed[name] > limit[name]
+    ]
+    if sum(used[k] + reserved[k] + needed[k] for k in ("input_tokens", "output_tokens")) > 200_000:
+        dimensions.append("combined_tokens")
+    return dimensions
 
 
 class AnswerBudgetManager:

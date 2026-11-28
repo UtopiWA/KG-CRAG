@@ -199,6 +199,14 @@ def _claim_id(payload: dict[str, Any]) -> str:
     return "claim-" + stable_digest(payload)[:16]
 
 
+def claim_separator(
+    previous_text: str, previous_facets: list[str], text: str, facets: list[str]
+) -> str:
+    if _LIST_ITEM.match(text) or _LIST_ITEM.match(previous_text):
+        return "\n"
+    return "\n\n" if set(previous_facets).isdisjoint(facets) else " "
+
+
 def render_answer_claims(claims: list[GroundedClaim]) -> str:
     """按结论主题组织正文，同时将原引用留在各自支持的句子后。"""
 
@@ -206,12 +214,9 @@ def render_answer_claims(claims: list[GroundedClaim]) -> str:
     previous: GroundedClaim | None = None
     for claim in claims:
         if previous is not None:
-            if _LIST_ITEM.match(claim.text) or _LIST_ITEM.match(previous.text):
-                parts.append("\n")
-            elif set(previous.facet_ids).isdisjoint(claim.facet_ids):
-                parts.append("\n\n")
-            else:
-                parts.append(" ")
+            parts.append(
+                claim_separator(previous.text, previous.facet_ids, claim.text, claim.facet_ids)
+            )
         citations = " ".join(f"[{value}]" for value in claim.citation_ids)
         parts.append(f"{claim.text} {citations}".rstrip())
         previous = claim

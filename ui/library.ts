@@ -1,4 +1,4 @@
-import { apiRequest } from './api'
+import { apiRequest, describeError, RequestError } from './api.ts'
 
 export type Stage = 'queued' | 'parsing' | 'dense' | 'sparse' | 'validating' | 'ready' | 'failed' | 'interrupted'
 
@@ -49,9 +49,31 @@ export function pdfUrl(paperId: string) {
   return `${base}/documents/by-id/pdf?${fileQuery(paperId)}`
 }
 
-export function uploadPdf(file: File) {
-  return apiRequest<LibraryDocument>(`${base}/documents?${new URLSearchParams({ filename: file.name })}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: file,
+export interface UploadProgress { phase: 'uploading' | 'validating' | 'completed' | 'failed'; percent: number }
+
+export function uploadPdf(file: File, progress?: (state: UploadProgress) => void): Promise<LibraryDocument> {
+  return new Promise((resolve, reject) => {
+    const transfer = new XMLHttpRequest()
+    transfer.open('POST', `${base}/documents?${new URLSearchParams({ filename: file.name })}`)
+    transfer.setRequestHeader('Content-Type', 'application/pdf')
+    transfer.timeout = 125_000
+    transfer.upload.onprogress = event => {
+      if (event.lengthComputable && event.total > 0) progress?.({ phase: 'uploading', percent: Math.min(100, Math.round(event.loaded / event.total * 100)) })
+    }
+    transfer.upload.onload = () => progress?.({ phase: 'validating', percent: 100 })
+    transfer.onload = () => {
+      let payload
+      try { payload = JSON.parse(transfer.responseText) } catch { /* 只显示固定错误。 */ }
+      if (transfer.status >= 200 && transfer.status < 300 && typeof payload?.paper_id === 'string') resolve(payload)
+      else {
+        const code = typeof payload?.error?.code === 'string' ? payload.error.code : 'invalid_response'
+        reject(new RequestError(transfer.status === 413 ? '提交的内容超过大小限制。' : describeError(code), code, transfer.status >= 500))
+      }
+    }
+    transfer.onerror = () => reject(new RequestError('暂时无法连接服务。', 'unavailable', true))
+    transfer.ontimeout = () => reject(new RequestError('上传超时，请重试。', 'timeout', true))
+    transfer.onabort = () => reject(new RequestError('上传已取消。', 'cancelled'))
+    transfer.send(file)
   })
 }
 

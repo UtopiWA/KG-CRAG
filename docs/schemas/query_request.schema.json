@@ -57,6 +57,16 @@
       ],
       "default": null,
       "title": "Replay Case Id"
+    },
+    "research_depth": {
+      "default": "standard",
+      "enum": [
+        "quick",
+        "standard",
+        "deep"
+      ],
+      "title": "Research Depth",
+      "type": "string"
     }
   },
   "required": [

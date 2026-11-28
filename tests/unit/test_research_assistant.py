@@ -35,10 +35,7 @@ class Planner:
         data = json.loads(prompt)
         return json.dumps(
             {
-                "windows": [
-                    {"evidence_id": data["sources"][0]["evidence_id"], "quote": "GAIA results."},
-                    {"evidence_id": "invented", "quote": "not available"},
-                ],
+                "source_ids": [data["sources"][0]["evidence_id"], "invented"],
             }
         )
 
@@ -70,9 +67,9 @@ class TablesAssistant(ResearchAssistant):
 
 
 async def test_question_receives_original_values_without_calculation(tmp_path: Path) -> None:
-    result = await TablesAssistant(Planner(), ResearchConfig(), "prompt", [], tmp_path).refine(
-        "Tell me about GAIA", [evidence()]
-    )
+    result = await TablesAssistant(
+        Planner(), ResearchConfig(model_selection=True), "prompt", [], tmp_path
+    ).refine("Tell me about GAIA", [evidence()])
     tables = [e for e in result.evidence if e.metadata.get("original_table")]
     assert len(tables) == 1
     assert "90.5%" in tables[0].content and "80%" in tables[0].content
@@ -92,9 +89,9 @@ async def test_original_table_values_survive_provider_failure(tmp_path: Path) ->
             assert "tables" not in json.loads(prompt)
             raise RuntimeError("offline provider error")
 
-    result = await TablesAssistant(Failure(), ResearchConfig(), "prompt", [], tmp_path).refine(
-        "Explain", [evidence()]
-    )
+    result = await TablesAssistant(
+        Failure(), ResearchConfig(model_selection=True), "prompt", [], tmp_path
+    ).refine("Explain", [evidence()])
     assert result.status == "provider_fallback"
     assert any("90.5%" in e.content for e in result.evidence)
 
@@ -132,12 +129,13 @@ async def test_invalid_model_output_keeps_original_evidence(tmp_path: Path) -> N
     original = evidence()
     result = await ResearchAssistant(
         Invalid(),
-        ResearchConfig(),
+        ResearchConfig(model_selection=True),
         "prompt",
         [],
         tmp_path,
     ).refine("question", [original])
-    assert result.evidence == [original]
+    assert result.evidence[0].content == original.content
+    assert result.evidence[0].source_id == original.source_id
     assert result.status == "provider_fallback"
 
 
@@ -155,31 +153,34 @@ async def test_cancelled_research_does_not_proceed(tmp_path: Path) -> None:
     with pytest.raises(asyncio.CancelledError):
         await ResearchAssistant(
             Cancelled(),
-            ResearchConfig(),
+            ResearchConfig(model_selection=True),
             "prompt",
             [],
             tmp_path,
         ).refine("question", [evidence()])
 
 
-async def test_invalid_quote_retries_are_bounded(tmp_path: Path) -> None:
+async def test_invalid_source_selection_does_not_repeat_model_call(tmp_path: Path) -> None:
     class Invalid(Planner):
         async def generate(
             self, prompt: str, *, system_prompt: str | None = None, temperature: float = 0
         ) -> str:
-            return '{"windows":[{"evidence_id":"missing","quote":"invented"}]}'
+            return '{"source_ids":["missing"]}'
 
     original = evidence()
-    result = await ResearchAssistant(Invalid(), ResearchConfig(), "prompt", [], tmp_path).refine(
-        "question", [original]
-    )
-    assert result.calls == 2
-    assert result.rejected == 2
-    assert result.evidence == [original]
+    result = await ResearchAssistant(
+        Invalid(), ResearchConfig(model_selection=True), "prompt", [], tmp_path
+    ).refine("question", [original])
+    assert result.calls == 1
+    assert result.rejected == 1
+    assert result.evidence[0].content == original.content
+    assert result.evidence[0].source_id == original.source_id
 
 
 async def test_empty_sources_do_not_call_model(tmp_path: Path) -> None:
-    result = await ResearchAssistant(Planner(), ResearchConfig(), "prompt", [], tmp_path).refine(
+    result = await ResearchAssistant(
+        Planner(), ResearchConfig(model_selection=True), "prompt", [], tmp_path
+    ).refine(
         "question",
         [],
     )
@@ -230,3 +231,18 @@ def test_tables_in_later_chunk_pages_keep_actual_page(tmp_path: Path) -> None:
     original, _table = next(iter(tables.values()))
     assert original.location.page == 2
     assert original.source_id == "c1"
+
+
+async def test_standard_preparation_never_copies_text_through_model(tmp_path: Path) -> None:
+    class NoLLM(Planner):
+        async def generate(
+            self, prompt: str, *, system_prompt: str | None = None, temperature: float = 0
+        ) -> str:
+            raise AssertionError("standard preparation must not call a model")
+
+    result = await TablesAssistant(NoLLM(), ResearchConfig(), "prompt", [], tmp_path).refine(
+        "Introduce GAIA", [evidence()]
+    )
+    assert result.calls == result.input_tokens == result.output_tokens == 0
+    assert result.status == "extractive"
+    assert any("90.5%" in e.content for e in result.evidence)

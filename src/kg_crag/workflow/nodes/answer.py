@@ -181,7 +181,7 @@ def render_generation_prompt(
         max_chars=ANSWER_PROMPT_CHAR_LIMIT, evidence_context="", **values
     )
     prompt_limit = ANSWER_PROMPT_CHAR_LIMIT
-    if deps.config.generation.max_context_chars > 16_000:
+    if deps.config.generation.adaptive_budget or deps.config.generation.max_context_chars > 16_000:
         budget = state.budget
         available_input = (
             budget.limit.input_tokens - budget.used.input_tokens - budget.reserved.input_tokens
@@ -210,7 +210,9 @@ def render_generation_prompt(
     return prompt, context_text, bindings
 
 
-async def _generate_with_usage(provider: LLMProvider, prompt: str) -> LLMGeneration:
+async def _generate_with_usage(
+    provider: LLMProvider, prompt: str, bindings: list[BoundEvidence] | None = None
+) -> LLMGeneration:
     """优先获取逐请求实际用量，普通测试替身继续兼容文本接口。"""
 
     if answer_drafts_enabled() and isinstance(provider, StreamingLLMProvider):
@@ -220,8 +222,14 @@ async def _generate_with_usage(provider: LLMProvider, prompt: str) -> LLMGenerat
         def emit(delta: str) -> None:
             nonlocal raw, previous
             raw += delta
-            text = answer_draft(raw)
-            if text != previous and len(text) - len(previous) >= 8:
+            sources = {
+                b.citation_id: ("paper:" + b.evidence.paper_id)
+                if b.evidence.paper_id and not b.evidence.external
+                else "citation:" + b.citation_id
+                for b in (bindings or [])
+            }
+            text = answer_draft(raw, sources if bindings is not None else None)
+            if text != previous and (len(text) - len(previous) >= 8 or "[E" in text):
                 previous = text
                 report_answer_draft(text)
 
@@ -291,7 +299,10 @@ async def generate_answer_node(
         answer_calls=1,
         input_tokens=(
             max(256, (len(prompt) * 3) // 2 + 256)
-            if deps.config.generation.max_context_chars > 16_000
+            if (
+                deps.config.generation.adaptive_budget
+                or deps.config.generation.max_context_chars > 16_000
+            )
             else 4000
         ),
         output_tokens=reserved_output_tokens,
@@ -304,7 +315,7 @@ async def generate_answer_node(
     # 只有实际开始生成时才丢弃上一版，预算不足时可保留通过验证的部分结论。
     state = _validated(state, candidate=None, evaluation=None)
     try:
-        generation = await _generate_with_usage(deps.llm, prompt)
+        generation = await _generate_with_usage(deps.llm, prompt, bindings)
     except Exception as error:
         manager.settle(token, failed=True)
         detail = (

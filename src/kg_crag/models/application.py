@@ -62,6 +62,7 @@ class QueryRequest(StrictModel):
     question: str = Field(min_length=1, max_length=2000)
     mode: ApplicationMode = ApplicationMode.REPLAY
     replay_case_id: str | None = Field(default=None, pattern=r"^[a-z0-9-]{3,64}$")
+    research_depth: Literal["quick", "standard", "deep"] = "standard"
     allow_web: bool = False
     include_trace: bool = False
     conversation_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")

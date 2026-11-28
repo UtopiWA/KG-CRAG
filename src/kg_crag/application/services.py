@@ -44,6 +44,7 @@ from kg_crag.models import (
     TraceSummary,
 )
 from kg_crag.models.domain import Evidence, EvidenceSourceType
+from kg_crag.providers.usage import ProviderUsage
 from kg_crag.settings import Settings
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -109,6 +110,7 @@ class LiveQueryExecution:
     correction: CorrectionRunResult
     runtime_identity: RuntimeIdentitySummary
     elapsed_ms: int | None = None
+    provider_usage: tuple[ProviderUsage, ...] = ()
 
 
 def _source_channels(evidence: Evidence | None, *, external: bool) -> list[PublicSourceType]:
@@ -242,6 +244,7 @@ class GroundedAnswerQueryAdapter:
                         name
                         for name in str(event.details.get("budget_dimensions", "")).split(",")
                         if name in type(result.budget.answer.used).model_fields
+                        or name == "combined_tokens"
                     ]
                     break
         budget = ApplicationBudgetSummary(
@@ -266,6 +269,21 @@ class GroundedAnswerQueryAdapter:
             stop_reason=result.stop_reason.value,
             exhausted_dimensions=exhausted_dimensions,
         )
+        if isinstance(execution, LiveQueryExecution) and execution.provider_usage:
+            calls = execution.provider_usage
+            flags = [call.estimated for call in calls]
+            budget = budget.model_copy(
+                update={
+                    "model_calls": len(calls),
+                    "input_tokens": sum(call.input_tokens for call in calls),
+                    "output_tokens": sum(call.output_tokens for call in calls),
+                    "token_usage_source": TokenUsageSource.ESTIMATED
+                    if all(flags)
+                    else TokenUsageSource.MIXED
+                    if any(flags)
+                    else TokenUsageSource.ACTUAL,
+                }
+            )
         response = QueryResponse(
             mode=ApplicationMode.LIVE,
             request_id=request_id,

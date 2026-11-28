@@ -1,6 +1,9 @@
 """从不完整的结构化回答中读取 claims.text，拒绝输出其他字段。"""
 
 import json
+import re
+
+from kg_crag.answering.context import claim_separator
 
 _DECODER = json.JSONDecoder()
 
@@ -37,7 +40,7 @@ def _prefix_string(raw: str, position: int) -> tuple[str, int, bool]:
     return "", len(raw), False
 
 
-def answer_draft(raw: str) -> str:
+def answer_draft(raw: str, sources: dict[str, str] | None = None) -> str:
     raw = raw.lstrip()
     header, separator, body = raw.partition("\n")
     if separator and header.casefold() in {"```", "```json"}:
@@ -45,7 +48,9 @@ def answer_draft(raw: str) -> str:
     if not raw.startswith("{"):
         return ""
     position = 1
-    texts: list[str] = []
+    claims: list[dict[str, object]] = []
+    current: dict[str, object] | None = None
+    text_complete = False
     try:
         while True:
             position = _space(raw, position)
@@ -67,30 +72,75 @@ def answer_draft(raw: str) -> str:
             if raw[position] != "{":
                 break
             position += 1
+            current, text_complete = {}, False
             while True:
                 position = _space(raw, position)
                 key, position = _DECODER.raw_decode(raw, position)
                 position = _space(raw, position)
                 if raw[position] != ":":
-                    return "\n\n".join(texts)
+                    raise ValueError("incomplete field")
                 position = _space(raw, position + 1)
                 if key == "text" and raw[position] == '"':
-                    value, position, complete = _prefix_string(raw, position)
-                    texts.append(value)
-                    if not complete:
-                        return "\n\n".join(texts)
+                    value, position, text_complete = _prefix_string(raw, position)
+                    current["text"] = " ".join(value.split())
+                    if not text_complete:
+                        raise ValueError("incomplete text")
                 else:
-                    _, position = _DECODER.raw_decode(raw, position)
+                    value, position = _DECODER.raw_decode(raw, position)
+                    if key in {"citation_ids", "facet_ids"} and isinstance(value, list):
+                        current[key] = [v for v in value if isinstance(v, str)]
                 position = _space(raw, position)
                 if raw[position] == "}":
                     position = _space(raw, position + 1)
                     break
                 if raw[position] != ",":
-                    return "\n\n".join(texts)
+                    raise ValueError("incomplete object")
                 position += 1
+            current["complete"] = text_complete
+            claims.append(current)
+            current = None
+            position = _space(raw, position)
             if raw[position] != ",":
                 break
             position += 1
     except (ValueError, IndexError):
-        pass
-    return "\n\n".join(texts)
+        if current and current.get("text"):
+            current["complete"] = text_complete
+            claims.append(current)
+    # 仅投影已知文本与来源 ID，段落规则与最终回答一致，绝不显示其他 JSON 字段。
+    parts: list[str] = []
+    previous_text = ""
+    previous_facets: list[str] = []
+    used: list[str] = []
+    for claim in claims:
+        text = str(claim.get("text", ""))
+        if not text:
+            continue
+        facets = claim.get("facet_ids", [])
+        facet_ids = [f for f in facets if isinstance(f, str)] if isinstance(facets, list) else []
+        if parts:
+            parts.append(claim_separator(previous_text, previous_facets, text, facet_ids))
+        parts.append(text)
+        ids = claim.get("citation_ids", [])
+        if claim.get("complete") and isinstance(ids, list):
+            for citation in dict.fromkeys(ids):
+                if re.fullmatch(r"E[1-9][0-9]*", citation) and (
+                    sources is None or citation in sources
+                ):
+                    parts.append(f" [{citation}]")
+                    if citation not in used:
+                        used.append(citation)
+        previous_text, previous_facets = text, facet_ids
+    answer = "".join(parts)
+    if sources is not None:
+        groups: dict[str, list[str]] = {}
+        for citation in used:
+            groups.setdefault(sources[citation], []).append(citation)
+        aliases = {
+            value: f"E{i}"
+            for i, value in enumerate((v for values in groups.values() for v in values), 1)
+        }
+        answer = re.sub(
+            r"\[(E[1-9][0-9]*)\]", lambda match: "[" + aliases.get(match[1], match[1]) + "]", answer
+        )
+    return answer

@@ -37,6 +37,7 @@ export const endingLabel = (code: string) => label(endings, code, '本轮已结�
 
 export function budgetLimitLabel(dimension: string): string {
   const labels: Record<string, string> = {
+    combined_tokens: '本轮输入与输出的合计额度不足',
     input_tokens: '本轮输入额度不足', output_tokens: '本轮输出额度不足',
     context_chars: '回答上下文容量不足', latency_ms: '本轮处理时限已到',
     answer_calls: '已达到回答重试次数上限', critic_calls: '已达到核查次数上限',

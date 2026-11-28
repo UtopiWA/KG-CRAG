@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import TableBrowser from './TableBrowser.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ArrowLeft, ArrowRight, BookOpenText, FileText, UploadCloud } from 'lucide-vue-next'
 import { RequestError } from './api'
 import { activateSnapshot, createBuild, getDocument, listDocuments, loadBuild, stageLabel, uploadPdf } from './library'
-import type { Build, LibraryDocument, LibraryPage } from './library'
+import type { Build, LibraryDocument, LibraryPage, UploadProgress } from './library'
 import { libraryPageCount, libraryPageOffset, libraryPageSize, parseLibraryPage } from './pagination'
 import { readerHref } from './reading'
 
@@ -17,6 +16,8 @@ const pageInput = ref('1')
 const pageInputError = ref(false)
 const loading = ref(true)
 const busy = ref(false)
+const uploadState = ref<UploadProgress>()
+const uploadName = ref('')
 const error = ref('')
 const fileInput = ref<HTMLInputElement>()
 let polling: ReturnType<typeof setTimeout> | undefined
@@ -119,13 +120,18 @@ async function importFile(event: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
+  const initialSelection = selection
   busy.value = true
+  uploadName.value = file.name
+  uploadState.value = { phase: 'uploading', percent: 0 }
   error.value = ''
   try {
-    const document = await uploadPdf(file)
+    const document = await uploadPdf(file, state => { uploadState.value = state })
     await refresh(1)
-    await selectDocument(document)
+    if (selection === initialSelection) await selectDocument(document)
+    uploadState.value = { phase: 'completed', percent: 100 }
   } catch (cause) {
+    uploadState.value = { phase: 'failed', percent: 0 }
     showError(cause)
   } finally {
     busy.value = false
@@ -182,6 +188,11 @@ onBeforeUnmount(() => {
         <button class="primary-button" type="button" :disabled="busy" @click="fileInput?.click()"><UploadCloud :size="17" /> 上传 PDF</button>
       </div>
     </div>
+    <div v-if="uploadState" class="upload-state" role="status">
+      <span>{{ uploadName }} · {{ uploadState.phase === 'uploading' ? `上传中 ${uploadState.percent}%` : uploadState.phase === 'validating' ? '正在校验 PDF…' : uploadState.phase === 'completed' ? '上传完成' : '上传未完成' }}</span>
+      <progress v-if="uploadState.phase === 'uploading'" :value="uploadState.percent" max="100" aria-label="PDF 上传进度"></progress>
+      <progress v-else-if="uploadState.phase === 'validating'" aria-label="正在校验 PDF"></progress>
+    </div>
     <p v-if="error" class="library-error" role="alert">{{ error }}</p>
     <div class="library-grid">
       <div class="document-list">
@@ -221,7 +232,6 @@ onBeforeUnmount(() => {
               @click="startBuild">{{ build?.retryable ? '重试构建' : '构建索引' }}</button>
           </div>
           <p v-if="!selected.pdf_available" class="muted">此文献没有可读取的本地原文。</p>
-          <TableBrowser v-if="selected.pdf_available" :key="selected.paper_id" :paper-id="selected.paper_id" />
           <div v-if="build" class="build-state" role="status">
             <strong>{{ build.stage === 'ready' && !selected.indexed ? '待启用' : stageLabel[build.stage] }}</strong>
             <progress v-if="inProgress" aria-label="正在构建索引"></progress>

@@ -12,7 +12,7 @@
 #### Scenario: Model provides invalid source selection
 
 - **WHEN** 摘录或表格来源无法验证
-- **THEN** 拒绝该选择，允许有界纠正；仍失败时保留原始证据，不生成虚构事实
+- **THEN** 拒绝该选择，保留可验证原始证据，不重复抄写长摘录，不生成虚构事实
 
 #### Scenario: Supplementary retrieval finds a numeric table
 

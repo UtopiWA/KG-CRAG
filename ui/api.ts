@@ -1,6 +1,7 @@
 export interface QueryInput {
   question: string
   conversation_id?: string
+  research_depth?: 'quick' | 'standard' | 'deep'
   allow_web: boolean
 }
 
@@ -197,6 +198,7 @@ export function postQuery(
     question: input.question.trim(),
     mode: 'live',
     allow_web: input.allow_web,
+    research_depth: input.research_depth ?? 'standard',
     include_trace: false,
     conversation_id: input.conversation_id,
   }

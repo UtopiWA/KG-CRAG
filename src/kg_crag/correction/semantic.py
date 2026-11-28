@@ -27,7 +27,7 @@ from kg_crag.retrieval.context_windows import query_windows, source_quote
 class SemanticSupport(StrictModel):
     facet_id: str
     evidence_id: str
-    quote: str = Field(min_length=1, max_length=6000)
+    quote: str | None = Field(default=None, min_length=1, max_length=6000)
     strength: float = Field(ge=0, le=1)
     reason: str = Field(min_length=1, max_length=300)
 
@@ -76,7 +76,7 @@ class SemanticEvidenceAssessor:
         base = build_coverage_matrix(
             facets,
             evidence,
-            rule_version="semantic-support-v1",
+            rule_version="semantic-support-v2",
             verifier=ExternalVerifier() if external else verifier,
         )
         valid_ids = {
@@ -106,19 +106,23 @@ class SemanticEvidenceAssessor:
                 for e in sources
             ],
         }
+        system = self.prompt + "\nJSON Schema:\n" + json.dumps(SupportPlan.model_json_schema())
         serialized = json.dumps(payload, ensure_ascii=False)
-        while len(serialized) > self.config.max_input_chars and payload["evidence"]:
+        while len(serialized) + len(system) > self.config.max_input_chars and payload["evidence"]:
             payload["evidence"].pop()
             serialized = json.dumps(payload, ensure_ascii=False)
         calls, input_count, output_count, estimated = 0, 0, 0, False
-        status, rejected = "no_sources", 0
+        status, rejected = "input_limit" if sources and not payload["evidence"] else "no_sources", 0
         supports: dict[tuple[str, str], SemanticSupport] = {}
         sufficient_ids: set[str] = set()
-        if facets and payload["evidence"] and len(serialized) <= self.config.max_input_chars:
-            system = self.prompt + "\nJSON Schema:\n" + json.dumps(SupportPlan.model_json_schema())
+        if (
+            facets
+            and payload["evidence"]
+            and len(serialized) + len(system) <= self.config.max_input_chars
+        ):
             calls, input_count, output_count, estimated = (
                 1,
-                len(serialized + system),
+                max(1, (len(serialized + system) + 2) // 3),
                 self.config.max_output_tokens,
                 True,
             )
@@ -140,7 +144,7 @@ class SemanticEvidenceAssessor:
                 output_count = (
                     generation.output_tokens
                     if generation.output_tokens is not None
-                    else len(generation.content)
+                    else (len(generation.content) + 2) // 3
                 )
                 estimated = not generation.has_actual_usage
                 plan = SupportPlan.model_validate_json(json_body(generation.content))
@@ -151,7 +155,10 @@ class SemanticEvidenceAssessor:
                     if (
                         item.facet_id not in facet_ids
                         or item.evidence_id not in by_id
-                        or source_quote(by_id[item.evidence_id], item.quote) is None
+                        or (
+                            item.quote is not None
+                            and source_quote(by_id[item.evidence_id], item.quote) is None
+                        )
                     ):
                         rejected += 1
                         continue
@@ -175,7 +182,7 @@ class SemanticEvidenceAssessor:
                         "status": CoverageStatus.MATCHED if support else CoverageStatus.NOT_MATCHED,
                         "matched": support is not None,
                         "support_strength": support.strength if support else None,
-                        "basis": ["semantic_model", "exact_source_quote"] if support else [],
+                        "basis": ["semantic_model", "verified_input_source"] if support else [],
                         "reason": support.reason
                         if support
                         else "semantic_" + status + "_unsupported",
@@ -186,7 +193,7 @@ class SemanticEvidenceAssessor:
         matrix = CoverageMatrix(
             matrix_id="matrix-"
             + stable_digest([entry.model_dump(mode="json") for entry in entries])[:16],
-            rule_version="semantic-support-v1",
+            rule_version="semantic-support-v2",
             facet_ids=base.facet_ids,
             evidence_ids=base.evidence_ids,
             entries=entries,

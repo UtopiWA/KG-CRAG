@@ -28,6 +28,7 @@ from kg_crag.models import (
     ErrorCode,
     ErrorDetail,
     Evidence,
+    StopReason,
     StopResult,
     TraceEvent,
 )
@@ -243,7 +244,31 @@ async def assess_semantic_node(state: AgentState, deps: WorkflowDependencies) ->
             assessment.details,
         ),
     )
-    return assess_node(updated, deps, semantic_matrix=assessment.matrix)
+    assessed = assess_node(updated, deps, semantic_matrix=assessment.matrix)
+    if assessment.details.get("assessment_status") not in {"model", "no_sources"}:
+        failed = correction_state_from_agent(assessed)
+        return _validated_update(
+            failed,
+            decision=CorrectionDecision(
+                decision_id="decision-"
+                + stable_digest({"run": failed.identity.run_id, "stage": "assessment_unavailable"})[
+                    :16
+                ],
+                selected=None,
+                utility=0,
+                reason_code="assessment_unavailable",
+                stop_reason=StopReason.EXECUTION_FAILED,
+            ),
+            errors=[
+                *failed.errors,
+                ErrorDetail(
+                    code=ErrorCode.EXTERNAL_SERVICE,
+                    message="semantic evidence assessment unavailable",
+                    retryable=True,
+                ),
+            ],
+        )
+    return assessed
 
 
 def decide_node(state: AgentState, deps: WorkflowDependencies) -> AgentState:

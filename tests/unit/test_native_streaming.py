@@ -5,9 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from kg_crag.answering.context import render_answer_claims
 from kg_crag.answering.streaming import answer_draft
 from kg_crag.api.query_stream import stream_query
-from kg_crag.models import QueryResponse
+from kg_crag.models import GroundedClaim, QueryResponse
 from kg_crag.providers import OpenAICompatibleLLMProvider
 from kg_crag.workflow.progress import report_answer_draft
 
@@ -25,10 +26,35 @@ def test_partial_json_only_exposes_answer_text() -> None:
     )
     drafts = [answer_draft(raw[:i]) for i in range(len(raw) + 1)]
     assert any("First line" in draft for draft in drafts[:-1])
-    assert drafts[-1] == 'First line with "quoted" words and 中文。\n\nSecond line 😀.'
+    assert drafts[-1] == 'First line with "quoted" words and 中文。 [E1]\n\nSecond line 😀.'
     assert not any("PRIVATE" in draft or "citation_ids" in draft for draft in drafts)
     for draft in drafts:
         json.dumps(draft, ensure_ascii=False).encode("utf-8")
+
+
+def test_streamed_claims_keep_final_paragraphs_and_show_citations_before_completion() -> None:
+    claims = [
+        GroundedClaim(
+            claim_id="claim-" + str(i) * 16,
+            text=text,
+            claim_type="fact",
+            citation_ids=[f"E{i}"],
+            facet_ids=["facet-one"],
+        )
+        for i, text in [(1, "First statement."), (2, "Second statement.")]
+    ]
+    payload = {
+        "claims": [
+            {"facet_ids": claim.facet_ids, "citation_ids": claim.citation_ids, "text": claim.text}
+            for claim in claims
+        ]
+    }
+    raw = json.dumps(payload)
+    drafts = [answer_draft(raw[:i]) for i in range(len(raw))]
+    assert any("[E1]" in draft and "Second" not in draft for draft in drafts)
+    assert answer_draft(raw) == render_answer_claims(claims)
+    assert "\n\n" not in answer_draft(raw)
+    assert "E2" not in answer_draft(raw, {"E1": "paper-a"})
 
 
 async def test_provider_streams_content_and_reads_actual_usage() -> None:

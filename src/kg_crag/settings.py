@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     live_enable_reranker: bool = True
     live_enable_answer_critic: bool = False
     live_paper_context_limit: int = Field(default=5, ge=1, le=10)
+    llm_json_mode: bool = True
     llm_max_output_tokens: int = Field(default=1600, ge=128, le=4000)
     llm_reasoning_effort: Literal["provider-default", "low", "high", "max"] = "provider-default"
     application_memory_target_mb: int = Field(default=10_240, ge=1024, le=10_240)

@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, KeepAlive } from 'vue'
 import {
-  ArrowUp, BookOpen, BookOpenText, Boxes, ChevronUp, CircleAlert,
+  ArrowDown, ArrowUp, BookOpen, BookOpenText, Boxes, ChevronUp, CircleAlert,
   ListTree, LoaderCircle, Menu, MessageSquare, Plus, Search, Settings2, Square, Trash2, X,
 } from 'lucide-vue-next'
 import EvidencePanel from './EvidencePanel.vue'
 import { questionTime, showQuestionTime } from './conversation'
+import { TranscriptFollow, researchDepths } from './scrolling'
 import LibraryView from './LibraryView.vue'
 import {
   createConversation, deleteConversation, describeError, fetchReadiness, getConversation,
@@ -40,6 +41,10 @@ const stageLabels = {
 const view = ref<'chat' | 'library'>('chat')
 const draft = ref('')
 const allowWeb = ref(false)
+const depthIndex = ref(1)
+const depth = computed(() => researchDepths[depthIndex.value]!)
+const follow = reactive(new TranscriptFollow())
+let touchY: number | undefined
 const turns = ref<Turn[]>([])
 const history = ref<ConversationSummary[]>([])
 const conversationId = ref<string>()
@@ -67,6 +72,7 @@ let readinessTimer: ReturnType<typeof setTimeout> | undefined
 let mounted = false
 
 const working = computed(() => !!runningTurn.value || history.value.some(item => item.running))
+const inputBlocked = computed(() => historyLoading.value || (working.value && (runningConversation.value !== conversationId.value || !runningTurn.value)))
 const evidenceTurn = computed(() => turns.value.find(turn => turn.id === activeEvidence.value))
 const liveReady = computed(() => readiness.value?.available_modes.includes('live') ?? false)
 const serviceLabel = computed(() => {
@@ -133,8 +139,23 @@ function closeSettings() {
   settingsButton.value?.focus()
 }
 
-function scrollToLatest() {
-  void nextTick(() => transcript.value?.scrollTo({ top: transcript.value.scrollHeight }))
+function scrollToLatest(force = false) {
+  if (force) follow.resume()
+  void nextTick(() => {
+    if (follow.following && transcript.value) transcript.value.scrollTo({ top: transcript.value.scrollHeight })
+  })
+}
+
+function onTranscriptScroll() {
+  if (transcript.value) follow.update(transcript.value)
+}
+function onTranscriptKey(event: KeyboardEvent) {
+  if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) follow.pause()
+}
+function onTranscriptTouch(event: TouchEvent) {
+  const next = event.touches[0]?.clientY
+  if (next !== undefined && touchY !== undefined && next > touchY) follow.pause()
+  touchY = next
 }
 
 async function refreshHistory() {
@@ -162,7 +183,7 @@ async function selectHistory(id: string) {
       activeEvidence.value = undefined
       activeCitation.value = undefined
       draft.value = ''
-      scrollToLatest()
+      scrollToLatest(true)
       return
     }
     const detail = await getConversation(id)
@@ -182,7 +203,7 @@ async function selectHistory(id: string) {
     activeEvidence.value = undefined
     activeCitation.value = undefined
     draft.value = ''
-    scrollToLatest()
+    scrollToLatest(true)
   } catch (error) {
     if (generation === historySelection) {
       historyError.value = error instanceof RequestError ? error.message : '无法打开此对话。'
@@ -235,6 +256,7 @@ function submitDraft() {
 }
 
 function editQuestion(question: string) {
+  if (inputBlocked.value) return
   draft.value = question
   composer.value?.focus()
 }
@@ -243,6 +265,7 @@ async function submit(question: string) {
   if (!question || working.value || historyLoading.value) return
   const id = ++sequence
   const controller = new AbortController()
+  const submittedOptions = { research_depth: depth.value.value, allow_web: allowWeb.value }
   const selectedGeneration = historySelection
   let owner = conversationId.value
   turns.value.push({ id, question, startedAt: new Date().toISOString(), state: 'waiting' })
@@ -251,7 +274,7 @@ async function submit(question: string) {
   runningTurn.value = turn
   runningConversation.value = owner
   draft.value = ''
-  scrollToLatest()
+  scrollToLatest(true)
   try {
     if (!owner) {
       const created = await createConversation(controller.signal)
@@ -265,7 +288,7 @@ async function submit(question: string) {
     const result = await postQuery({
       question,
       conversation_id: owner,
-      allow_web: allowWeb.value,
+      ...submittedOptions,
     }, controller.signal, (event: QueryUpdate) => {
       if (pending?.id !== id || controller.signal.aborted) return
       if (event.type === 'stage') turn.stage = stageLabels[event.stage]
@@ -338,8 +361,11 @@ function onComposerKey(event: KeyboardEvent) {
         </div>
       </header>
 
-      <LibraryView v-if="view === 'library'" @activated="refreshReadiness" />
-      <div v-show="view === 'chat'" ref="transcript" class="transcript" aria-label="对话记录" aria-live="polite">
+      <KeepAlive><LibraryView v-if="view === 'library'" @activated="refreshReadiness" /></KeepAlive>
+      <div v-show="view === 'chat'" ref="transcript" class="transcript" aria-label="对话记录" aria-live="polite" tabindex="0"
+        @scroll.passive="onTranscriptScroll" @wheel.passive="($event.deltaY < 0) && follow.pause()"
+        @keydown="onTranscriptKey" @touchstart.passive="touchY = $event.touches[0]?.clientY"
+        @touchmove.passive="onTranscriptTouch">
         <div v-if="turns.length === 0" class="welcome">
           <span class="welcome-icon"><BookOpenText :size="30" :stroke-width="1.65" /></span>
           <h2>想从论文中了解什么？</h2>
@@ -361,7 +387,7 @@ function onComposerKey(event: KeyboardEvent) {
               <div class="assistant-content">
                 <div class="answer-label"><strong>KG-CRAG</strong></div>
                 <template v-if="turn.state === 'waiting'">
-                  <p v-if="turn.streamedText" class="answer-text">{{ turn.streamedText }}</p>
+                  <p v-if="turn.streamedText" class="answer-text"><template v-for="(part, index) in turn.streamedText.split(/(\[E[1-9][0-9]*\])/u)" :key="index"><span v-if="/^\[E[1-9][0-9]*\]$/.test(part)" class="inline-citation draft-citation" title="引用待核查">{{ part }}</span><template v-else>{{ part }}</template></template></p>
                   <p v-else class="status-message" role="status">{{ turn.stage ?? '正在准备问答…' }}</p>
                 </template>
                 <p v-else-if="turn.state === 'stopped'" class="status-message">已停止此请求。</p>
@@ -405,26 +431,27 @@ function onComposerKey(event: KeyboardEvent) {
       </div>
 
       <form v-show="view === 'chat'" class="composer-region" @submit.prevent="submitDraft">
-        <p v-if="working && runningConversation && conversationId !== runningConversation" class="running-notice">另一会话正在生成。<button type="button" @click="selectHistory(runningConversation)">查看运行中的会话</button></p>
-        <p v-else-if="working && !runningTurn" class="running-notice">已有会话正在生成，请等待完成。</p>
+        <button v-if="!follow.following && turns.length" class="jump-latest" type="button" aria-label="回到最新消息" @click="scrollToLatest(true)"><ArrowDown :size="17" /></button>
         <div class="composer">
-          <textarea ref="composer" v-model="draft" aria-label="输入科研问题" placeholder="关于科研文献，问一个问题…" rows="2" maxlength="2000" @keydown="onComposerKey"></textarea>
+          <textarea ref="composer" v-model="draft" aria-label="输入科研问题" placeholder="关于科研文献，问一个问题…" rows="2" maxlength="2000" :disabled="inputBlocked" @keydown="onComposerKey"></textarea>
           <div class="composer-actions">
             <div class="composer-options">
               <div class="settings" @keydown.esc.stop="closeSettings">
                 <button ref="settingsButton" type="button" class="settings-button" :aria-expanded="settingsOpen"
                   :aria-controls="settingsOpen ? 'workbench-query-settings' : undefined" @click="settingsOpen = !settingsOpen">
-                  <Settings2 :size="16" /><span>问答设置</span><ChevronUp :size="14" />
+                  <Settings2 :size="16" /><span>研究深度 · {{ depth.label }}</span><ChevronUp :size="14" />
                 </button>
                 <div v-if="settingsOpen" id="workbench-query-settings" class="settings-popover">
-                  <div class="popover-heading"><strong>问答设置</strong><button type="button" class="icon-button" aria-label="关闭问答设置" @click="closeSettings"><X :size="16" /></button></div>
-                  <label class="check"><input v-model="allowWeb" type="checkbox" /> 允许联网补充搜索</label>
+                  <div class="popover-heading"><strong>研究深度</strong><button type="button" class="icon-button" aria-label="关闭研究深度" @click="closeSettings"><X :size="16" /></button></div>
+                  <input v-model.number="depthIndex" class="depth-slider" type="range" min="0" max="2" step="1" aria-label="研究深度" :aria-valuetext="depth.label" />
+                  <div class="depth-labels"><button v-for="(option, index) in researchDepths" :key="option.value" type="button" :aria-pressed="depthIndex === index" @click="depthIndex = index">{{ option.label }}</button></div>
+                  <p class="muted depth-description">{{ depth.description }}</p>
                 </div>
               </div>
-              <span v-if="allowWeb">已允许联网搜索</span>
+              <label class="check web-option"><input v-model="allowWeb" type="checkbox" /> 允许网页搜索</label>
             </div>
-            <button v-if="working" type="button" class="send-button" :disabled="!runningTurn" aria-label="停止请求" @click="stop"><Square :size="15" fill="currentColor" /></button>
-            <button v-else type="submit" class="send-button" aria-label="发送问题" :disabled="!draft.trim() || historyLoading"><ArrowUp :size="20" /></button>
+            <button v-if="working && runningConversation === conversationId && runningTurn" type="button" class="send-button" aria-label="停止请求" @click="stop"><Square :size="15" fill="currentColor" /></button>
+            <button v-else type="submit" class="send-button" aria-label="发送问题" :disabled="!draft.trim() || historyLoading || working"><ArrowUp :size="20" /></button>
           </div>
         </div>
       </form>

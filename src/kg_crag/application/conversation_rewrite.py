@@ -107,6 +107,7 @@ def build_conversation_rewriter(settings: Settings, root: Path) -> ConversationR
         timeout_seconds=timeout,
         max_output_tokens=settings.conversation_rewrite_max_output_tokens,
         reasoning_effort=settings.conversation_rewrite_reasoning_effort,
+        structured_output=settings.llm_json_mode,
     )
     return ConversationRewriter(
         provider,

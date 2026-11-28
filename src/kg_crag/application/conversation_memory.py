@@ -173,6 +173,7 @@ def build_conversation_memory(settings: Settings, root: Path) -> ConversationMem
         timeout_seconds=settings.conversation_summary_timeout_seconds,
         max_output_tokens=settings.conversation_summary_max_output_tokens,
         reasoning_effort="low",
+        structured_output=settings.llm_json_mode,
     )
     return ConversationMemoryService(
         provider,

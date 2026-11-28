@@ -70,6 +70,18 @@ async def test_invalid_model_response_fails_closed() -> None:
     assert result.details["assessment_status"] == "unavailable"
 
 
+async def test_prompt_capacity_failure_is_not_reported_as_missing_documents() -> None:
+    facets = list(analyze_question("q", "What is HippoRAG?").facets)
+    result = await SemanticEvidenceAssessor(
+        MockLLMProvider("must not call"),
+        SemanticAssessmentConfig(max_input_chars=4000),
+        "Schema or prompt overhead " * 300,
+    ).assess("What is HippoRAG?", facets, [source()])
+    assert result.details["assessment_status"] == "input_limit"
+    assert result.details["model_calls"] == 0
+    assert not any(entry.matched for entry in result.matrix.entries)
+
+
 async def test_high_partial_score_requires_explicit_sufficiency_verdict() -> None:
     facets = list(analyze_question("q", "What is HippoRAG?").facets)
     payload = {

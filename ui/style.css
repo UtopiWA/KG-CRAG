@@ -206,14 +206,6 @@ button svg, .brand svg, .evidence-header svg { flex-shrink: 0; }
   .messages { padding-top: 22px; }
 }
 /* 表格浏览沿用工作台的白底与蓝色交互。 */
-.table-browser { margin-top: 18px; }
-.table-browser summary { cursor: pointer; color: #1764d2; }
-.table-browser form, .table-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0; }
-.table-browser input { width: 70px; }
-.table-scroll { overflow-x: auto; max-height: 440px; }
-.table-scroll table { border-collapse: collapse; width: 100%; font-size: 13px; }
-.table-scroll th, .table-scroll td { border: 1px solid #dce5f1; padding: 8px; text-align: left; }
-.table-scroll th { background: #edf4ff; position: sticky; top: 0; }
 .textLayer span.evidence-highlight { background-color: #ffdd5588; box-shadow: 0 0 0 1px #e4b62b; }
 .pdf-evidence-region { position: absolute; pointer-events: none; background: #ffdd5533; outline: 2px solid #dba720; z-index: 3; }
 
@@ -221,5 +213,16 @@ button svg, .brand svg, .evidence-header svg { flex-shrink: 0; }
 @keyframes running-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .running-spinner { animation-duration: 3s; } }
 .question-time { display: block; margin: 18px 0; text-align: center; color: var(--muted); font-size: .75rem; }
-.running-notice { padding: 0 8px 8px; color: var(--muted); font-size: .8rem; }
-.running-notice button { border: 0; background: none; color: var(--blue); }
+
+.depth-slider { width: 100%; margin: 18px 0 6px; accent-color: var(--blue); cursor: pointer; }
+.depth-labels { display: flex; justify-content: space-between; gap: 16px; }
+.depth-labels button { border: 0; background: transparent; color: var(--muted); padding: 4px; font-size: .8rem; }
+.depth-labels button[aria-pressed="true"] { color: var(--blue); font-weight: 650; }
+.depth-description { margin-top: 12px; font-size: .77rem; }
+.web-option { font-size: .78rem; white-space: nowrap; }
+.composer-region { position: relative; }
+.jump-latest { position: absolute; top: -44px; left: calc(50% - 17px); display: grid; place-items: center; width: 34px; height: 34px; background: white; border: 1px solid var(--line); border-radius: 50%; color: var(--blue); box-shadow: 0 2px 8px #14274c12; }
+textarea:disabled { opacity: .5; cursor: not-allowed; }
+.draft-citation { display: inline-block; color: var(--blue); font-size: .8em; }
+.upload-state { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 12px 0; color: var(--muted); font-size: .82rem; }
+.upload-state progress { width: 140px; accent-color: var(--blue); }

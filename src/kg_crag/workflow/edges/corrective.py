@@ -10,6 +10,8 @@ from kg_crag.workflow.state import AgentState, correction_state_from_agent
 
 def route_after_assess(state: AgentState) -> Literal["decide", "finalize"]:
     validated = correction_state_from_agent(state)
+    if validated.decision and validated.decision.stop_reason is StopReason.EXECUTION_FAILED:
+        return "finalize"
     return "finalize" if validated.sufficiency and validated.sufficiency.sufficient else "decide"
 
 

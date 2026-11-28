@@ -1,38 +1,42 @@
 """按问题挑选原文窗口并提供有来源的原始表格数值。"""
 
+from __future__ import annotations
+
 import asyncio
 import hashlib
 import json
+from collections import OrderedDict
+from copy import copy
 from dataclasses import dataclass
 from itertools import zip_longest
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from pydantic import Field
 
-from kg_crag.application.tables import locate_pdf_quote, read_page_tables
+from kg_crag.application.tables import read_page_tables
 from kg_crag.indexing.processed import ProcessedPaper
 from kg_crag.ingestion.pdf_layout import table_text
 from kg_crag.models import Evidence, EvidenceLocation, EvidenceSourceType
 from kg_crag.models.domain import StrictModel
 from kg_crag.models.ingestion import PageStructure
 from kg_crag.models.research import ResearchConfig
-from kg_crag.providers import LLMGeneration, LLMProvider, UsageAwareLLMProvider
+from kg_crag.providers import (
+    LLMGeneration,
+    LLMProvider,
+    OpenAICompatibleLLMProvider,
+    UsageAwareLLMProvider,
+)
 from kg_crag.providers.structured import json_body
 from kg_crag.retrieval.context_windows import (
     broad_question,
     query_windows,
-    source_quote,
 )
 
 
-class SourceWindow(StrictModel):
-    evidence_id: str
-    quote: str = Field(min_length=1, max_length=6000)
-
-
 class ResearchPlan(StrictModel):
-    windows: list[SourceWindow] = Field(default_factory=list, max_length=20)
+    source_ids: list[str] = Field(default_factory=list, max_length=20)
 
 
 @dataclass
@@ -61,6 +65,31 @@ class ResearchAssistant:
         self.papers = {p.paper_id: p for p in papers}
         self.root = workspace_root.resolve()
         self.pdf_paths = pdf_paths or {}
+        self._table_cache: OrderedDict[tuple[str, int, int, int], list[PageStructure]] = (
+            OrderedDict()
+        )
+        self._cache_lock = Lock()
+
+    def configured(self, config: ResearchConfig) -> ResearchAssistant:
+        scoped = copy(self)
+        scoped.config = config
+        if isinstance(self.llm, OpenAICompatibleLLMProvider):
+            scoped.llm = self.llm.configured(max_output_tokens=config.max_output_tokens)
+        return scoped
+
+    def _page_tables(self, path: Path, page: int) -> list[PageStructure]:
+        stat = path.stat()
+        key = (str(path), stat.st_mtime_ns, stat.st_size, page)
+        with self._cache_lock:
+            if key in self._table_cache:
+                self._table_cache.move_to_end(key)
+                return self._table_cache[key]
+        tables = read_page_tables(path, page)
+        with self._cache_lock:
+            self._table_cache[key] = tables
+            while len(self._table_cache) > self.config.table_cache_pages:
+                self._table_cache.popitem(last=False)
+        return tables
 
     def expand_sources(self, evidence: list[Evidence]) -> list[Evidence]:
         selected = {e.source_id: e for e in evidence}
@@ -93,6 +122,7 @@ class ResearchAssistant:
     def collect_tables(self, evidence: list[Evidence]) -> dict[str, tuple[Evidence, PageStructure]]:
         tables: dict[str, tuple[Evidence, PageStructure]] = {}
         visited: set[tuple[str, int]] = set()
+        verified_paths: set[Path] = set()
         for item in evidence:
             paper = self.papers.get(item.paper_id or "")
             if paper is None or paper.paper is None:
@@ -105,10 +135,11 @@ class ResearchAssistant:
             path = source.resolve()
             if not path.is_relative_to(self.root) or not path.is_file():
                 continue
-            if len(path.stem) == 64:
+            if len(path.stem) == 64 and path not in verified_paths:
                 with path.open("rb") as handle:
                     if hashlib.file_digest(handle, "sha256").hexdigest() != path.stem:
                         continue
+                verified_paths.add(path)
             if item.location.page is None:
                 continue
             chunk = next((c for c in paper.chunks if c.chunk_id == item.source_id), None)
@@ -124,7 +155,7 @@ class ResearchAssistant:
                     return tables
                 visited.add(key)
                 try:
-                    structures = read_page_tables(path, page)
+                    structures = self._page_tables(path, page)
                 except (OSError, ValueError, RuntimeError):
                     continue
                 table_source = item.model_copy(
@@ -148,47 +179,46 @@ class ResearchAssistant:
         feedback: str | None = None,
     ) -> ResearchResult:
         result = ResearchResult(evidence=list(evidence))
-        if not self.config.enabled:
+        if not self.config.enabled or not evidence:
+            result.status = "disabled" if not self.config.enabled else "no_sources"
             return result
-        if not evidence:
-            result.status = "no_sources"
-            return result
-        sources = self.expand_sources(evidence)
         broad = broad_question(question)
-        source_limit = (
+        count = (
             self.config.max_sources
             if broad
             else min(self.config.max_sources, self.config.simple_max_sources)
         )
-        sources = sources[:source_limit]
-        input_limit = (
-            self.config.max_input_chars
-            if broad
-            else min(self.config.max_input_chars, self.config.simple_input_chars)
-        )
+        sources = self.expand_sources(evidence)[:count]
+        prepared: list[Evidence] = []
+        for source in sources:
+            text = query_windows(source.content, question, self.config.source_window_chars)
+            identity = (
+                "window-" + hashlib.sha256((source.source_id + text).encode()).hexdigest()[:24]
+            )
+            prepared.append(
+                source.model_copy(
+                    update={
+                        "evidence_id": identity,
+                        "content": text,
+                        "metadata": {
+                            **source.metadata,
+                            "original_evidence_id": source.evidence_id,
+                            "highlight_text": source.content[:8000],
+                        },
+                    }
+                )
+            )
         try:
             tables = await asyncio.to_thread(self.collect_tables, sources)
         except (OSError, ValueError, RuntimeError):
             tables = {}
-        payload: dict[str, Any] = {
-            "question": question,
-            "tool_feedback": feedback,
-            "sources": [
-                {
-                    "evidence_id": e.evidence_id,
-                    "title": e.metadata.get("title"),
-                    "section": e.location.section,
-                    "page": e.location.page,
-                    "text": query_windows(e.content, question, self.config.source_window_chars),
-                }
-                for e in sources
-            ],
-        }
-        table_evidence = [
+        original_tables = [
             original.model_copy(
                 update={
                     "evidence_id": key,
-                    "content": table_text(table),
+                    "content": query_windows(
+                        table_text(table), question, self.config.source_window_chars * 2
+                    ),
                     "metadata": {
                         **original.metadata,
                         "table_id": key,
@@ -199,130 +229,72 @@ class ResearchAssistant:
             )
             for key, (original, table) in tables.items()
         ]
-        result.tables = len(table_evidence)
-
-        def include_tables(texts: list[Evidence]) -> list[Evidence]:
-            # 两类来源交替，避免后续来源上限把排在正文末尾的原表全部截掉。
-            return [
-                item
-                for pair in zip_longest(texts[: self.config.max_sources], table_evidence)
-                for item in pair
-                if item is not None
-            ]
-
-        result.evidence = include_tables(evidence)
+        result.tables = len(original_tables)
+        candidates = [
+            item
+            for pair in zip_longest(prepared, original_tables)
+            for item in pair
+            if item is not None
+        ]
+        result.evidence = candidates
+        result.status = "extractive"
+        if not self.config.model_selection:
+            return result
+        # 深入档只选择已提供的 ID，不再让模型重复抄录长原文，也不为抄录错误重试。
+        payload: dict[str, Any] = {
+            "question": question,
+            "sources": [
+                {"evidence_id": e.evidence_id, "title": e.metadata.get("title"), "text": e.content}
+                for e in candidates
+            ],
+        }
+        limit = self.config.max_input_chars if broad else self.config.simple_input_chars
         serialized = json.dumps(payload, ensure_ascii=False)
-        while len(serialized) > input_limit:
-            if len(payload["sources"]) > max(4, len(evidence)):
-                payload["sources"].pop()
-            elif len(payload["sources"]) > 1:
-                payload["sources"].pop()
-            else:
-                result.status = "input_limit"
-                return result
+        while len(serialized) > limit and payload["sources"]:
+            payload["sources"].pop()
             serialized = json.dumps(payload, ensure_ascii=False)
-        schema = json.dumps(ResearchPlan.model_json_schema(), ensure_ascii=False)
-        system = self.prompt + "\nJSON Schema:\n" + schema
-        result.calls = 1
-        result.estimated = True
-        result.input_tokens = len(serialized + system)
-        result.output_tokens = self.config.max_output_tokens
+        if not payload["sources"]:
+            result.status = "input_limit"
+            return result
+        system = self.prompt + "\nJSON Schema:\n" + json.dumps(ResearchPlan.model_json_schema())
+        result.calls, result.estimated = 1, True
+        result.input_tokens = max(1, (len(serialized + system) + 2) // 3)
         try:
             async with asyncio.timeout(self.config.timeout_seconds):
                 if isinstance(self.llm, UsageAwareLLMProvider):
                     generation = await self.llm.generate_with_usage(
-                        serialized,
-                        system_prompt=system,
-                        temperature=0,
+                        serialized, system_prompt=system, temperature=0
                     )
                 else:
                     generation = LLMGeneration(
                         content=await self.llm.generate(
-                            serialized,
-                            system_prompt=system,
-                            temperature=0,
+                            serialized, system_prompt=system, temperature=0
                         )
                     )
-            result.input_tokens = generation.input_tokens or result.input_tokens
-            result.output_tokens = generation.output_tokens or max(1, len(generation.content))
+            result.input_tokens = (
+                generation.input_tokens
+                if generation.input_tokens is not None
+                else result.input_tokens
+            )
+            result.output_tokens = (
+                generation.output_tokens
+                if generation.output_tokens is not None
+                else (len(generation.content) + 2) // 3
+            )
             result.estimated = not generation.has_actual_usage
             plan = ResearchPlan.model_validate_json(json_body(generation.content))
+            allowed = {e["evidence_id"] for e in payload["sources"]}
+            selected = set(plan.source_ids) & allowed
+            result.rejected = len(set(plan.source_ids) - allowed)
+            if selected:
+                result.evidence = [
+                    e
+                    for e in candidates
+                    if e.evidence_id in selected or e.metadata.get("original_table")
+                ]
+                result.status = "refined"
+            else:
+                result.status = "original_fallback"
         except Exception:
             result.status = "provider_fallback"
-            return result
-        allowed_sources = {entry["evidence_id"] for entry in payload["sources"]}
-        by_id = {e.evidence_id: e for e in sources if e.evidence_id in allowed_sources}
-        selected: list[Evidence] = []
-        seen: set[str] = set()
-        for window in plan.windows:
-            original = by_id.get(window.evidence_id)
-            quote = source_quote(original.content, window.quote) if original else None
-            if original is None or quote is None:
-                result.rejected += 1
-                continue
-            window = window.model_copy(update={"quote": quote})
-            identity = (
-                "window-"
-                + hashlib.sha256((original.source_id + window.quote).encode()).hexdigest()[:24]
-            )
-            if identity not in seen:
-                location = original.location
-                paper = self.papers.get(original.paper_id or "")
-                if paper and paper.paper:
-                    path = self.pdf_paths.get(paper.paper_id)
-                    if path is None and paper.paper.pdf_path:
-                        path = self.root / paper.paper.pdf_path
-                    chunk = next(
-                        (c for c in paper.chunks if c.chunk_id == original.source_id), None
-                    )
-                    if (
-                        path
-                        and path.resolve().is_relative_to(self.root)
-                        and chunk
-                        and chunk.page_start
-                    ):
-                        try:
-                            found = await asyncio.to_thread(
-                                locate_pdf_quote,
-                                path,
-                                window.quote,
-                                chunk.page_start,
-                                min(chunk.page_start + 4, chunk.page_end or chunk.page_start),
-                            )
-                            if isinstance(found["page"], int):
-                                location = location.model_copy(update={"page": found["page"]})
-                        except (OSError, ValueError, RuntimeError):
-                            pass
-                selected.append(
-                    original.model_copy(
-                        update={
-                            "evidence_id": identity,
-                            "content": window.quote,
-                            "location": location,
-                            "metadata": {
-                                **original.metadata,
-                                "highlight_text": window.quote[:8000],
-                                "original_evidence_id": original.evidence_id,
-                            },
-                        }
-                    )
-                )
-                seen.add(identity)
-        if selected:
-            result.evidence = include_tables(selected)
-        result.status = "refined" if selected else "original_fallback"
-        repairs = self.config.max_repairs if remaining_repairs is None else remaining_repairs
-        if repairs and result.rejected and not selected:
-            repaired = await self.refine(
-                question,
-                evidence,
-                remaining_repairs=repairs - 1,
-                feedback="先前选择未通过程序校验。核对原文逐字摘录后重新规划。不要重复无效选择。",
-            )
-            repaired.calls += result.calls
-            repaired.input_tokens += result.input_tokens
-            repaired.output_tokens += result.output_tokens
-            repaired.rejected += result.rejected
-            repaired.estimated = repaired.estimated or result.estimated
-            return repaired
         return result

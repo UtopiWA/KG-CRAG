@@ -14,8 +14,8 @@ test('工作台只发实时查询，提交当前问题、会话和网页补查�
   await postQuery({ question: '  问题一 ', allow_web: false }, signal)
   await postQuery({ question: '它的局限呢', conversation_id: 'a'.repeat(32), allow_web: true }, signal)
   assert.deepEqual(bodies, [
-    { question: '问题一', mode: 'live', allow_web: false, include_trace: false },
-    { question: '它的局限呢', mode: 'live', conversation_id: 'a'.repeat(32), allow_web: true, include_trace: false },
+    { question: '问题一', mode: 'live', allow_web: false, research_depth: 'standard', include_trace: false },
+    { question: '它的局限呢', mode: 'live', conversation_id: 'a'.repeat(32), allow_web: true, research_depth: 'standard', include_trace: false },
   ])
 })
 

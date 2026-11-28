@@ -12,7 +12,7 @@ from pydantic import Field, field_validator, model_validator
 
 from kg_crag.models.correction import BudgetLimit, CorrectionAction
 from kg_crag.models.domain import StrictModel
-from kg_crag.models.research import ResearchConfig, SemanticAssessmentConfig
+from kg_crag.models.research import DepthProfiles, ResearchConfig, SemanticAssessmentConfig
 from kg_crag.retrieval.planning import QueryPlanningConfig
 
 
@@ -95,6 +95,7 @@ class CorrectiveWorkflowConfig(StrictModel):
         "facet_corrective"
     )
     queries: QueryPlanningConfig = Field(default_factory=QueryPlanningConfig)
+    depths: DepthProfiles = Field(default_factory=DepthProfiles)
     research: ResearchConfig = Field(default_factory=ResearchConfig)
     semantic_assessment: SemanticAssessmentConfig = Field(default_factory=SemanticAssessmentConfig)
     facets: FacetRulesConfig = Field(default_factory=FacetRulesConfig)

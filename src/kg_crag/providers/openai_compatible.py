@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from copy import copy
 from dataclasses import replace
 from typing import Any, Literal, Protocol, cast
 
 from kg_crag.errors import KGCRAGError
 from kg_crag.models import ErrorCode, ErrorDetail
 from kg_crag.providers.base import LLMGeneration
+from kg_crag.providers.usage import record_provider_usage
 
 
 class _Message(Protocol):
@@ -69,6 +71,8 @@ class OpenAICompatibleLLMProvider:
         max_output_tokens: int | None = None,
         reasoning_effort: Literal["provider-default", "low", "high", "max"] = ("provider-default"),
         client: object | None = None,
+        structured_output: bool = False,
+        purpose: str = "llm",
     ) -> None:
         if client is None and not api_key:
             raise KGCRAGError(
@@ -78,6 +82,8 @@ class OpenAICompatibleLLMProvider:
                     retryable=False,
                 )
             )
+        self.structured_output = structured_output
+        self.purpose = purpose
         self.model = model
         self.max_output_tokens = max_output_tokens
         self.reasoning_effort = reasoning_effort
@@ -95,6 +101,27 @@ class OpenAICompatibleLLMProvider:
                     max_retries=0,
                 ),
             )
+
+    def configured(
+        self, *, max_output_tokens: int | None = None, purpose: str | None = None
+    ) -> OpenAICompatibleLLMProvider:
+        cloned = copy(self)
+        if max_output_tokens is not None:
+            cloned.max_output_tokens = min(
+                self.max_output_tokens or max_output_tokens, max_output_tokens
+            )
+        if purpose:
+            cloned.purpose = purpose
+        return cloned
+
+    def _structured_arguments(self, arguments: dict[str, object]) -> None:
+        if not self.structured_output:
+            return
+        arguments["response_format"] = {"type": "json_object"}
+        if self.model.rsplit("/", 1)[-1].casefold().startswith("deepseek"):
+            # DeepSeek 的 low 仍会启用思考，控制链路显式关闭，避免挤掉 JSON 正文。
+            arguments.pop("reasoning_effort", None)
+            arguments["extra_body"] = {"thinking": {"type": "disabled"}}
 
     async def generate(
         self,
@@ -126,6 +153,7 @@ class OpenAICompatibleLLMProvider:
         client = self._client
         if client is None:  # pragma: no cover - constructor always initializes it
             raise RuntimeError("LLM client is not initialized")
+        usage_recorded = False
         try:
             arguments: dict[str, object] = {
                 "model": self.model,
@@ -136,13 +164,28 @@ class OpenAICompatibleLLMProvider:
                 arguments["max_tokens"] = self.max_output_tokens
             if self.reasoning_effort != "provider-default":
                 arguments["reasoning_effort"] = self.reasoning_effort
+            self._structured_arguments(arguments)
             response = await client.chat.completions.create(**arguments)
             choice = response.choices[0]
             content = choice.message.content
             usage = getattr(response, "usage", None)
             input_tokens = getattr(usage, "prompt_tokens", None)
             output_tokens = getattr(usage, "completion_tokens", None)
-            if not isinstance(content, str) or not content.strip():
+            finish = getattr(choice, "finish_reason", None)
+            record_provider_usage(
+                self.purpose,
+                input_tokens,
+                output_tokens,
+                prompt_chars=len(prompt) + len(system_prompt or ""),
+                output_chars=len(content or ""),
+                finish_reason=finish,
+            )
+            usage_recorded = True
+            if (
+                not isinstance(content, str)
+                or not content.strip()
+                or (self.structured_output and finish == "length")
+            ):
                 analysis = getattr(choice.message, "reasoning_content", None)
                 raise EmptyResponseError(
                     finish_reason=getattr(choice, "finish_reason", None),
@@ -164,6 +207,14 @@ class OpenAICompatibleLLMProvider:
                 output_tokens=output_tokens if valid_usage else None,
             )
         except Exception as error:
+            if not usage_recorded:
+                record_provider_usage(
+                    self.purpose,
+                    None,
+                    None,
+                    prompt_chars=len(prompt) + len(system_prompt or ""),
+                    output_chars=(self.max_output_tokens or 0) * 3,
+                )
             status = getattr(error, "status_code", None)
             error_type = type(error).__name__
             timed_out = "timeout" in error_type.casefold()
@@ -224,9 +275,12 @@ class OpenAICompatibleLLMProvider:
             arguments["max_tokens"] = self.max_output_tokens
         if self.reasoning_effort != "provider-default":
             arguments["reasoning_effort"] = self.reasoning_effort
+        self._structured_arguments(arguments)
         if self._client is None:
             raise RuntimeError("LLM client is not initialized")
         stream: Any = None
+        usage_recorded = False
+        total = 0
         try:
             try:
                 stream = await self._client.chat.completions.create(**arguments)
@@ -262,6 +316,15 @@ class OpenAICompatibleLLMProvider:
                     content.append(text)
                     on_text(text)
             joined = "".join(content)
+            record_provider_usage(
+                self.purpose,
+                input_tokens,
+                output_tokens,
+                prompt_chars=len(prompt) + len(system_prompt or ""),
+                output_chars=len(joined),
+                finish_reason=finish_reason,
+            )
+            usage_recorded = True
             if not joined.strip() or finish_reason == "length":
                 raise EmptyResponseError(
                     finish_reason=finish_reason,
@@ -280,14 +343,36 @@ class OpenAICompatibleLLMProvider:
                 streamed=True,
             )
         except KGCRAGError:
+            if stream is not None and not usage_recorded:
+                record_provider_usage(
+                    self.purpose,
+                    None,
+                    None,
+                    prompt_chars=len(prompt) + len(system_prompt or ""),
+                    output_chars=max(total, (self.max_output_tokens or 0) * 3),
+                )
             raise
         except Exception as error:
+            if not usage_recorded:
+                record_provider_usage(
+                    self.purpose,
+                    None,
+                    None,
+                    prompt_chars=len(prompt) + len(system_prompt or ""),
+                    output_chars=max(total, (self.max_output_tokens or 0) * 3),
+                )
             raise KGCRAGError(
                 ErrorDetail(
                     code=ErrorCode.EXTERNAL_SERVICE,
                     message="LLM provider request failed",
                     retryable=False,
-                    context={"provider": "openai-compatible", "error_type": type(error).__name__},
+                    context={
+                        "provider": "openai-compatible",
+                        "error_type": type(error).__name__,
+                        "finish_reason": getattr(error, "finish_reason", None),
+                        "input_tokens": getattr(error, "input_tokens", None),
+                        "output_tokens": getattr(error, "output_tokens", None),
+                    },
                 )
             ) from error
         finally:

@@ -40,6 +40,7 @@ from kg_crag.correction.requirements import (
     LLMRequirementProvider,
     RequirementCache,
     RequirementProvider,
+    analyze_question,
     generate_budgeted_requirements,
 )
 from kg_crag.correction.semantic import SemanticEvidenceAssessor
@@ -58,6 +59,7 @@ from kg_crag.models import (
     SparseIndexIdentity,
     TraceSummary,
 )
+from kg_crag.models.research import ResearchConfig
 from kg_crag.providers import (
     EmbeddingService,
     LLMProvider,
@@ -67,6 +69,7 @@ from kg_crag.providers import (
     RecordedSearchProvider,
     SearchProvider,
 )
+from kg_crag.providers.usage import observe_provider_usage
 from kg_crag.retrieval import (
     CrossEncoderReranker,
     GraphRetriever,
@@ -144,11 +147,18 @@ class LiveQueryRuntime:
         self,
         question: str,
         evidence: list[Evidence],
+        *,
+        config: ResearchConfig | None = None,
     ) -> tuple[list[Evidence], dict[str, object]]:
         started = time.monotonic()
+        assistant = (
+            self.research_assistant.configured(config)
+            if self.research_assistant is not None and config is not None
+            else self.research_assistant
+        )
         research = (
-            await self.research_assistant.refine(question, evidence)
-            if self.research_assistant is not None
+            await assistant.refine(question, evidence)
+            if assistant is not None
             else ResearchResult(evidence=evidence)
         )
         return research.evidence, {
@@ -163,6 +173,31 @@ class LiveQueryRuntime:
         }
 
     async def run(self, request: QueryRequest) -> LiveQueryExecution:
+        with observe_provider_usage() as usage:
+            execution = await self._run(request)
+        trace = execution.answer.trace
+        for call in usage:
+            trace = append_trace(
+                trace,
+                trace_id=execution.answer.trace_id,
+                node="provider",
+                event="provider_call",
+                details={
+                    "stage": call.stage,
+                    "input_tokens": call.input_tokens,
+                    "output_tokens": call.output_tokens,
+                    "usage_estimated": call.estimated,
+                    "finish_reason": call.finish_reason,
+                },
+                max_events=self.answer_dependencies.config.max_trace_events,
+            )
+        return replace(
+            execution,
+            answer=execution.answer.model_copy(update={"trace": trace}),
+            provider_usage=tuple(usage),
+        )
+
+    async def _run(self, request: QueryRequest) -> LiveQueryExecution:
         run_started = time.monotonic()
         graph_tool = self.initial_graph_tool
         runtime_identity = self.identity
@@ -174,7 +209,89 @@ class LiveQueryRuntime:
                 executor = executor.with_graph(graph_tool)
         question = " ".join(request.question.split())
         question_id = f"live-{__import__('hashlib').sha256(question.encode()).hexdigest()[:24]}"
-        config = self.correction_dependencies.config
+        base = self.correction_dependencies.config
+        profile = getattr(base.depths, request.research_depth)
+        analysis = analyze_question(question_id, question, neutral=True)
+        complex_intent = (
+            len(analysis.facets) > 1
+            or any(
+                f.kind.value in {"multi_hop", "relationship", "comparison"} for f in analysis.facets
+            )
+            or len(question) > 200
+        )
+        config = base.model_copy(
+            update={
+                "facets": base.facets.model_copy(
+                    update={
+                        "allow_llm": base.facets.allow_llm
+                        and (profile.force_facets or complex_intent)
+                    }
+                ),
+                "budget": base.budget.model_copy(
+                    update={
+                        "retrieval_rounds": min(
+                            base.budget.retrieval_rounds, profile.retrieval_rounds
+                        )
+                    }
+                ),
+            }
+        )
+        research_config = base.research.model_copy(
+            update={
+                "max_sources": min(base.research.max_sources, profile.sources),
+                "simple_max_sources": min(base.research.max_sources, profile.sources),
+                "max_input_chars": min(base.research.max_input_chars, profile.context_chars),
+                "simple_input_chars": min(base.research.max_input_chars, profile.context_chars),
+                "source_window_chars": min(base.research.source_window_chars, profile.source_chars),
+                "max_pages": min(base.research.max_pages, profile.pages),
+                "max_tables": min(base.research.max_tables, profile.tables),
+                "model_selection": profile.model_selection,
+                "max_output_tokens": profile.selection_tokens,
+            }
+        )
+
+        async def refine(
+            scoped_question: str, sources: list[Evidence]
+        ) -> tuple[list[Evidence], dict[str, object]]:
+            return await self.refine_evidence(scoped_question, sources, config=research_config)
+
+        semantic = self.correction_dependencies.semantic_assessor
+        if semantic is not None:
+            semantic_config = semantic.config.model_copy(
+                update={
+                    "max_sources": min(semantic.config.max_sources, profile.sources),
+                    "max_input_chars": min(semantic.config.max_input_chars, profile.context_chars),
+                    "source_window_chars": min(
+                        semantic.config.source_window_chars, profile.source_chars
+                    ),
+                    "max_output_tokens": min(
+                        semantic.config.max_output_tokens, profile.assessment_tokens
+                    ),
+                }
+            )
+            provider = (
+                semantic.provider.configured(max_output_tokens=semantic_config.max_output_tokens)
+                if isinstance(semantic.provider, OpenAICompatibleLLMProvider)
+                else semantic.provider
+            )
+            semantic = SemanticEvidenceAssessor(provider, semantic_config, semantic.prompt)
+        answer_config = self.answer_dependencies.config.model_copy(
+            update={
+                "generation": self.answer_dependencies.config.generation.model_copy(
+                    update={
+                        "max_selected_evidence": min(
+                            profile.sources,
+                            self.answer_dependencies.config.generation.max_selected_evidence,
+                        ),
+                        "max_context_chars": min(
+                            profile.answer_chars,
+                            self.answer_dependencies.config.generation.max_context_chars,
+                        ),
+                        "adaptive_budget": True,
+                    }
+                ),
+            }
+        )
         facets, facet_budget, _source = await generate_budgeted_requirements(
             question_id,
             question,
@@ -229,7 +346,7 @@ class LiveQueryRuntime:
             graph_evidence = [e for e in graph_result.evidence if e.evidence_id not in known_ids]
             graph_count = len(graph_evidence)
             initial_evidence.extend(graph_evidence)
-        initial_evidence, research_details = await self.refine_evidence(question, initial_evidence)
+        initial_evidence, research_details = await refine(question, initial_evidence)
         identity = build_run_identity(
             question,
             facets,
@@ -258,6 +375,7 @@ class LiveQueryRuntime:
                 event="initial_query_planned",
                 details={
                     "source": planning_source,
+                    "research_depth": request.research_depth,
                     "dense_query": (initial_queries[0] if initial_queries else question)[:300],
                     "sparse_query": (initial_queries[1] if initial_queries else question)[:300],
                     "graph_evidence": graph_count,
@@ -270,13 +388,20 @@ class LiveQueryRuntime:
             initial_evidence=tuple(initial_evidence),
             initial_queries=initial_queries,
             executor=executor,
-            evidence_refiner=self.refine_evidence if self.research_assistant is not None else None,
+            evidence_refiner=refine if self.research_assistant is not None else None,
+            semantic_assessor=semantic,
+            config=config,
         )
         correction = await run_corrective_workflow(initial, dependencies)
         report_query_stage("answering")
         answer = await run_grounded_answer_workflow(
             correction,
-            replace(self.answer_dependencies, action_executor=executor),
+            replace(
+                self.answer_dependencies,
+                action_executor=executor,
+                semantic_assessor=semantic,
+                config=answer_config,
+            ),
             allow_web=request.allow_web,
         )
         return LiveQueryExecution(
@@ -553,7 +678,9 @@ async def build_live_query_runtime(
     ).template
     requirement_provider = (
         LLMRequirementProvider(
-            llm,
+            llm.configured(purpose="requirements")
+            if isinstance(llm, OpenAICompatibleLLMProvider)
+            else llm,
             revision=f"{settings.llm_model}@{correction_config.facets.prompt_version}",
         )
         if correction_config.facets.allow_llm
@@ -602,7 +729,9 @@ async def build_live_query_runtime(
             base_url=settings.llm_base_url,
             timeout_seconds=correction_config.queries.timeout_seconds,
             max_output_tokens=correction_config.queries.max_output_tokens,
+            purpose="query_planning",
             reasoning_effort="low",
+            structured_output=settings.llm_json_mode,
         )
         if settings.llm_provider == "openai-compatible"
         else llm
@@ -626,7 +755,9 @@ async def build_live_query_runtime(
             base_url=settings.llm_base_url,
             timeout_seconds=correction_config.semantic_assessment.timeout_seconds,
             max_output_tokens=correction_config.semantic_assessment.max_output_tokens,
+            purpose="sufficiency",
             reasoning_effort="low",
+            structured_output=settings.llm_json_mode,
         )
         if settings.llm_provider == "openai-compatible"
         else llm
@@ -677,7 +808,9 @@ async def build_live_query_runtime(
     )
     critic = (
         SemanticCritic(
-            llm,
+            llm.configured(purpose="critic")
+            if isinstance(llm, OpenAICompatibleLLMProvider)
+            else llm,
             critic_prompt,
             max_prompt_chars=answer_config.critic.max_context_chars,
             max_response_chars=answer_config.critic.max_response_chars,
@@ -726,7 +859,9 @@ async def build_live_query_runtime(
             base_url=settings.llm_base_url,
             timeout_seconds=correction_config.research.timeout_seconds,
             max_output_tokens=correction_config.research.max_output_tokens,
+            purpose="source_selection",
             reasoning_effort="low",
+            structured_output=settings.llm_json_mode,
         )
         if settings.llm_provider == "openai-compatible"
         else llm
@@ -824,7 +959,9 @@ def _build_llm(settings: Settings) -> LLMProvider:
             base_url=settings.llm_base_url,
             timeout_seconds=settings.llm_timeout_seconds,
             max_output_tokens=settings.llm_max_output_tokens,
+            purpose="answer",
             reasoning_effort=settings.llm_reasoning_effort,
+            structured_output=settings.llm_json_mode,
         )
     raise ValueError("unsupported LLM provider")
 

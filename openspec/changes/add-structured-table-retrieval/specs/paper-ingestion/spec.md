@@ -2,7 +2,7 @@
 
 ### Requirement: Structured tables retain original values and source locations
 
-系统 SHALL 保留可靠 PDF 表格的表名、行列、单位和页码，在检索时提供带列标签的文本。普通问答 SHALL 提供原始数值给回答模型推导，不再规划或执行程序计算，不依赖问题关键词。界面提供原文表格浏览。异常表格 MUST 有界降级，缺失值和误差范围 MUST 原样保留。
+系统 SHALL 保留可靠 PDF 表格的表名、行列、单位和页码，在检索时提供带列标签的文本。普通问答 SHALL 提供原始数值给回答模型推导，不再规划或执行程序计算，不依赖问题关键词。界面通过 PDF 阅读原文，不单设表格浏览入口。异常表格 MUST 有界降级，缺失值和误差范围 MUST 原样保留。
 
 #### Scenario: 正常操作
 

@@ -388,5 +388,5 @@ async def test_complex_live_question_uses_one_budgeted_facet_call_without_workfl
             request_id="graph-refresh",
         )
         assert response.runtime_identity.graph_version == "graph-2"
-        assert response.budget.model_calls == 3
+        assert response.budget.model_calls == 2
         assert response.budget.input_tokens > 100

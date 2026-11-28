@@ -289,7 +289,7 @@ class AnswerBudgetLedger(StrictModel):
             + self.reserved.input_tokens
             + self.reserved.output_tokens
         )
-        if total_tokens > 12_000:
+        if total_tokens > 200_000:
             raise ValueError("answer-stage token reservations exceed the hard limit")
         return self
 
