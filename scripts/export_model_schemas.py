@@ -63,7 +63,12 @@ from kg_crag.models import (
     UnifiedEvaluationReport,
     UnifiedQuestionSet,
 )
-from kg_crag.models.conversation import ConversationDetail, ConversationList, ConversationSummary
+from kg_crag.models.conversation import (
+    ConversationDetail,
+    ConversationList,
+    ConversationRenameRequest,
+    ConversationSummary,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "docs" / "schemas"
@@ -73,6 +78,7 @@ SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "chunk": Chunk,
     "conversation_detail": ConversationDetail,
     "conversation_list": ConversationList,
+    "conversation_rename_request": ConversationRenameRequest,
     "conversation_summary": ConversationSummary,
     "correction_run_result": CorrectionRunResult,
     "correction_state": CorrectionState,

@@ -117,6 +117,26 @@ def _create(client: TestClient) -> str:
     return str(response.json()["conversation_id"])
 
 
+def test_search_and_rename_http(tmp_path: Path) -> None:
+    app, _ = _app(tmp_path / "management.sqlite3")
+    with TestClient(app) as client:
+        conversation = _create(client)
+        path = f"{BASE}/{conversation}"
+        assert (
+            client.patch(path, json={"title": "  Research Notes  "}).json()["title"]
+            == "Research Notes"
+        )
+        assert (
+            client.get(BASE, params={"q": "research"}).json()["items"][0]["conversation_id"]
+            == conversation
+        )
+        assert client.get(BASE, params={"q": "absent"}).json()["items"] == []
+        assert client.patch(path, json={"title": " "}).status_code == 422
+        assert client.patch(path, json={"title": "x" * 81}).status_code == 422
+        assert client.patch(f"{BASE}/{'f' * 32}", json={"title": "Missing"}).status_code == 404
+        assert client.get(BASE, params={"q": "x" * 201}).status_code == 422
+
+
 def _question(question: str, conversation_id: str | None = None) -> dict[str, str]:
     payload = {"mode": "live", "question": question}
     if conversation_id:

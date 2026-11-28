@@ -43,6 +43,19 @@
       "maxItems": 50,
       "title": "Items",
       "type": "array"
+    },
+    "running_conversation_id": {
+      "anyOf": [
+        {
+          "pattern": "^[a-f0-9]{32}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Running Conversation Id"
     }
   },
   "required": [

@@ -22,6 +22,7 @@ from pydantic import Field
 
 from kg_crag.application.library_index import LibraryIndexer, LibrarySnapshot
 from kg_crag.application.live import build_live_query_service
+from kg_crag.application.search import search_terms, search_text
 from kg_crag.application.services import ApplicationServiceError, DefaultApplicationService
 from kg_crag.errors import KGCRAGError
 from kg_crag.ingestion.arxiv import atomic_write
@@ -274,11 +275,17 @@ class LibraryService:
         ]
         return LibraryOverview(items, current, active.previous if active else None, index_status)
 
-    async def list(self, offset: int, limit: int) -> LibraryDocuments:
+    async def list(self, offset: int, limit: int, query: str = "") -> LibraryDocuments:
         overview = await self._catalog_overview()
+        terms = search_terms(query)
+        items = [
+            item
+            for item in overview.documents
+            if all(term in search_text(item.title + " " + item.paper_id) for term in terms)
+        ]
         return LibraryDocuments(
-            items=overview.documents[offset : offset + limit],
-            total=len(overview.documents),
+            items=items[offset : offset + limit],
+            total=len(items),
             build_enabled=self.settings.enable_live_query,
             index_status=overview.index_status,
             active_snapshot=overview.current.snapshot_id if overview.current else None,

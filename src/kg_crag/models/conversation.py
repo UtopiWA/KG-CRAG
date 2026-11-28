@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from kg_crag.models.application import ApplicationErrorCode, QueryResponse
 from kg_crag.models.domain import StrictModel
@@ -20,6 +20,16 @@ class ConversationSummary(StrictModel):
 
 class ConversationList(StrictModel):
     items: list[ConversationSummary] = Field(max_length=50)
+    running_conversation_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+
+
+class ConversationRenameRequest(StrictModel):
+    title: str = Field(min_length=1, max_length=80)
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def normalize_title(cls, value: object) -> object:
+        return " ".join(value.split()) if isinstance(value, str) else value
 
 
 class ConversationTurn(StrictModel):

@@ -45,9 +45,10 @@ def create_library_router(library: LibraryService) -> APIRouter:
         response: Response,
         offset: Annotated[int, Query(ge=0, le=200)] = 0,
         limit: Annotated[int, Query(ge=1, le=50)] = 20,
+        q: Annotated[str, Query(max_length=200)] = "",
     ) -> LibraryDocuments:
         started = time.perf_counter()
-        result = await library.list(offset, limit)
+        result = await library.list(offset, limit, q)
         response.headers["Server-Timing"] = (
             f"library;dur={(time.perf_counter() - started) * 1000:.2f}"
         )

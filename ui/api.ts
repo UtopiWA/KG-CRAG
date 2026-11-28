@@ -223,8 +223,15 @@ export function fetchReadiness() {
 
 const conversationPath = '/v1/conversations'
 
-export function listConversations() {
-  return apiRequest<{ items: ConversationSummary[] }>(conversationPath, {}, 8000)
+export function listConversations(query = '') {
+  const suffix = query.trim() ? `?${new URLSearchParams({ q: query.trim() })}` : ''
+  return apiRequest<{ items: ConversationSummary[]; running_conversation_id?: string | null }>(conversationPath + suffix, {}, 8000)
+}
+
+export function renameConversation(id: string, title: string) {
+  return apiRequest<ConversationSummary>(`${conversationPath}/${encodeURIComponent(id)}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title }),
+  }, 8000)
 }
 
 export function createConversation(signal: AbortSignal) {

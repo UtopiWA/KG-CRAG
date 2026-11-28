@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, KeepAlive } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, KeepAlive } from 'vue'
 import {
   ArrowDown, ArrowUp, BookOpen, BookOpenText, Boxes, ChevronUp, CircleAlert,
-  ListTree, LoaderCircle, Menu, MessageSquare, Plus, Search, Settings2, Square, Trash2, X,
+  Check, ListTree, LoaderCircle, Menu, MessageSquare, Pencil, Plus, Search, Settings2, Square, Trash2, X,
 } from 'lucide-vue-next'
 import EvidencePanel from './EvidencePanel.vue'
 import AnswerText from './AnswerText.vue'
@@ -11,7 +11,7 @@ import { TranscriptFollow, researchDepths } from './scrolling'
 import LibraryView from './LibraryView.vue'
 import {
   createConversation, deleteConversation, describeError, fetchReadiness, getConversation,
-  listConversations, postQuery, RequestError,
+  listConversations, postQuery, renameConversation, RequestError,
 } from './api'
 import type { ConversationSummary, QueryResult, QueryUpdate, Readiness } from './api'
 import { citationGroups, citationHref, citationPosition } from './reading'
@@ -48,6 +48,11 @@ const follow = reactive(new TranscriptFollow())
 let touchY: number | undefined
 const turns = ref<Turn[]>([])
 const history = ref<ConversationSummary[]>([])
+const historyQuery = ref('')
+const remoteRunning = ref<string | null>()
+const renaming = ref<string>()
+const renameDraft = ref('')
+const renameBusy = ref(false)
 const conversationId = ref<string>()
 const historyError = ref('')
 const historyLoading = ref(false)
@@ -68,11 +73,12 @@ let pending: { id: number; controller: AbortController; conversationId?: string;
 const runningConversation = ref<string>()
 const runningTurn = ref<Turn>()
 let historyTimer: ReturnType<typeof setTimeout> | undefined
+let historySearchTimer: ReturnType<typeof setTimeout> | undefined
 let returnFocus: HTMLElement | undefined
 let readinessTimer: ReturnType<typeof setTimeout> | undefined
 let mounted = false
 
-const working = computed(() => !!runningTurn.value || history.value.some(item => item.running))
+const working = computed(() => !!runningTurn.value || !!remoteRunning.value || history.value.some(item => item.running))
 const inputBlocked = computed(() => historyLoading.value || (working.value && (runningConversation.value !== conversationId.value || !runningTurn.value)))
 const evidenceTurn = computed(() => turns.value.find(turn => turn.id === activeEvidence.value))
 const liveReady = computed(() => readiness.value?.available_modes.includes('live') ?? false)
@@ -109,6 +115,7 @@ onBeforeUnmount(() => {
   historyRequest++
   clearTimeout(readinessTimer)
   clearTimeout(historyTimer)
+  clearTimeout(historySearchTimer)
   pending?.controller.abort()
 })
 
@@ -164,13 +171,48 @@ async function refreshHistory() {
   clearTimeout(historyTimer)
   const generation = ++historyRequest
   try {
-    const response = await listConversations()
-    if (generation === historyRequest) history.value = response.items
+    const response = await listConversations(historyQuery.value)
+    if (generation === historyRequest) {
+      history.value = response.items
+      remoteRunning.value = response.running_conversation_id
+      historyError.value = ''
+    }
   } catch {
     if (generation === historyRequest) historyError.value = '无法读取对话历史。'
   } finally {
     if (mounted && generation === historyRequest) historyTimer = setTimeout(refreshHistory, 4000)
   }
+}
+
+watch(historyQuery, () => {
+  historyRequest++
+  clearTimeout(historyTimer)
+  clearTimeout(historySearchTimer)
+  historySearchTimer = setTimeout(() => void refreshHistory(), 250)
+})
+
+function beginRename(item: ConversationSummary) {
+  renaming.value = item.conversation_id
+  renameDraft.value = item.title
+  historyError.value = ''
+  void nextTick(() => {
+    const input = document.querySelector<HTMLInputElement>('.history-title-form input')
+    input?.focus(); input?.select()
+  })
+}
+
+async function saveRename() {
+  const title = renameDraft.value.trim()
+  if (!renaming.value || renameBusy.value) return
+  if (!title || title.length > 80) { historyError.value = '标题须为 1 至 80 个字符。'; return }
+  renameBusy.value = true
+  try {
+    await renameConversation(renaming.value, title)
+    renaming.value = undefined
+    await refreshHistory()
+  } catch (cause) {
+    historyError.value = cause instanceof RequestError ? cause.message : '无法重命名对话。'
+  } finally { renameBusy.value = false }
 }
 
 async function selectHistory(id: string) {
@@ -336,6 +378,7 @@ function onComposerKey(event: KeyboardEvent) {
     <button v-if="navigationOpen" class="mobile-mask" type="button" aria-label="关闭导航" @click="navigationOpen = false"></button>
     <aside class="navigation" :class="{ 'navigation-open': navigationOpen }" aria-label="工作台导航">
       <div class="brand"><span class="brand-mark"><Boxes :size="23" :stroke-width="1.8" /></span><div><strong>KG-CRAG</strong><span>文献问答工作台</span></div></div>
+      <label class="search-input"><Search :size="17" /><input v-model="historyQuery" type="search" maxlength="200" placeholder="搜索对话" aria-label="搜索聊天标题和内容" /></label>
       <button type="button" class="new-chat" @click="clearChat"><Plus :size="18" /> 新对话</button>
       <nav class="nav-list">
         <span class="nav-section">工作台</span>
@@ -345,16 +388,24 @@ function onComposerKey(event: KeyboardEvent) {
       <nav class="history-nav" aria-label="对话历史">
         <span class="nav-section">对话历史</span>
         <p v-if="historyError" class="history-error" role="alert">{{ historyError }}</p>
+        <p v-if="historyQuery.trim() && !history.length && !historyError" class="muted search-empty">没有匹配的对话。</p>
         <div v-for="item in history" :key="item.conversation_id" class="history-item">
-          <button type="button" class="nav-item"
+          <form v-if="renaming === item.conversation_id" class="history-title-form" @submit.prevent="saveRename">
+            <input v-model="renameDraft" maxlength="80" aria-label="新的聊天名称" :disabled="renameBusy" @keydown.esc="!renameBusy && (renaming = undefined)" />
+            <button class="icon-button" type="submit" aria-label="保存聊天名称" :disabled="renameBusy"><Check :size="15" /></button>
+            <button class="icon-button" type="button" aria-label="取消重命名" :disabled="renameBusy" @click="renaming = undefined"><X :size="15" /></button>
+          </form>
+          <template v-else><button type="button" class="nav-item"
             :class="{ current: conversationId === item.conversation_id && view === 'chat' }"
             :aria-current="conversationId === item.conversation_id && view === 'chat' ? 'page' : undefined"
             @click="selectHistory(item.conversation_id)">
             <LoaderCircle v-if="runningConversation === item.conversation_id || item.running" class="running-spinner" :size="15" role="status" aria-label="正在生成回答" />
             <span>{{ item.title }}</span>
           </button>
+          <button type="button" class="icon-button history-delete" :disabled="!!deleting || renameBusy" :aria-label="`重命名对话 ${item.title}`" @click="beginRename(item)"><Pencil :size="15" /></button>
           <button type="button" class="icon-button history-delete" :disabled="!!deleting || historyLoading"
             :aria-label="`删除对话 ${item.title}`" @click="removeHistory(item)"><Trash2 :size="15" /></button>
+          </template>
         </div>
       </nav>
       <div class="sidebar-status" role="status"><span :class="{ online: liveReady }"></span>{{ serviceLabel }}</div>

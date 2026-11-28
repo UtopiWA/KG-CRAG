@@ -38,8 +38,10 @@ export interface Build {
 const base = '/v1/library'
 const fileQuery = (paperId: string) => new URLSearchParams({ paper_id: paperId })
 
-export function listDocuments(offset: number, limit: number) {
-  return apiRequest<LibraryPage>(`${base}/documents?offset=${offset}&limit=${limit}`)
+export function listDocuments(offset: number, limit: number, query = '') {
+  const parameters = new URLSearchParams({ offset: String(offset), limit: String(limit) })
+  if (query.trim()) parameters.set('q', query.trim())
+  return apiRequest<LibraryPage>(`${base}/documents?${parameters}`)
 }
 
 export function getDocument(paperId: string) {

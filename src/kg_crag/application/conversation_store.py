@@ -1,5 +1,6 @@
 """本地会话持久化。事务只覆盖有界的 SQLite 读写。"""
 
+import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -7,11 +8,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
+from kg_crag.application.search import search_terms, search_text
 from kg_crag.application.services import ApplicationServiceError
 from kg_crag.models.application import ApplicationErrorCode, QueryResponse, TraceSummary
 from kg_crag.models.conversation import (
     ConversationDetail,
     ConversationList,
+    ConversationRenameRequest,
     ConversationSummary,
     ConversationTurn,
     TurnStatus,
@@ -23,6 +26,7 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversations (
     conversation_id TEXT PRIMARY KEY,
     title TEXT NOT NULL DEFAULT '新对话',
+    title_customized INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS conversation_turns (
@@ -103,8 +107,22 @@ class ConversationStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=3)) as db, db:
             db.row_factory = sqlite3.Row
+            db.create_function("search_text", 1, search_text, deterministic=True)
             db.execute("PRAGMA foreign_keys = ON")
             db.executescript(_SCHEMA)
+            if "title_customized" not in {
+                row["name"] for row in db.execute("PRAGMA table_info(conversations)")
+            }:
+                # 旧数据库迁移在写锁内复核，避免并发首读重复添加列。
+                db.execute("BEGIN IMMEDIATE")
+                if "title_customized" not in {
+                    row["name"] for row in db.execute("PRAGMA table_info(conversations)")
+                }:
+                    db.execute(
+                        "ALTER TABLE conversations ADD COLUMN "
+                        "title_customized INTEGER NOT NULL DEFAULT 0"
+                    )
+                db.commit()
             yield db
 
     def _expire(self, db: sqlite3.Connection, conversation_id: str | None = None) -> None:
@@ -118,16 +136,48 @@ class ConversationStore:
             (conversation_id, conversation_id, cutoff.isoformat()),
         )
 
-    def list_conversations(self) -> ConversationList:
+    def list_conversations(self, query: str = "") -> ConversationList:
         with self._connect() as db:
             self._expire(db)
             rows = db.execute(
                 "SELECT c.*, EXISTS(SELECT 1 FROM conversation_turns t "
                 "WHERE t.conversation_id = c.conversation_id AND t.status = 'running') "
-                "AS running FROM conversations c "
-                "ORDER BY updated_at DESC, conversation_id LIMIT 50"
+                "AS running FROM conversations c WHERE NOT EXISTS ("
+                "SELECT 1 FROM json_each(?) needle "
+                "WHERE instr(search_text(c.title), needle.value)=0 "
+                "AND NOT EXISTS (SELECT 1 FROM conversation_turns t "
+                "WHERE t.conversation_id=c.conversation_id AND ("
+                "instr(search_text(t.question), needle.value)>0 OR "
+                "instr(search_text(CASE WHEN json_valid(t.response) "
+                "THEN json_extract(t.response, '$.answer') ELSE '' END), needle.value)>0))) "
+                "ORDER BY updated_at DESC, conversation_id LIMIT 50",
+                (json.dumps(search_terms(query)),),
             )
-            return ConversationList(items=[_summary(row) for row in rows])
+            items = [_summary(row) for row in rows]
+            running = db.execute(
+                "SELECT conversation_id FROM conversation_turns "
+                "WHERE status='running' ORDER BY sequence LIMIT 1"
+            ).fetchone()
+            return ConversationList(
+                items=items, running_conversation_id=running[0] if running else None
+            )
+
+    def rename(self, conversation_id: str, title: str) -> ConversationSummary:
+        title = ConversationRenameRequest(title=title).title
+        with self._connect() as db:
+            changed = db.execute(
+                "UPDATE conversations SET title=?, title_customized=1 WHERE conversation_id=?",
+                (title, conversation_id),
+            )
+            if not changed.rowcount:
+                raise conversation_not_found()
+            row = db.execute(
+                "SELECT c.*, EXISTS(SELECT 1 FROM conversation_turns t "
+                "WHERE t.conversation_id=c.conversation_id AND t.status='running') AS running "
+                "FROM conversations c WHERE conversation_id=?",
+                (conversation_id,),
+            ).fetchone()
+            return _summary(row)
 
     def create(self) -> ConversationSummary:
         item = ConversationSummary(
@@ -222,7 +272,8 @@ class ConversationStore:
                 (turn_id, conversation_id, question, now),
             )
             db.execute(
-                "UPDATE conversations SET title = CASE WHEN ? = 0 THEN ? ELSE title END, "
+                "UPDATE conversations SET title = CASE "
+                "WHEN ? = 0 AND title_customized=0 THEN ? ELSE title END, "
                 "updated_at = ? WHERE conversation_id = ?",
                 (total, " ".join(question.split())[:80], now, conversation_id),
             )

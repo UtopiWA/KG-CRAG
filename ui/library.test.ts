@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { deleteDocument, uploadPdf } from './library.ts'
+import { deleteDocument, listDocuments, uploadPdf } from './library.ts'
+import { listConversations, renameConversation } from './api.ts'
 import type { UploadProgress } from './library.ts'
 
 class Transfer {
@@ -19,6 +20,23 @@ class Transfer {
   setRequestHeader(name: string, value: string) { assert.equal(name, 'Content-Type'); assert.equal(value, 'application/pdf') }
   send(_file: File) {}
 }
+
+test('搜索参数正确编码，重命名使用 PATCH 而不创建新会话', async context => {
+  const previous = globalThis.fetch
+  context.after(() => { globalThis.fetch = previous })
+  const calls: {url: string; method?: string; body?: unknown}[] = []
+  globalThis.fetch = async (input, options) => {
+    calls.push({url:String(input), method:options?.method, body:options?.body})
+    return new Response(JSON.stringify({items:[], title:'Renamed'}))
+  }
+  await listDocuments(0, 10, 'RAG & PDF')
+  await listConversations('topic + question')
+  await renameConversation('abc', 'Renamed')
+  assert.equal(new URL(calls[0].url, 'http://local').searchParams.get('q'), 'RAG & PDF')
+  assert.equal(new URL(calls[1].url, 'http://local').searchParams.get('q'), 'topic + question')
+  assert.equal(calls[2].method, 'PATCH')
+  assert.equal(calls[2].body, JSON.stringify({title:'Renamed'}))
+})
 
 test('删除使用后台任务接口，保留受控文献编号', async context => {
   const previous = globalThis.fetch

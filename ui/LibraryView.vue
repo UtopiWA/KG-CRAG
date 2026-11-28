@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ArrowLeft, ArrowRight, BookOpenText, FileText, Trash2, UploadCloud } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ArrowLeft, ArrowRight, BookOpenText, FileText, Search, Trash2, UploadCloud } from 'lucide-vue-next'
 import { RequestError } from './api'
 import { activateSnapshot, createBuild, deleteDocument, getDocument, listDocuments, loadBuild, stageLabel, uploadPdf } from './library'
 import type { Build, LibraryDocument, LibraryPage, UploadProgress } from './library'
@@ -20,6 +20,8 @@ const deletingDocument = ref(false)
 const uploadState = ref<UploadProgress>()
 const uploadName = ref('')
 const error = ref('')
+const search = ref('')
+let searchTimer: ReturnType<typeof setTimeout> | undefined
 const fileInput = ref<HTMLInputElement>()
 let polling: ReturnType<typeof setTimeout> | undefined
 let selection = 0
@@ -46,12 +48,13 @@ async function refresh(target = requestedPage) {
   const request = ++pageRequest
   loading.value = true
   try {
-    const result = await listDocuments(libraryPageOffset(target), libraryPageSize)
+    const query = search.value
+    const result = await listDocuments(libraryPageOffset(target), libraryPageSize, query)
     if (request !== pageRequest) return
     const visiblePage = Math.min(target, libraryPageCount(result.total))
     const visibleResult = visiblePage === target
       ? result
-      : await listDocuments(libraryPageOffset(visiblePage), libraryPageSize)
+      : await listDocuments(libraryPageOffset(visiblePage), libraryPageSize, query)
     if (request !== pageRequest) return
     page.value = visibleResult
     currentPage.value = visiblePage
@@ -78,6 +81,12 @@ function paginate(next: number) {
   }
   void refresh(next)
 }
+
+watch(search, () => {
+  pageRequest++
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => void refresh(1), 250)
+})
 
 function jumpToPage() {
   const next = parseLibraryPage(pageInput.value, totalPages.value)
@@ -205,6 +214,7 @@ onBeforeUnmount(() => {
   pageRequest++
   selection++
   clearTimeout(polling)
+  clearTimeout(searchTimer)
 })
 </script>
 
@@ -213,6 +223,7 @@ onBeforeUnmount(() => {
     <div class="library-heading">
       <h2 id="library-heading">文献库</h2>
       <div class="document-actions">
+        <label class="search-input library-search"><Search :size="17" /><input v-model="search" type="search" maxlength="200" placeholder="搜索文献标题或编号" aria-label="搜索文献标题或编号" /></label>
         <input ref="fileInput" type="file" accept="application/pdf,.pdf" aria-label="选择 PDF" hidden @change="importFile" />
         <button class="primary-button" type="button" :disabled="busy" @click="fileInput?.click()"><UploadCloud :size="17" /> 上传 PDF</button>
       </div>
@@ -226,7 +237,7 @@ onBeforeUnmount(() => {
     <div class="library-grid">
       <div class="document-list">
         <p v-if="loading && !page" class="muted" role="status">正在读取文献…</p>
-        <p v-else-if="!page?.items.length" class="muted">暂无文献。</p>
+        <p v-else-if="!page?.items.length" class="muted">{{ search.trim() ? '没有匹配的文献。' : '暂无文献。' }}</p>
         <button v-for="document in page?.items" :key="document.paper_id" type="button" class="document-row"
           :disabled="deletingDocument || (build?.operation === 'delete' && inProgress)"
           :aria-pressed="selected?.paper_id === document.paper_id" @click="selectDocument(document)">

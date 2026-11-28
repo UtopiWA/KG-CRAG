@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "title": {
+      "maxLength": 80,
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "title"
+  ],
+  "title": "ConversationRenameRequest",
+  "type": "object"
+}

@@ -4,13 +4,18 @@ import asyncio
 from collections.abc import Coroutine
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Path, Request, Response
+from fastapi import APIRouter, Path, Query, Request, Response
 
 from kg_crag.api.origin import require_same_origin
 from kg_crag.application.conversation_store import ConversationStore
 from kg_crag.application.services import ApplicationServiceError
 from kg_crag.models.application import ApplicationErrorCode, QueryResponse
-from kg_crag.models.conversation import ConversationDetail, ConversationList, ConversationSummary
+from kg_crag.models.conversation import (
+    ConversationDetail,
+    ConversationList,
+    ConversationRenameRequest,
+    ConversationSummary,
+)
 
 ConversationKey = Annotated[str, Path(pattern=r"^[a-f0-9]{32}$")]
 ActiveQueries = dict[str, set[asyncio.Task[QueryResponse]]]
@@ -20,9 +25,18 @@ def create_conversation_router(store: ConversationStore, active: ActiveQueries) 
     router = APIRouter(prefix="/v1/conversations", tags=["本地会话"])
 
     @router.get("")
-    async def list_conversations(request: Request) -> ConversationList:
+    async def list_conversations(
+        request: Request, q: Annotated[str, Query(max_length=200)] = ""
+    ) -> ConversationList:
         require_same_origin(request)
-        return await asyncio.to_thread(store.list_conversations)
+        return await asyncio.to_thread(store.list_conversations, q)
+
+    @router.patch("/{conversation_id}")
+    async def rename(
+        request: Request, conversation_id: ConversationKey, payload: ConversationRenameRequest
+    ) -> ConversationSummary:
+        require_same_origin(request)
+        return await asyncio.to_thread(store.rename, conversation_id, payload.title)
 
     @router.post("", status_code=201)
     async def create_conversation(request: Request) -> ConversationSummary:
