@@ -126,7 +126,7 @@ async def test_provider_streams_content_and_reads_actual_usage() -> None:
     assert stream.closed
 
 
-async def test_draft_arrives_before_query_finishes() -> None:
+async def test_workbench_hides_drafts_until_verified_result() -> None:
     release = asyncio.Event()
 
     async def run() -> QueryResponse:
@@ -142,12 +142,13 @@ async def test_draft_arrives_before_query_finishes() -> None:
 
     events = stream_query(run, {}, None)
     assert json.loads(await anext(events))["type"] == "stage"
-    draft = json.loads(await asyncio.wait_for(anext(events), 1))
-    assert draft == {"type": "draft", "text": "Partial answer"}
+    final = asyncio.create_task(anext(events))
+    await asyncio.sleep(0)
+    assert not final.done()
     release.set()
-    remaining = [json.loads(event) async for event in events]
-    assert remaining[-1]["result"]["answer"] == "Verified final"
-    assert not any(event["type"] == "delta" for event in remaining)
+    result = json.loads(await final)
+    assert result["type"] == "result" and result["result"]["answer"] == "Verified final"
+    assert [event async for event in events] == []
 
 
 async def test_cancelling_provider_closes_its_stream() -> None:

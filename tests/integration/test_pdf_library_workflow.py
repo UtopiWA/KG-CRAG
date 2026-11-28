@@ -22,6 +22,7 @@ from kg_crag.application import library_index, live
 from kg_crag.application.library import ActiveIndex, LibraryOverview, LibraryService
 from kg_crag.application.library_index import LibrarySnapshot
 from kg_crag.application.services import ApplicationServiceError, build_default_application_service
+from kg_crag.ingestion.config import IngestionConfig
 from kg_crag.ingestion.raw import RawPaperInput
 from kg_crag.models import ApplicationErrorCode
 from kg_crag.models.library import BuildStage, LibraryBuild
@@ -110,6 +111,66 @@ async def test_catalog_coalesces_reads_and_invalidates_on_upload(
     assert count == 4
 
 
+def test_cold_catalog_uses_directory_entries_and_refreshes_config(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    import json
+
+    import kg_crag.application.library as module
+
+    library = _library(tmp_path)
+    root = tmp_path / "data/raw"
+    (root / "papers").mkdir(parents=True)
+    (root / "metadata").mkdir()
+    for i in range(3):
+        (root / "papers" / f"p{i}.pdf").write_bytes(b"fixture")
+        (root / "metadata" / f"p{i}.json").write_text(
+            json.dumps(
+                {
+                    "paper_id": f"paper-{i}",
+                    "title": f"Paper {i}",
+                    "pdf_path": f"p{i}.pdf",
+                    "acquisition": {"size_bytes": 7, "sha256": "a" * 64},
+                }
+            ),
+            encoding="utf-8",
+        )
+    loader = module.load_ingestion_config
+    calls = 0
+
+    def load(path: Path) -> IngestionConfig:
+        nonlocal calls
+        calls += 1
+        return loader(path)
+
+    original_is_file = Path.is_file
+
+    def is_file(path: Path) -> bool:
+        assert path.parent != root / "papers", "must not stat each PDF"
+        return original_is_file(path)
+
+    monkeypatch.setattr(module, "load_ingestion_config", load)
+    monkeypatch.setattr(Path, "is_file", is_file)
+    assert len(library._legacy()) == 3
+    assert len(library._legacy()) == 3 and calls == 1
+    config = tmp_path / library.settings.live_workflow_config_path
+    config.write_text(config.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
+    (root / "papers" / "p0.pdf").unlink()
+    assert not library._legacy()["paper-0"][0].pdf_available
+    assert calls == 2
+
+
+async def test_startup_primes_catalog(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    library = _library(tmp_path)
+    await library.start()
+
+    def unexpected() -> LibraryOverview:
+        raise AssertionError("first page must use primed catalog")
+
+    monkeypatch.setattr(library, "_overview", unexpected)
+    assert (await library.list(0, 10)).total == 0
+
+
 def _await_build(client: TestClient, paper_id: str) -> dict[str, str]:
     response = client.post(f"{LIBRARY}/builds", json={"paper_id": paper_id})
     assert response.status_code == 202, response.text
@@ -144,7 +205,9 @@ def test_delete_unindexed_document_and_restore_upload(tmp_path: Path) -> None:
         job = _await_delete(client, paper)
         assert job["stage"] == "ready"
         assert pdf.read_bytes() == data
-        assert client.get(f"{LIBRARY}/documents").json()["total"] == 0
+        initial = client.get(f"{LIBRARY}/documents")
+        assert initial.json()["total"] == 0
+        assert initial.headers["server-timing"].startswith("library;dur=")
         assert (
             client.get(f"{LIBRARY}/documents/by-id", params={"paper_id": paper}).status_code == 410
         )

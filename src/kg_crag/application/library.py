@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import time
@@ -64,6 +65,14 @@ class LibraryOverview:
     index_status: IndexStatus
 
 
+def _regular_names(directory: Path) -> set[str]:
+    try:
+        with os.scandir(directory) as entries:
+            return {entry.name for entry in entries if entry.is_file(follow_symlinks=False)}
+    except FileNotFoundError:
+        return set()
+
+
 def _error(
     code: ApplicationErrorCode, message: str, status: int, *, retryable: bool = False
 ) -> ApplicationServiceError:
@@ -86,6 +95,7 @@ class LibraryService:
         self._catalog: tuple[float, object, LibraryOverview] | None = None
         self._catalog_generation = 0
         self._deleted_lock = Lock()
+        self._raw_path_cache: tuple[tuple[str, int, int], Path] | None = None
 
     def _invalidate_catalog(self) -> None:
         self._catalog_generation += 1
@@ -152,8 +162,13 @@ class LibraryService:
 
     @property
     def _raw_root(self) -> Path:
-        config = load_ingestion_config(self.workspace / self.settings.live_workflow_config_path)
-        return self.workspace / config.paths.raw_root
+        path = self.workspace / self.settings.live_workflow_config_path
+        info = path.stat()
+        key = (str(path), info.st_mtime_ns, info.st_size)
+        if self._raw_path_cache is None or self._raw_path_cache[0] != key:
+            config = load_ingestion_config(path)
+            self._raw_path_cache = (key, self.workspace / config.paths.raw_root)
+        return self._raw_path_cache[1]
 
     def _active(self) -> ActiveIndex | None:
         path = self.root / "active.json"
@@ -174,10 +189,11 @@ class LibraryService:
     def _legacy(self) -> dict[str, tuple[LibraryDocument, Path, str]]:
         documents: dict[str, tuple[LibraryDocument, Path, str]] = {}
         raw = self._raw_root
-        for path in sorted((raw / "metadata").glob("*.json"))[:200]:
+        pdf_names = _regular_names(raw / "papers")
+        metadata_names = _regular_names(raw / "metadata")
+        for name in sorted(name for name in metadata_names if name.endswith(".json"))[:200]:
+            path = raw / "metadata" / name
             try:
-                if path.is_symlink():
-                    continue
                 data = json.loads(path.read_bytes())
                 paper_id, title = str(data["paper_id"]), str(data["title"]).strip()
                 pdf = raw / "papers" / Path(data["pdf_path"]).name
@@ -186,7 +202,7 @@ class LibraryService:
                     paper_id=paper_id,
                     title=title[:300],
                     source="corpus",
-                    pdf_available=pdf.is_file() and not pdf.is_symlink(),
+                    pdf_available=pdf.name in pdf_names,
                     size_bytes=size,
                 )
                 documents[paper_id] = document, path, str(data["acquisition"].get("sha256", ""))
@@ -216,12 +232,11 @@ class LibraryService:
             current = None
             index_status = "unverified"
         documents = [item[0] for item in self._legacy().values()]
+        upload_names = _regular_names(self.root / "pdf")
         for item in self._upload_records():
             pdf = self.root / "pdf" / f"{item.sha256}.pdf"
             documents.append(
-                item.document.model_copy(
-                    update={"pdf_available": pdf.is_file() and not pdf.is_symlink()}
-                )
+                item.document.model_copy(update={"pdf_available": pdf.name in upload_names})
             )
         latest_jobs: dict[str, LibraryBuild] = {}
         cleared_jobs: set[str] = set()
@@ -433,6 +448,9 @@ class LibraryService:
                         }
                     )
                 )
+        # 提前准备纯本地目录，首个页面请求不与模型预热竞争文件解析。
+        with suppress(OSError, ValueError, KGCRAGError, sqlite3.Error):
+            await self._catalog_overview()
         active = self._active()
         if active and self.settings.enable_live_query:
             try:

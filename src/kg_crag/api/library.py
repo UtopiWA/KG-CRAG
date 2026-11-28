@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Path, Query, Request
+from fastapi import APIRouter, Path, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import Field
 
@@ -41,10 +42,16 @@ def create_library_router(library: LibraryService) -> APIRouter:
 
     @router.get("/documents")
     async def documents(
+        response: Response,
         offset: Annotated[int, Query(ge=0, le=200)] = 0,
         limit: Annotated[int, Query(ge=1, le=50)] = 20,
     ) -> LibraryDocuments:
-        return await library.list(offset, limit)
+        started = time.perf_counter()
+        result = await library.list(offset, limit)
+        response.headers["Server-Timing"] = (
+            f"library;dur={(time.perf_counter() - started) * 1000:.2f}"
+        )
+        return result
 
     @router.get("/documents/by-id")
     async def document(paper_id: PaperKey) -> LibraryDocument:

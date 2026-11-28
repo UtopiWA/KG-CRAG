@@ -258,8 +258,8 @@ def test_stream_returns_verified_text_once_and_keeps_history(tmp_path: Path) -> 
             ("stage", "retrieving"),
         ]
         assert events[-1]["type"] == "result"
-        answer = "".join(event["text"] for event in events if event["type"] == "delta")
-        assert answer == events[-1]["result"]["answer"]
+        assert not any(event["type"] in {"draft", "delta"} for event in events)
+        assert events[-1]["result"]["answer"]
         turns = client.get(f"{BASE}/{owner}").json()["turns"]
         assert len(turns) == 1
         assert turns[0]["result"] == events[-1]["result"]

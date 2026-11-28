@@ -233,6 +233,12 @@ async function removeHistory(item: ConversationSummary) {
 function stop() {
   if (!pending) return
   pending.controller.abort()
+  if (pending.turn.result) {
+    pending.turn.streamedText = pending.turn.result.answer
+    pending.turn.state = 'answered'
+    composer.value?.focus()
+    return
+  }
   pending.turn.state = 'stopped'
   pending.turn.streamedText = undefined
   composer.value?.focus()
@@ -290,13 +296,12 @@ async function submit(question: string) {
       conversation_id: owner,
       ...submittedOptions,
     }, controller.signal, (event: QueryUpdate) => {
-      if (pending?.id !== id || controller.signal.aborted) return
+      if (pending?.id !== id) return
       if (event.type === 'stage') turn.stage = stageLabels[event.stage]
-      else if (event.type === 'draft') turn.streamedText = event.text
-      else turn.streamedText = (turn.streamedText ?? '') + event.text
+      else { turn.result = event.result; turn.streamedText = event.text }
       if (conversationId.value === owner && view.value === 'chat') scrollToLatest()
     })
-    if (pending?.id !== id || controller.signal.aborted) return
+    if (pending?.id !== id) return
     turn.result = result
     turn.streamedText = undefined
     turn.state = 'answered'
@@ -387,7 +392,7 @@ function onComposerKey(event: KeyboardEvent) {
               <div class="assistant-content">
                 <div class="answer-label"><strong>KG-CRAG</strong></div>
                 <template v-if="turn.state === 'waiting'">
-                  <p v-if="turn.streamedText" class="answer-text"><template v-for="(part, index) in turn.streamedText.split(/(\[E[1-9][0-9]*\])/u)" :key="index"><span v-if="/^\[E[1-9][0-9]*\]$/.test(part)" class="inline-citation draft-citation" title="引用待核查">{{ part }}</span><template v-else>{{ part }}</template></template></p>
+                  <p v-if="turn.streamedText" class="answer-text"><template v-for="(part, index) in answerParts(turn.streamedText, turn.result?.citations ?? [])" :key="index"><a v-if="part.citation && citationHref(part.citation)" class="inline-citation" :href="citationHref(part.citation)" target="_blank" rel="noopener noreferrer">{{ part.text }}</a><template v-else>{{ part.text }}</template></template></p>
                   <p v-else class="status-message" role="status">{{ turn.stage ?? '正在准备问答…' }}</p>
                 </template>
                 <p v-else-if="turn.state === 'stopped'" class="status-message">已停止此请求。</p>
@@ -450,7 +455,7 @@ function onComposerKey(event: KeyboardEvent) {
               </div>
               <label class="check web-option"><input v-model="allowWeb" type="checkbox" /> 允许网页搜索</label>
             </div>
-            <button v-if="working && runningConversation === conversationId && runningTurn" type="button" class="send-button" aria-label="停止请求" @click="stop"><Square :size="15" fill="currentColor" /></button>
+            <button v-if="working && runningConversation === conversationId && runningTurn" type="button" class="send-button" :aria-label="runningTurn.result ? '立即显示完整回答' : '停止请求'" @click="stop"><Square :size="15" fill="currentColor" /></button>
             <button v-else type="submit" class="send-button" aria-label="发送问题" :disabled="!draft.trim() || historyLoading || working"><ArrowUp :size="20" /></button>
           </div>
         </div>

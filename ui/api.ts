@@ -1,3 +1,5 @@
+import { presentAnswer } from './presentation.ts'
+
 export interface QueryInput {
   question: string
   conversation_id?: string
@@ -134,8 +136,7 @@ export async function apiRequest<T>(
 
 export type QueryUpdate =
   | { type: 'stage'; stage: 'preparing' | 'retrieving' | 'answering' | 'checking' }
-  | { type: 'delta'; text: string }
-  | { type: 'draft'; text: string }
+  | { type: 'answer'; result: QueryResult; text: string }
 
 async function readQueryStream(
   init: RequestInit, signal: AbortSignal, update: (event: QueryUpdate) => void,
@@ -171,11 +172,7 @@ async function readQueryStream(
           if (event.type === 'error' && typeof event.code === 'string') {
             throw new RequestError(describeError(event.code), event.code, event.retryable === true)
           }
-          if ((event.type === 'stage' && typeof event.stage === 'string') ||
-              ((event.type === 'delta' || event.type === 'draft') && typeof event.text === 'string')) update(event)
-        }
-        if (typeof requestAnimationFrame === 'function') {
-          await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+          if (event.type === 'stage' && ['preparing', 'retrieving', 'answering', 'checking'].includes(event.stage)) update(event)
         }
       }
       throw invalid()
@@ -208,7 +205,11 @@ export function postQuery(
     body: JSON.stringify(body),
     signal,
   }
-  return update ? readQueryStream(init, signal, update) : apiRequest<QueryResult>('/v1/queries', init)
+  if (!update) return apiRequest<QueryResult>('/v1/queries', init)
+  return readQueryStream(init, signal, update).then(async result => {
+    await presentAnswer(result.answer, signal, text => update({ type: 'answer', result, text }))
+    return result
+  })
 }
 
 export function fetchReadiness() {

@@ -1,5 +1,7 @@
 # Design
 
+最新 deliver-verified-answers 替代先前首轮草稿方案，全部核查完成后只交付唯一最终答案，客户端模拟渐进显示；Schema 和错误诊断修复保持。
+
 接续 delete-library-documents 按最新用户要求将整体回退移到维护 API，普通页面改为单篇删除；下述原回退按钮方案不再是当前 UI。
 
 生成 Prompt 附加实际 Pydantic JSON Schema，并计入 Prompt 预算。缺少 claim_type 时按普通 fact 处理，仍须引用校验；缺少自评分时使用 0，不创造事实、来源或 facet。其他结构错误仍拒绝，Trace 仅记录有界的错误类型与字段路径，不含输入值。后台重试使用普通生成，不重置首轮可见草稿；最终失败以明确格式失败状态替换。

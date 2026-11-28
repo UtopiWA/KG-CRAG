@@ -30,7 +30,7 @@ test('错误只展示固定提示，忽略响应中的原始内容和请求标�
   )
 })
 
-test('分块读取流式阶段和正文，只有终结结果才完成查询', async (context) => {
+test('忽略旧服务草稿，只渐进交付最终核查正文', async (context) => {
   const encoder = new TextEncoder()
   const segments = [
     '{"type":"stage","stage":"ret',
@@ -52,7 +52,7 @@ test('分块读取流式阶段和正文，只有终结结果才完成查询', as
     new AbortController().signal,
     event => events.push(event),
   )
-  assert.deepEqual(events, [{ type: 'stage', stage: 'retrieving' }, { type: 'delta', text: '论文' }])
+  assert.deepEqual(events, [{ type: 'stage', stage: 'retrieving' }, { type: 'answer', result: {answer:'论文'}, text: '论文' }])
   assert.equal(result.answer, '论文')
   segments.pop()
   await assert.rejects(
