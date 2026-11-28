@@ -43,10 +43,10 @@ corrective_workflow:
     source_window_chars: 3000
     timeout_seconds: 25
     max_output_tokens: 2400
-    prompt_path: prompts/semantic-support-v2.txt
+    prompt_path: prompts/semantic-support-v3.txt
   queries:
     enabled: true
-    prompt_path: prompts/retrieval-query-v4.txt
+    prompt_path: prompts/retrieval-query-v5.txt
     max_query_chars: 600
     max_input_chars: 6000
     max_output_tokens: 768
@@ -102,10 +102,10 @@ grounded_answer:
   schema_version: v1
   enabled: false
   prompts:
-    answer_path: prompts/grounded-answer-v8.txt
-    critic_path: prompts/answer-critic-v4.txt
+    answer_path: prompts/grounded-answer-v9.txt
+    critic_path: prompts/answer-critic-v5.txt
     checker_version: answer-checker-v1
-    policy_version: answer-policy-v4
+    policy_version: answer-policy-v5
   generation:
     max_selected_evidence: 16
     max_chars_per_evidence: 8000

@@ -24,7 +24,7 @@ button svg, .brand svg, .evidence-header svg { flex-shrink: 0; }
 .muted { color: var(--muted); }
 .workspace { display: flex; height: 100dvh; min-height: 0; overflow: hidden; }
 
-.navigation { flex: 0 0 228px; display: flex; flex-direction: column; gap: 24px; min-width: 0; padding: 25px 16px 17px; background: var(--sidebar); border-right: 1px solid var(--line); }
+.navigation { flex: 0 0 252px; display: flex; flex-direction: column; gap: 24px; min-width: 0; padding: 25px 16px 17px; background: var(--sidebar); border-right: 1px solid var(--line); }
 .brand { display: flex; align-items: center; gap: 11px; padding: 0 5px; }
 .brand-mark { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--blue); color: #fff; }
 .brand strong { display: block; font-size: 1.04rem; letter-spacing: .025em; }
@@ -37,7 +37,7 @@ button svg, .brand svg, .evidence-header svg { flex-shrink: 0; }
 .nav-item { border: 0; background: transparent; color: #41516b; font-size: .88rem; }
 .nav-item:hover { background: #eaf0fa; color: var(--blue-strong); }
 .nav-item.current { background: #e9f0ff; color: var(--blue-strong); font-weight: 650; }
-.history-nav { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
+.history-nav { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 .history-item { display: flex; align-items: center; gap: 2px; }
 .history-item .nav-item { flex: 1; min-width: 0; }
 .history-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -208,7 +208,7 @@ button svg, .brand svg, .evidence-header svg { flex-shrink: 0; }
   .evidence-panel { position: fixed; inset: 0 0 0 auto; width: min(100vw, 380px); z-index: 9; box-shadow: -12px 0 40px #18233722; }
 }
 @media (max-width: 660px) {
-  .navigation { position: fixed; inset: 0 auto 0 0; width: 225px; z-index: 8; display: none; }
+  .navigation { position: fixed; inset: 0 auto 0 0; width: 252px; z-index: 8; display: none; }
   .navigation-open { display: flex; }
   .mobile-mask { display: block; position: fixed; inset: 0; width: 100%; border: 0; z-index: 7; background: #24365548; }
   .mobile-menu { display: inline-flex; }

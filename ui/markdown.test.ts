@@ -45,3 +45,21 @@ test('未闭合与无效公式安全退化，恶意宏不无限展开', () => {
   }
   assert.match(renderAnswer('$\\frac{$', []), /katex-error/u)
 })
+
+test('长边缘化公式的求和、连乘、对齐和引用可同时渲染', () => {
+  const formula = String.raw`$$
+\begin{aligned}
+p_{\mathrm{RAG\text{-}Sequence}}(y\mid x)
+&\approx \sum_{z\in\operatorname{top\text{-}k}(p(\cdot\mid x))}
+p_\eta(z\mid x)\prod_{i=1}^{N}p_\theta(y_i\mid x,z,y_{1:i-1}) \\
+p_{\mathrm{RAG\text{-}Token}}(y\mid x)
+&\approx \prod_{i=1}^{N}\sum_{z\in\operatorname{top\text{-}k}(p(\cdot\mid x))}
+p_\eta(z\mid x)p_\theta(y_i\mid x,z,y_{1:i-1})
+\end{aligned}
+$$`
+  const html = renderAnswer(formula + '\n\n[E3]', [paper])
+  assert.doesNotMatch(html, /katex-error/u)
+  assert.match(html, /katex-display/u)
+  assert.match(html, /mtable/u)
+  assert.equal((html.match(/class="inline-citation"/gu) ?? []).length, 1)
+})

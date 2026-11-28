@@ -119,6 +119,9 @@ class ActionSummary(StrictModel):
 
     dense_query: str | None = Field(default=None, max_length=2000)
     sparse_query: str | None = Field(default=None, max_length=2000)
+    web_query: str | None = Field(default=None, max_length=2000)
+    result_count: int | None = Field(default=None, ge=0, le=5)
+    matched_facet_count: int | None = Field(default=None, ge=0, le=40)
 
 
 class ApplicationBudgetSummary(StrictModel):
@@ -155,6 +158,7 @@ class QueryResponse(StrictModel):
     retrieval_path: list[str] = Field(default_factory=list, max_length=10)
     budget: ApplicationBudgetSummary = Field(default_factory=ApplicationBudgetSummary)
     stop_reason: str = Field(min_length=1, max_length=200)
+    failure_category: str | None = Field(default=None, max_length=64)
     runtime_identity: RuntimeIdentitySummary | None = None
     replay_fixture_version: str | None = Field(default=None, max_length=64)
     replay_notice: str | None = Field(default=None, max_length=300)

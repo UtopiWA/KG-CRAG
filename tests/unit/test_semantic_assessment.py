@@ -36,6 +36,7 @@ async def test_support_requires_real_ids_and_verbatim_source() -> None:
         "quote": source().content,
         "strength": 0.9,
         "reason": "Defines the method",
+        "subject_match": "direct",
     }
     result = await SemanticEvidenceAssessor(
         MockLLMProvider(
@@ -92,6 +93,7 @@ async def test_high_partial_score_requires_explicit_sufficiency_verdict() -> Non
                 "quote": source().content,
                 "strength": 0.99,
                 "reason": "partial",
+                "subject_match": "direct",
             }
         ],
         "sufficient_facet_ids": [],
@@ -122,6 +124,7 @@ async def test_fenced_json_and_pdf_whitespace_are_verified() -> None:
                 "quote": "HippoRAG is a retrieval framework.",
                 "strength": 0.9,
                 "reason": "definition",
+                "subject_match": "direct",
             }
         ],
     }
@@ -150,3 +153,54 @@ async def test_semantic_cancellation_is_not_converted_to_a_result() -> None:
             list(analyze_question("q", "What is HippoRAG?").facets),
             [source()],
         )
+
+
+@pytest.mark.parametrize("verdict", [None, "different", "uncertain"])
+async def test_similar_subject_without_identity_is_not_support(verdict: str | None) -> None:
+    question = "What is GAIA-RAG?"
+    facets = list(analyze_question("q", question).facets)
+    support = {
+        "facet_id": facets[0].facet_id,
+        "evidence_id": "e1",
+        "strength": 0.99,
+        "reason": "Related GAIA system uses RAG",
+    }
+    if verdict is not None:
+        support["subject_match"] = verdict
+    payload = {"sufficient_facet_ids": [facets[0].facet_id], "supports": [support]}
+    model = MockLLMProvider(json.dumps(payload))
+    assessment = await SemanticEvidenceAssessor(model, SemanticAssessmentConfig(), "p").assess(
+        question, facets, [source("GAIA is a benchmark. Another system uses RAG.")]
+    )
+    assert not any(entry.matched for entry in assessment.matrix.entries)
+    assert assessment.details["rejected"] == 1
+    assert assessment.details["model_calls"] == 1
+
+
+@pytest.mark.parametrize("quote", [None, "Invented alias", "Retrieval-Augmented Generation (RAG)"])
+async def test_alias_requires_verifiable_identity_quote(quote: str | None) -> None:
+    question = "What is RAG?"
+    facets = list(analyze_question("q", question).facets)
+    payload = {
+        "sufficient_facet_ids": [facets[0].facet_id],
+        "supports": [
+            {
+                "facet_id": facets[0].facet_id,
+                "evidence_id": "e1",
+                "subject_match": "alias",
+                "identity_quote": quote,
+                "strength": 0.9,
+                "reason": "Explicit original expansion",
+            }
+        ],
+    }
+    assessment = await SemanticEvidenceAssessor(
+        MockLLMProvider(json.dumps(payload)), SemanticAssessmentConfig(), "p"
+    ).assess(
+        question,
+        facets,
+        [source("Retrieval-Augmented Generation (RAG) combines retrieval and generation.")],
+    )
+    assert assessment.matrix.entries[0].matched == (
+        quote is not None and quote.startswith("Retrieval")
+    )

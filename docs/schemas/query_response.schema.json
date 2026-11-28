@@ -22,11 +22,39 @@
           "default": null,
           "title": "Dense Query"
         },
+        "matched_facet_count": {
+          "anyOf": [
+            {
+              "maximum": 40,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Matched Facet Count"
+        },
         "reason": {
           "maxLength": 300,
           "minLength": 1,
           "title": "Reason",
           "type": "string"
+        },
+        "result_count": {
+          "anyOf": [
+            {
+              "maximum": 5,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Result Count"
         },
         "sequence": {
           "maximum": 100,
@@ -60,6 +88,19 @@
           "maxItems": 20,
           "title": "Target Facet Ids",
           "type": "array"
+        },
+        "web_query": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Web Query"
         }
       },
       "required": [
@@ -448,6 +489,19 @@
       "maxItems": 40,
       "title": "Facets",
       "type": "array"
+    },
+    "failure_category": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Failure Category"
     },
     "mode": {
       "$ref": "#/$defs/ApplicationMode"

@@ -12,6 +12,7 @@ from typing import Any, Protocol
 import anyio
 
 from kg_crag import __version__
+from kg_crag.answering.context import generation_failure_category
 from kg_crag.ingestion.config import load_ingestion_config
 from kg_crag.ingestion.pdf import PyMuPDFParser
 from kg_crag.ingestion.pipeline import IngestionPipeline
@@ -295,6 +296,9 @@ class GroundedAnswerQueryAdapter:
             retrieval_path=list(dict.fromkeys(item.value for item in result.retrieval_path)),
             budget=budget,
             stop_reason=result.stop_reason.value,
+            failure_category=generation_failure_category(result.trace)
+            if result.stop_reason.value == "generation_failed"
+            else None,
             runtime_identity=runtime_identity,
         )
         self._traces[result.trace_id] = TraceSummary(
@@ -427,9 +431,7 @@ class GroundedAnswerQueryAdapter:
         history = result.internal_actions or (
             correction.state.action_history if correction is not None else []
         )
-        if not history:
-            return []
-        return [
+        actions = [
             ActionSummary(
                 sequence=index,
                 action=item.request.action.value,
@@ -455,6 +457,43 @@ class GroundedAnswerQueryAdapter:
             )
             for index, item in enumerate(history, start=1)
         ]
+        # Web 位于回答补证阶段，不属于内部 ActionResult，按终结事件单独汇总。
+        planned: dict[str, Any] = {}
+        for event in result.trace:
+            if event.event == "web_query_planned":
+                planned = event.details
+            elif event.event in {"web_completed", "web_failed"}:
+                count = event.details.get("trusted_results")
+                matched = event.details.get("matched_facets")
+                failed = event.event == "web_failed"
+                actions.append(
+                    ActionSummary(
+                        sequence=len(actions) + 1,
+                        action="web_search",
+                        reason="web_evidence_assessment_failed"
+                        if event.details.get("failure_category") == "evidence_assessment_failed"
+                        else "web_search_failed"
+                        if failed
+                        else "web_supported"
+                        if matched
+                        else "web_no_support",
+                        status="failed" if failed else "succeeded" if matched else "empty",
+                        target_facet_ids=[
+                            planned[f"target_facet_{i}"]
+                            for i in range(20)
+                            if f"target_facet_{i}" in planned
+                        ],
+                        web_query="".join(
+                            str(planned.get("query" if i == 0 else f"query_{i}", ""))
+                            for i in range(7)
+                        )
+                        or None,
+                        result_count=count if isinstance(count, int) else None,
+                        matched_facet_count=matched if isinstance(matched, int) else None,
+                    )
+                )
+                planned = {}
+        return actions[:20]
 
     def trace(self, trace_id: str, *, max_events: int) -> TraceSummary | None:
         trace = self._traces.get(trace_id)

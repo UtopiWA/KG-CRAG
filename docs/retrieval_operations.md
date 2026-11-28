@@ -24,8 +24,8 @@
 
 可直接复制的问题（本次已核对活动 25 篇全部 Chunk 未出现这两篇名称或 arXiv ID；以后入库需重新选择）：
 
-- 内部缺失：**《Lightfoot: Graph Retrieval-Augmented Generation with Exact, Model-Free Document Deletion》（arXiv:2611.11010）怎样在删除文献后保证图谱与重建一致？检索和删除是否需要调用语言模型？** [原论文摘要](https://arxiv.org/abs/2611.11010)包含可核对机制，期望网页补查及外部引用。
-- 内部缺失：**《Breaking the Static Graph: Context-Aware Traversal for Robust Retrieval-Augmented Generation》（arXiv:2602.01965）所说的 Static Graph Fallacy 是什么，CatRAG 如何缓解？** [原论文摘要](https://arxiv.org/abs/2602.01965)说明静态边权及三项设计，检查回答是否由原页面支持。
+- 内部缺失：**Lightfoot（arXiv:2611.11010）删除文献需要调用语言模型吗？** [原论文摘要](https://arxiv.org/abs/2611.11010)包含直接可核对的回答，期望网页补查及外部引用。
+- 内部缺失：**CatRAG 是什么？** 若简称有歧义可问“arXiv:2602.01965 的 CatRAG 是什么？”[原论文摘要](https://arxiv.org/abs/2602.01965)说明主要设计；先用定义题测搜索与补证，不把复杂比较题当唯一入口。
 - 无可靠来源：**《GAIA-Quantum-2099: Secret Universal Assistant Benchmark》中 GPT-9 的官方准确率是多少？请给出论文来源。** 这是刻意虚构的测试名称，不应借用其他论文填入成绩。
 - 无可靠来源：**GAIA 团队尚未公开的下一版基准，最终排行榜和逐题标准答案是什么？** 不应把现有版本成绩冒充未公开版本；直接说明不可回答也合理，不要求为明显虚构或未公开信息强制消耗搜索。
 
@@ -36,6 +36,10 @@
 3. 没有可靠来源：询问一个刻意虚构的论文/成绩，开启 Web；期望明确不足，不编造论文、数值和 URL。搜索为空、来源不可信和预算不足都可以保守结束，不能只把“有结果”当作通过。
 
 效果差时分别核对实际查询、域名过滤、正文是否返回、截断是否遗漏关键信息，以及语义门禁为何未通过。本项目当前 Tavily 使用 basic、原文 text、最多 5 个结果及白名单；研究深度 deep 不会自动改为 Tavily advanced。必要时另开 change 比较 advanced，不能只加大最终回答预算。[Tavily 官方参数建议](https://help.tavily.com/articles/7879881576-optimizing-your-query-parameters)说明了 advanced、原文和域名约束的用途。
+
+默认域名为 arxiv.org、openreview.net、aclanthology.org、proceedings.mlr.press、semanticscholar.org、openalex.org、doi.org、github.com，允许其子域。Tavily 端 restrict 与返回后 URL/来源类型校验同时生效，不是无限制全网搜索。GitHub 用于科研项目页，允许访问不代表所有仓库转载都可靠。系统没有额外的通用问题领域分类入口，所以库外娱乐等问题可能在允许域中碰巧找到材料；不能据此宣称具备通用实时信息查询能力。商品价格缺少地区、时间等条件也可能没有可靠答案。本轮不扩大白名单或新增领域分类调用。
+
+Web 只在内部不足或核查发现证据缺口后进行单轮补证，不是常规首次检索。新结果的“怎样补查”同时列出网页查询、目标要点、候选数和支持数；网页为空、不支持或执行失败也可见。网页有候选却零支持时正常保守结束，不能再浪费生成调用并冒充格式错误。错误分类与长公式题见[回答说明](grounded_answer.md)。
 
 ## 是否增加最高档
 

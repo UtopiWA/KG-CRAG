@@ -37,7 +37,9 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 新增重要入口或变更模块职责时，同步更新此索引。
 
-回答正文由 `answering/context.py` 保留 Markdown 换行并按表达块附引用，`grounded-answer-v8.txt` 允许按问题选证与组织结构。`ui/AnswerText.vue` 和 `ui/markdown.ts` 对渐进文本及历史共用安全 Markdown/KaTeX 与引用 token 渲染；来源、语义充分性和最终 Critic 仍分属独立边界，详见[回答说明](grounded_answer.md)。
+回答正文由 `answering/context.py` 保留 Markdown 换行并按表达块附引用，`grounded-answer-v9.txt` 允许按问题选证、组织结构并约束对象身份。`ui/AnswerText.vue` 和 `ui/markdown.ts` 对渐进文本及历史共用安全 Markdown/KaTeX 与引用 token 渲染；来源、语义充分性和最终 Critic 仍分属独立边界，详见[回答说明](grounded_answer.md)。
+
+`semantic-support-v3.txt` 在既有评估中判断完整对象身份，别名须由短原文支持；程序核验 ID、摘录及 direct/alias 结论。`workflow/answer.py` 区分 Web 候选、有效支持及评估失败，无有效支持不生成。`application/services.py` 从独立 Web Trace 投影补查动作、查询与覆盖数量，失败分类只输出安全标识；新增字段兼容旧会话。
 
 `application/local_startup.py` 为本机启动提供默认 Qdrant 复用、Compose 启动及有界就绪等待，`scripts/start_workbench.py` 仅编排。远程/自定义服务与离线模式不自动管理 Docker，原有卷保留，不自动启动 Neo4j。
 

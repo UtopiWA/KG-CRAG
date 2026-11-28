@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Citation } from './api.ts'
-import { endingLabel, sourceLabel, statusLabel } from './diagnostics.ts'
+import { endingLabel, failureLabel, reasonLabel, sourceLabel, statusLabel } from './diagnostics.ts'
 import { answerParts, citationGroups, citationHref, citationPosition, readerHref, readerTarget, matchingTextSpans } from './reading.ts'
 
 const paper: Citation = {
@@ -113,4 +113,12 @@ test('完整定位文本独立于短预览，来源和链接往返不丢失长�
   assert.equal(readerTarget(citationHref(citation)!)?.quote, citation.highlight_text)
   assert.equal(citation.excerpt, 'Short preview')
   assert.deepEqual(matchingTextSpans(['shared preface ', 'actual conclusion'], 'shared preface wrong conclusion'), [])
+})
+
+test('网页补证与生成错误使用安全中文分类，未知信息不展示', () => {
+  assert.ok(reasonLabel('web_no_support').includes('支持'))
+  assert.ok(reasonLabel('web_evidence_assessment_failed').includes('评估'))
+  assert.ok(failureLabel('provider_request').includes('服务'))
+  assert.ok(failureLabel('unsupported_facet_binding').includes('要点'))
+  assert.equal(failureLabel('<private response>'), '')
 })

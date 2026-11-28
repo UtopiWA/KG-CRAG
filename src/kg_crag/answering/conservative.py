@@ -10,6 +10,7 @@ def build_conservative_candidate(
     supported: GroundedAnswerCandidate | None,
     missing_facet_ids: list[str],
     reason: str,
+    failure_category: str | None = None,
     internal_evidence_count: int = 0,
     external_evidence_count: int = 0,
     budget_summary: CombinedBudgetSummary | None = None,
@@ -29,5 +30,16 @@ def build_conservative_candidate(
         "现有证据不足，暂时无法确认结论。" if missing_facet_ids else "本轮暂未得到可验证的结论。"
     )
     if reason == "answer_generation_failed":
-        notice = "回答生成失败，未能通过格式或引用校验。请重试本轮问题。"
+        if failure_category == "provider_request":
+            notice = "回答模型服务调用失败，请稍后重试。"
+        elif failure_category in {"unknown_citation", "unknown_facet", "unsupported_facet_binding"}:
+            notice = "回答引用未能支持所问要点，未发布未经验证的结论。"
+        elif failure_category in {"invalid_json", "invalid_schema", "duplicate_identifier"}:
+            notice = "回答生成失败，模型返回的格式未通过校验。请重试本轮问题。"
+        elif failure_category in {"response_too_large", "too_many_claims"}:
+            notice = "回答超出本轮输出限制，请缩小问题范围后重试。"
+        else:
+            notice = "回答生成失败，未能通过格式或引用校验。请重试本轮问题。"
+    elif reason == "evidence_assessment_failed":
+        notice = "来源评估未能完成，请稍后重试。"
     return GroundedAnswerCandidate(answer=notice, confidence=0.0)

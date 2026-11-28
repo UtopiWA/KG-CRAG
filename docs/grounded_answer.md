@@ -19,7 +19,7 @@
 
 回答前的原文窗口和原始表格准备使用 `corrective_workflow.research`，由请求级 depths 进一步约束，见[证据质量说明](evidence_quality.md)。快速与标准不调用模型抄录，深入可选已知来源 ID；程序不执行表格计算。逐阶段 Provider 实际用量优先汇总，缺失时明确估算。正文图的离线批量抽取预算保持原值。
 
-仓库运行模板为 `prompts/grounded-answer-v8.txt` 和 `prompts/answer-critic-v4.txt`。生成按问题选择相关来源，不要求逐项概述或引用全部召回片段。claim 是可核对来源的连贯表达块，可按需包含自然段、小标题、列表、对比表和有来源的公式；外层仍为 JSON。程序保留块内换行，同一 facet 的块也分段，多行块后独立附引用，避免破坏公式或表格。回答模型可据原表数值推导，但须保留指标、层级、比较方向和单位，不得冒充原文报告值或程序验证。复现旧实验时按冻结配置指定 Prompt。
+仓库运行模板为 `prompts/grounded-answer-v9.txt` 和 `prompts/answer-critic-v5.txt`。生成按问题选择相关来源，不要求逐项概述或引用全部召回片段。claim 是可核对来源的连贯表达块，可按需包含自然段、小标题、列表、对比表和有来源的公式；外层仍为 JSON。程序保留块内换行，同一 facet 的块也分段，多行块后独立附引用，避免破坏公式或表格。回答模型可据原表数值推导，但须保留指标、层级、比较方向和单位，不得冒充原文报告值或程序验证。复现旧实验时按冻结配置指定 Prompt。
 
 ## 从证据有效性到最终排版
 
@@ -27,11 +27,30 @@
 
 这些检查是有界且可出错的：模型充分性不是事实真值证明；Critic 只看有限的已引用摘录，最多调用一次，同轮重写不会再增加第二次 Critic。来源真实也不代表每个召回片段都应进入正文。Prompt 明确允许弃用重复或低相关片段，既有检查只要求必需 facet 被有支持的结论覆盖。
 
+对象判断由现有评估完成，不加额外调用：`subject_match` 区分 direct、alias、different、uncertain，缺省不明；只有 direct 或有输入原文 identity_quote 的 alias 可建立支持。共同缩写、相近名称或“某系统使用 RAG”不能证明它就是某个带 RAG 后缀的对象。`retrieval-query-v5.txt` 保留完整名称，回答与 Critic 同步约束；没有标题硬过滤。程序能验证摘录确实存在，不能证明模型的 direct 判断绝对正确。
+
+Web 结果先经过域名/来源策略和语义判断；所有未绑定要点的网页都不进入回答上下文。补证后若内外部完全没有有效支持，直接返回证据不足，不生成两次再报引用失败。已有内部支持可用于有限回答；外部评估服务不可用单独报告执行错误。补查列表现在包含实际网页查询、目标、候选数、覆盖数及状态；失败或空结果也不会消失。旧历史保留原响应，不回写补查记录。
+
 工作台先完成核查，再渐进显示同一最终文本。`ui/AnswerText.vue` 对新结果和历史使用同一个 MarkdownIt/KaTeX 渲染器，支持标题、列表、表格、代码和 `$...$`/`$$...$$`、`\(...\)`/`\[...\]` 公式。禁用原始 HTML、图片和不安全链接，公式 trust=false 且宏展开有界。引用通过 token 绑定实际 Citation，代码与公式里的编号不转链接。渲染不校正论文数值或补全公式，PDF 提取缺失时仍需明确不足。
 
 公式验收可用已索引《HippoRAG: Neurobiologically Inspired Long-Term Memory for Large Language Models》PDF 第 4 页、2.3 节：问“解释 HippoRAG 中查询实体如何匹配图节点，给出文中 argmax 公式并解释符号”。该页原文和已发布 Chunk 都包含该关系，原始 PDF 已做本地视觉核对；不承诺模型必定召回该页或原始 PDF 数学布局被完整解析。点击引用比对公式，重开历史确认排版一致。
 
+更长公式：文献库已有《Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks》（arXiv:2005.11401），本次活动 25 篇不含它，先在文献库构建并启用该篇索引。PDF 第 3 页 2.1 节的 RAG-Sequence 与 RAG-Token 概率公式含求和、连乘、长下标和条件概率，可问“列出这篇论文中 RAG-Sequence 和 RAG-Token 的概率公式，分行展示并解释求和、连乘顺序的区别”。本地原 PDF 已视觉核对，前端已有 aligned 长公式回归；文本解析仍可能损失公式排版，不许从记忆补齐缺失符号。只测展示时也可要求 LATS 用多行公式解释 UCT、混合价值和回传更新（已索引，PDF 第 4–5 页）。
+
 ## 检查与失败语义
+
+| 层次 | 安全类别 | 含义 |
+| --- | --- | --- |
+| 最终状态 | conservative | 来源不足或只能保留部分，属于正常证据边界 |
+| 生成调用 | provider_request | 模型服务请求失败，包括上游超时/限流/服务异常；不是 JSON 校验失败 |
+| 生成格式 | invalid_json、invalid_schema、duplicate_identifier | JSON、字段/类型或重复 ID 无效 |
+| 引用绑定 | unknown_citation、unknown_facet、unsupported_facet_binding | 引用了未知来源/要点，或引用不支持声明的要点 |
+| 输出上限 | response_too_large、too_many_claims | 回答长度/结论数越界 |
+| 内部校验 | internal_validation | 其他回答契约验证失败，不公开输入正文 |
+| 最终状态 | critic_failed、search_failed、execution_failed | 回答核查、实际搜索、来源评估或执行失败 |
+| 最终状态 | budget_exhausted | 调用、Token、时延等预算限制，详见结构化维度 |
+
+`generation_failed` 是生成阶段的总状态，可选 `QueryResponse.failure_category` 提供上述安全子类；普通界面映射为中文，不显示原始响应或异常。未知类别不透传。未获 Web 许可/服务未配置本身不等于搜索失败。HTTP 层的 dependency_unavailable、timeout、cancelled 等又是另一类请求错误，不应混为模型格式失败。
 
 检索覆盖和回答终止是不同阶段的结果。证据足够时，首次 JSON、Schema 或引用结构失败可在剩余预算内使用同一批证据重试一次。两次生成用量共用原限额。同一证据上的重写失败时，保守结果可保留首稿中仍能单独核实的结论和原引用。无法定位的语义错误会阻止保留首稿。最终停止原因和脱敏 Trace 仍记录生成失败。
 

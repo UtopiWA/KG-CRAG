@@ -15,6 +15,7 @@ from kg_crag.answering.context import (
     BoundEvidence,
     build_answer_context,
     generated_answer_schema,
+    generation_failure_category,
     parse_grounded_answer,
     render_answer_claims,
 )
@@ -733,11 +734,16 @@ def finalize_answer_node(
             supported=_safe_candidate(state),
             missing_facet_ids=sorted(missing),
             reason=reason,
+            failure_category=generation_failure_category(state.trace),
         )
         if reason == "answer_generation_failed":
             stop_reason = AnswerStopReason.GENERATION_FAILED
         elif reason == "semantic critic failed":
             stop_reason = AnswerStopReason.CRITIC_FAILED
+        elif reason == "evidence_assessment_failed":
+            stop_reason = AnswerStopReason.EXECUTION_FAILED
+        elif reason == "web_unavailable":
+            stop_reason = AnswerStopReason.CONSERVATIVE
         elif "budget" in reason:
             stop_reason = AnswerStopReason.BUDGET_EXHAUSTED
         elif "search" in reason or "web" in reason:

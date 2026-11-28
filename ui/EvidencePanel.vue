@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ArrowUpRight, BookOpenText, FileText, Globe2, X } from 'lucide-vue-next'
 import type { QueryResult } from './api'
-import { actionLabel, budgetLimitLabel, endingLabel, reasonLabel, sourceLabel, statusLabel } from './diagnostics'
+import { actionLabel, budgetLimitLabel, endingLabel, failureLabel, reasonLabel, sourceLabel, statusLabel } from './diagnostics'
 import { citationGroups, citationHref, citationPosition } from './reading'
 
 const props = defineProps<{
@@ -73,12 +73,15 @@ function targets(ids: string[]) {
           <p v-if="targets(action.target_facet_ids)" class="muted">补查要点 · {{ targets(action.target_facet_ids) }}</p>
           <p v-if="action.dense_query" class="muted">语义查询 · {{ action.dense_query }}</p>
           <p v-if="action.sparse_query" class="muted">关键词查询 · {{ action.sparse_query }}</p>
+          <p v-if="action.web_query" class="muted">网页查询 · {{ action.web_query }}</p>
+          <p v-if="action.result_count != null" class="muted">候选来源 {{ action.result_count }} 项<template v-if="action.matched_facet_count != null"> · 支持 {{ action.matched_facet_count }} 个要点</template></p>
           <p v-if="reasonLabel(action.reason)" class="muted">{{ reasonLabel(action.reason) }}</p>
         </li>
       </ol>
       <p v-else class="muted">本轮没有记录补查动作。</p>
       <h3>为何结束</h3>
       <p class="diagnostic-ending">{{ endingLabel(result.stop_reason) }}</p>
+      <p v-if="result.failure_category && failureLabel(result.failure_category)" class="muted">{{ failureLabel(result.failure_category) }}</p>
       <p v-for="dimension in result.budget.exhausted_dimensions" :key="dimension" class="muted">{{ budgetLimitLabel(dimension) }}</p>
       <p class="muted">
         {{ (result.budget.elapsed_ms / 1000).toFixed(1) }} 秒 · 模型调用 {{ result.budget.model_calls }} 次

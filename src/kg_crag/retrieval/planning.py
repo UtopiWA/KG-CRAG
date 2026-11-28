@@ -19,7 +19,7 @@ from kg_crag.providers.structured import json_body
 
 class QueryPlanningConfig(StrictModel):
     enabled: bool = True
-    prompt_path: str = "prompts/retrieval-query-v4.txt"
+    prompt_path: str = "prompts/retrieval-query-v5.txt"
     max_query_chars: int = Field(default=600, ge=100, le=1000)
     max_input_chars: int = Field(default=6000, ge=2000, le=8000)
     max_output_tokens: int = Field(default=768, ge=256, le=1000)

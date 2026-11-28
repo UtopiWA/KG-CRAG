@@ -15,16 +15,19 @@ from kg_crag.answering.config import (
     grounded_answer_config_hash,
 )
 from kg_crag.answering.prompt import load_structured_prompt
+from kg_crag.application.services import GroundedAnswerQueryAdapter
 from kg_crag.correction.config import CorrectiveWorkflowConfig
 from kg_crag.correction.coverage import build_coverage_matrix
 from kg_crag.correction.executor import ActionExecutor, RetrieverTool
 from kg_crag.correction.identity import build_run_identity
+from kg_crag.correction.semantic import SemanticEvidenceAssessor
 from kg_crag.correction.sufficiency import assess_sufficiency
 from kg_crag.errors import KGCRAGError
 from kg_crag.models import (
     AnswerCheckCode,
     AnswerFinding,
     AnswerStopReason,
+    ApplicationMode,
     BudgetLedger,
     BudgetUsage,
     ConditionKind,
@@ -37,13 +40,16 @@ from kg_crag.models import (
     EvidenceRequirement,
     EvidenceSourceType,
     FacetKind,
+    GroundedAnswerResult,
+    QueryRequest,
     SatisfactionCondition,
     SearchResult,
     StopReason,
     StopResult,
     WebSourceType,
 )
-from kg_crag.providers import LLMGeneration, MockSearchProvider
+from kg_crag.models.research import SemanticAssessmentConfig
+from kg_crag.providers import LLMGeneration, MockLLMProvider, MockSearchProvider
 from kg_crag.retrieval.mock import MockRetriever
 from kg_crag.retrieval.planning import QueryPlanner, QueryPlanningConfig
 from kg_crag.workflow.answer import run_grounded_answer_workflow
@@ -121,7 +127,7 @@ async def test_invalid_schema_retry_does_not_replay_visible_stream(repair_succee
         AnswerStopReason.ACCEPTED if repair_succeeds else AnswerStopReason.GENERATION_FAILED
     )
     if not repair_succeeds:
-        assert "格式或引用校验" in result.answer
+        assert "格式" in result.answer
 
 
 class RetryableQueueLLM(QueueLLM):
@@ -220,8 +226,9 @@ def _correction(
     *,
     evidence: list[Evidence] | None = None,
     retrieval_round: int = 1,
+    facets: list[EvidenceRequirement] | None = None,
 ) -> CorrectionRunResult:
-    facets = [_facet()]
+    facets = facets if facets is not None else [_facet()]
     candidates = evidence or []
     matrix = build_coverage_matrix(facets, candidates, rule_version="coverage-v1")
     sufficiency = assess_sufficiency(
@@ -771,7 +778,7 @@ async def test_web_disabled_and_failed_return_explicit_conservative_boundary() -
     correction = _correction(StopReason.INTERNAL_KNOWLEDGE_MISSING)
     disabled_llm = QueueLLM([])
     disabled = await run_grounded_answer_workflow(correction, _deps(disabled_llm), allow_web=False)
-    assert disabled.stop_reason is AnswerStopReason.SEARCH_FAILED
+    assert disabled.stop_reason is AnswerStopReason.CONSERVATIVE
     assert disabled.missing_required_facet_ids == [_facet().facet_id]
     assert not disabled_llm.calls
 
@@ -789,6 +796,103 @@ async def test_web_disabled_and_failed_return_explicit_conservative_boundary() -
     assert failed.stop_reason in {AnswerStopReason.CONSERVATIVE, AnswerStopReason.SEARCH_FAILED}
     assert failing.calls == 1
     assert failed.errors
+
+
+@pytest.mark.parametrize(
+    "mode", ["empty", "unsupported", "assessment_failed", "supported", "long_query"]
+)
+async def test_web_support_gate_and_public_process(mode: str) -> None:
+    source = SearchResult(
+        provider_result_id="web-fixture",
+        title="Research paper",
+        url="https://arxiv.org/abs/1234.5678",
+        accessed_at=datetime.now(UTC),
+        excerpt="The architecture uses a skill library.",
+        source_type=WebSourceType.ARXIV,
+        score=0.9,
+    )
+    search = MockSearchProvider([] if mode == "empty" else [source])
+    has_support = mode in {"supported", "long_query"}
+    llm = QueueLLM([_answer_json()] if has_support else [])
+    config = GroundedAnswerConfig(
+        enabled=True, critic={"enabled": False}, web=WebSearchConfig(enabled=True, provider="mock")
+    )
+    deps = _deps(llm, config=config, search=search)
+    if mode == "long_query":
+        query = "skill library architecture " + "detailed evidence " * 20
+        planner = QueueLLM([json.dumps({"dense": query, "sparse": query, "web": query})])
+        deps = replace(deps, query_planner=QueryPlanner(planner, QueryPlanningConfig(), "p"))
+    elif not has_support:
+        deps = replace(
+            deps,
+            semantic_assessor=SemanticEvidenceAssessor(
+                MockLLMProvider("invalid" if mode == "assessment_failed" else '{"supports":[]}'),
+                SemanticAssessmentConfig(),
+                "p",
+            ),
+        )
+    result = await run_grounded_answer_workflow(
+        _correction(StopReason.INTERNAL_KNOWLEDGE_MISSING), deps, allow_web=True
+    )
+    assert len(llm.calls) == (1 if has_support else 0)
+    expected = {
+        "empty": AnswerStopReason.CONSERVATIVE,
+        "unsupported": AnswerStopReason.CONSERVATIVE,
+        "assessment_failed": AnswerStopReason.EXECUTION_FAILED,
+        "supported": AnswerStopReason.ACCEPTED,
+        "long_query": AnswerStopReason.ACCEPTED,
+    }
+    assert result.stop_reason is expected[mode]
+    if mode == "unsupported":
+        assert "证据不足" in result.answer
+        assert not any(e.event == "answer_generation_failed" for e in result.trace)
+
+    async def execute(request: QueryRequest) -> GroundedAnswerResult:
+        return result
+
+    response = await GroundedAnswerQueryAdapter(execute).query(
+        QueryRequest(question="What architecture is used?", mode=ApplicationMode.LIVE),
+        request_id="fixture-web-process",
+    )
+    assert len(response.actions) == 1
+    action = response.actions[0]
+    assert action.action == "web_search"
+    assert action.web_query == search.calls[0]["query"]
+    if mode == "long_query":
+        assert len(action.web_query or "") > 300
+    assert action.result_count == (0 if mode == "empty" else 1)
+    assert action.status == (
+        "failed" if mode == "assessment_failed" else "succeeded" if has_support else "empty"
+    )
+    assert action.target_facet_ids == [_facet().facet_id]
+
+
+async def test_unsupported_web_does_not_discard_existing_internal_partial_answer() -> None:
+    extra = _facet().model_copy(
+        update={
+            "facet_id": "facet-" + "b" * 16,
+            "description": "limitations",
+            "condition": SatisfactionCondition(kind=ConditionKind.TERMS, terms=["limitations"]),
+        }
+    )
+    correction = _correction(
+        StopReason.INTERNAL_KNOWLEDGE_MISSING, evidence=[_evidence()], facets=[_facet(), extra]
+    )
+    llm = QueueLLM([_answer_json(), _answer_json()])
+    config = GroundedAnswerConfig(
+        enabled=True, critic={"enabled": False}, web=WebSearchConfig(enabled=True, provider="mock")
+    )
+    deps = replace(
+        _deps(llm, config=config, search=MockSearchProvider([])),
+        semantic_assessor=SemanticEvidenceAssessor(
+            MockLLMProvider('{"supports":[]}'), SemanticAssessmentConfig(), "p"
+        ),
+    )
+    result = await run_grounded_answer_workflow(correction, deps, allow_web=True)
+    assert llm.calls
+    assert "skill library" in result.answer
+    assert result.citations
+    assert result.stop_reason is AnswerStopReason.CONSERVATIVE
 
 
 @pytest.mark.asyncio

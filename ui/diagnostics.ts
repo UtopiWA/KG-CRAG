@@ -15,6 +15,10 @@ const reasons = {
   blocking_conflict: '已有证据相互冲突。', threshold_met: '已找到足够的内部来源。',
   insufficient_internal_sources: '符合要求的内部来源不足。', external_coverage: '外部来源提供了补充证据。',
   internal_knowledge_missing: '文献库缺少回答此要点所需的证据。',
+  web_supported: '网页来源为所问要点提供了补充证据。',
+  web_no_support: '未找到能支持所问要点的网页证据。',
+  web_search_failed: '网页搜索未能完成。',
+  web_evidence_assessment_failed: '网页已返回，但来源评估未能完成。',
   '工作流选择的有界纠错动作': '针对证据缺口进行补查。',
 }
 const endings = {
@@ -34,6 +38,22 @@ export const actionLabel = (code: string) => label(actions, code, '其他补查�
 export const statusLabel = (code: string) => label(statuses, code, '状态待确认')
 export const reasonLabel = (code: string) => label(reasons, code, '')
 export const endingLabel = (code: string) => label(endings, code, '本轮已结束。')
+
+export function failureLabel(code: string): string {
+  const labels: Record<string, string> = {
+    provider_request: '回答模型服务调用未完成。',
+    invalid_json: '模型返回的回答格式无法解析。',
+    invalid_schema: '模型返回的字段未符合回答格式。',
+    duplicate_identifier: '回答中出现重复标识。',
+    unknown_citation: '回答引用了本轮不存在的来源。',
+    unknown_facet: '回答绑定了本轮不存在的要点。',
+    unsupported_facet_binding: '引用未能支持回答所绑定的要点。',
+    response_too_large: '模型返回的回答超过长度上限。',
+    too_many_claims: '模型返回的结论数量超过上限。',
+    internal_validation: '回答未通过内部校验。',
+  }
+  return label(labels, code, '')
+}
 
 export function budgetLimitLabel(dimension: string): string {
   const labels: Record<string, string> = {

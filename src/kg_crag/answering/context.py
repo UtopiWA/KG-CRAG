@@ -22,6 +22,7 @@ from kg_crag.models import (
     GroundedAnswerCandidate,
     GroundedCitation,
     GroundedClaim,
+    TraceEvent,
 )
 from kg_crag.models.domain import StrictModel
 
@@ -78,6 +79,18 @@ class AnswerResponseError(ValueError):
         super().__init__(messages[category])
 
 
+def generation_failure_category(trace: list[TraceEvent]) -> str | None:
+    allowed = {item.value for item in AnswerResponseFailure} | {
+        "provider_request",
+        "internal_validation",
+    }
+    for event in reversed(trace):
+        if event.event == "answer_generation_failed":
+            category = event.details.get("failure_category")
+            return category if isinstance(category, str) and category in allowed else None
+    return None
+
+
 @dataclass(frozen=True)
 class BoundEvidence:
     citation_id: str
@@ -119,9 +132,8 @@ def build_answer_context(
 ) -> tuple[str, list[BoundEvidence]]:
     """在总字符上限内选择 Evidence，并可按原编号只保留已引用条目。
 
-    Web 搜索会返回少量可信但不一定回答当前 facet 的候选。当至少存在一条
-    已建立覆盖绑定的外部证据时，不再把未绑定结果交给生成模型，避免次要页面
-    或仅有标题相关的结果挤占上下文并被误引。
+    Web 搜索会返回可读但不一定回答当前 facet 的候选。只有建立覆盖绑定的
+    外部证据才能交给生成模型，避免把可访问性误当语义支撑。
     """
 
     blocks: list[str] = []
@@ -133,9 +145,7 @@ def build_answer_context(
     )
     matched_external_ids = {item.evidence_id for item in external_coverage if item.matched}
     eligible = [
-        item
-        for item in evidence
-        if not item.external or not matched_external_ids or item.evidence_id in matched_external_ids
+        item for item in evidence if not item.external or item.evidence_id in matched_external_ids
     ]
     for index, item in enumerate(eligible[: config.max_selected_evidence], start=1):
         citation_id = f"E{index}"

@@ -76,6 +76,7 @@ class Completions:
                                 "evidence_id": payload["evidence"][0]["evidence_id"],
                                 "strength": 0.95,
                                 "reason": "Direct source",
+                                "subject_match": "direct",
                             }
                             for f in payload["requirements"]
                         ],

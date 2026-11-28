@@ -4,7 +4,7 @@ import asyncio
 import json
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -30,6 +30,8 @@ class SemanticSupport(StrictModel):
     quote: str | None = Field(default=None, min_length=1, max_length=6000)
     strength: float = Field(ge=0, le=1)
     reason: str = Field(min_length=1, max_length=300)
+    subject_match: Literal["direct", "alias", "different", "uncertain"] = "uncertain"
+    identity_quote: str | None = Field(default=None, min_length=1, max_length=300)
 
 
 class SupportPlan(StrictModel):
@@ -76,7 +78,7 @@ class SemanticEvidenceAssessor:
         base = build_coverage_matrix(
             facets,
             evidence,
-            rule_version="semantic-support-v2",
+            rule_version="semantic-support-v3",
             verifier=ExternalVerifier() if external else verifier,
         )
         valid_ids = {
@@ -101,6 +103,8 @@ class SemanticEvidenceAssessor:
                 {
                     "evidence_id": e.evidence_id,
                     "title": e.metadata.get("title"),
+                    "url": str(e.location.url) if e.location.url else None,
+                    "external": e.external,
                     "text": query_windows(e.content, question, self.config.source_window_chars),
                 }
                 for e in sources
@@ -155,6 +159,15 @@ class SemanticEvidenceAssessor:
                     if (
                         item.facet_id not in facet_ids
                         or item.evidence_id not in by_id
+                        or item.subject_match not in {"direct", "alias"}
+                        or (
+                            item.subject_match == "alias"
+                            and (
+                                not item.identity_quote
+                                or source_quote(by_id[item.evidence_id], item.identity_quote)
+                                is None
+                            )
+                        )
                         or (
                             item.quote is not None
                             and source_quote(by_id[item.evidence_id], item.quote) is None
@@ -193,7 +206,7 @@ class SemanticEvidenceAssessor:
         matrix = CoverageMatrix(
             matrix_id="matrix-"
             + stable_digest([entry.model_dump(mode="json") for entry in entries])[:16],
-            rule_version="semantic-support-v2",
+            rule_version="semantic-support-v3",
             facet_ids=base.facet_ids,
             evidence_ids=base.evidence_ids,
             entries=entries,

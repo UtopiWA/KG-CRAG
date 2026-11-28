@@ -50,7 +50,7 @@ from kg_crag.workflow.trace import append_trace
 _STRUCTURE_RETRY_CONSTRAINTS = (
     "上次输出未通过结构或引用校验。只返回一个简短且合法的 JSON 对象，"
     "按需合并重复结论，严格复制支持每个结论的 Evidence 编号和 facet_id。"
-    "不得输出 Markdown、解释或推理过程。"
+    "外层不要 Markdown 围栏、额外解释或推理过程；text 内可保留合法 Markdown。"
 )
 
 
@@ -200,9 +200,19 @@ async def _web_remediation(
                 update={"state": updated, "stop": stop},
             ),
         )
-        state = _trace(
-            state, deps, "remediate", "web_query_planned", source=source, query=query[:300]
-        )
+    else:
+        source = "deterministic"
+    # Trace 仍只存最多 300 字符的标量；长查询分段，投影时还原实际搜索文本。
+    state = _trace(
+        state,
+        deps,
+        "remediate",
+        "web_query_planned",
+        source=source,
+        query=query[:300],
+        **{f"query_{i // 300}": query[i : i + 300] for i in range(300, len(query), 300)},
+        **{f"target_facet_{i}": value for i, value in enumerate(decision.target_facet_ids)},
+    )
     try:
         results = await deps.search_provider.search(query, max_results=deps.config.web.max_results)
         trusted = TrustedSourcePolicy(deps.config.web).select(results)
@@ -239,6 +249,22 @@ async def _web_remediation(
                 for entry in semantic.matrix.entries
             ]
             state = _trace(state, deps, "assess", "semantic_assessed", **semantic.details)
+            if semantic.details.get("assessment_status") in {"unavailable", "input_limit"}:
+                return _trace(
+                    _error(
+                        state,
+                        ErrorDetail(
+                            code=ErrorCode.EXTERNAL_SERVICE,
+                            message="Web evidence assessment unavailable",
+                            retryable=False,
+                        ),
+                    ),
+                    deps,
+                    "remediate",
+                    "web_failed",
+                    failure_category="evidence_assessment_failed",
+                    trusted_results=len(evidence),
+                )
     except Exception as error:
         detail = (
             error.detail
@@ -502,7 +528,23 @@ async def _complete_decision(
     if action is ReflectionAction.WEB_SEARCH:
         state = await _web_remediation(state, deps)
         sequence = _checkpoint(checkpoint_store, state, sequence)
-        if not state.external_evidence:
+        if any(item.event == "web_failed" for item in state.trace):
+            return state, sequence
+        internal = state.correction.state
+        internal_ids = {item.evidence_id for item in internal.selected_evidence}
+        threshold = deps.correction_config.coverage.min_support if deps.correction_config else 0.45
+        internal_support = bool(
+            internal.coverage_matrix
+            and any(
+                entry.matched
+                and not entry.conflict
+                and entry.evidence_id in internal_ids
+                and (entry.support_strength or 0) >= threshold
+                for entry in internal.coverage_matrix.entries
+            )
+        )
+        # 候选网页不代表可用证据；全无支持时生成只会浪费预算并误报引用错误。
+        if not internal_support and not any(item.matched for item in state.external_coverage):
             state = decide_answer_node(
                 state,
                 deps,
@@ -791,6 +833,14 @@ async def run_grounded_answer_workflow(
     )
     if generation_failed:
         forced_reason = "answer_generation_failed"
+    elif any(
+        item.event == "web_failed"
+        and item.details.get("failure_category") == "evidence_assessment_failed"
+        for item in state.trace
+    ):
+        forced_reason = "evidence_assessment_failed"
+    elif any(item.event == "web_failed" for item in state.trace):
+        forced_reason = "web_search_failed"
     elif state.decision is None:
         forced_reason = "workflow_has_no_decision"
     elif state.decision.action not in {

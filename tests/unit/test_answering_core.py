@@ -86,6 +86,27 @@ def test_generation_failure_notice_is_not_a_knowledge_gap() -> None:
     assert "格式或引用校验" in result.answer
 
 
+@pytest.mark.parametrize(
+    "category, expected",
+    [
+        ("provider_request", "模型服务"),
+        ("invalid_schema", "格式"),
+        ("unsupported_facet_binding", "引用未能支持"),
+        ("response_too_large", "输出限制"),
+    ],
+)
+def test_generation_failure_notices_distinguish_service_and_evidence(
+    category: str, expected: str
+) -> None:
+    result = build_conservative_candidate(
+        supported=None,
+        missing_facet_ids=[],
+        reason="answer_generation_failed",
+        failure_category=category,
+    )
+    assert expected in result.answer
+
+
 def _evidence() -> Evidence:
     return Evidence(
         evidence_id="ev-1",
@@ -158,6 +179,26 @@ def test_context_and_parser_bind_claims_to_evidence_and_facets() -> None:
     )
     with pytest.raises(ValueError, match="unknown citation"):
         parse_grounded_answer(raw, bindings, facets, config=AnswerGenerationConfig())
+
+
+def test_unmatched_web_candidates_never_enter_answer_context() -> None:
+    _, matrix, _ = _coverage()
+    web = Evidence(
+        evidence_id="web-candidate",
+        content="Related but unsupported source.",
+        source_type=EvidenceSourceType.WEB,
+        source_id="web-1",
+        external=True,
+        location={"url": "https://arxiv.org/abs/1234.5678"},
+    )
+    context, bindings = build_answer_context(
+        [_evidence(), web],
+        internal_matrix=matrix,
+        external_coverage=[],
+        config=AnswerGenerationConfig(),
+    )
+    assert "unsupported source" not in context
+    assert [item.evidence.evidence_id for item in bindings] == ["ev-1"]
 
 
 def test_critic_context_keeps_only_cited_evidence_with_original_numbering() -> None:

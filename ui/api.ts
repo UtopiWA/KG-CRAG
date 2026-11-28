@@ -39,6 +39,9 @@ export interface QueryResult {
     target_facet_ids: string[]
     dense_query?: string | null
     sparse_query?: string | null
+    web_query?: string | null
+    result_count?: number | null
+    matched_facet_count?: number | null
   }[]
   budget: {
     elapsed_ms: number
@@ -49,6 +52,7 @@ export interface QueryResult {
     exhausted_dimensions?: string[]
   }
   stop_reason: string
+  failure_category?: string | null
 }
 
 export interface Readiness {
