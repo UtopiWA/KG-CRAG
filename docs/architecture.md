@@ -37,6 +37,8 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 新增重要入口或变更模块职责时，同步更新此索引。
 
+`application/local_startup.py` 为本机启动提供默认 Qdrant 复用、Compose 启动及有界就绪等待，`scripts/start_workbench.py` 仅编排。远程/自定义服务与离线模式不自动管理 Docker，原有卷保留，不自动启动 Neo4j。
+
 文献删除复用后台 jobs，`operation=delete`。`LibraryIndexer.remove` 按剩余 processed 版本生成同源 Dense/Sparse 快照（可为空），`LibraryService` 自动启用并记录 deleted.json；当前图来源随快照更新。删除标记阻止原文及定位读取、旧快照恢复，原稿和缓存不擦除。普通 UI 只有单篇删除，整体回退保留维护 API。
 
 `LibraryService._catalog_overview` 合并列表/详情并发目录读取，短期缓存由上传、任务和活动索引变化失效；冷读使用 scandir 和按文件版本缓存的配置，并在启动时预热目录。API 列表返回 offset/limit 切片及 Server-Timing。回答生成仍由真实 Schema 约束，但工作台只交付最终核查结果，`ui/presentation.ts` 在客户端渐进展示同一最终文本，错误仅记录字段路径。快照回退是整体索引切换，与单篇文件删除不同。

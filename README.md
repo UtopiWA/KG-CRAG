@@ -12,7 +12,7 @@ KG-CRAG 是面向科研文献的知识缺口感知纠错 RAG Agent。Vue 工作�
 python scripts/start_workbench.py --live
 ```
 
-打开 <http://127.0.0.1:7860>，待侧栏显示实时问答就绪后，选择首页的真实论文问题或输入自己的问题。文献库可上传和预览 PDF。模型与索引配置见[工作台手册](docs/application.md)。按 `Ctrl+C` 停止，用 `--port` 改端口。
+先打开 Docker Desktop，再运行上述命令。启动器自动复用或启动默认本地 Qdrant，并等待就绪；不会启动 Neo4j。打开 <http://127.0.0.1:7860>，待侧栏就绪后提问。按 `Ctrl+C` 停止应用，数据库容器保留。自管服务可加 `--no-start-qdrant`，启动较慢可加 `--qdrant-wait 120`。模型与索引配置见[工作台手册](docs/application.md)。
 
 首次使用需要 Python 3.11 或 3.12。需要构建前端时，还需 Node.js 22.12+ 和 npm。
 

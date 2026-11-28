@@ -51,9 +51,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=7860, help="本地工作台端口，默认 7860")
     parser.add_argument("--live", action="store_true", help="按本地配置启用实时问答和索引构建")
+    parser.add_argument(
+        "--no-start-qdrant", action="store_true", help="跳过默认本地 Qdrant 自动准备"
+    )
+    parser.add_argument(
+        "--qdrant-wait", type=int, default=60, help="Qdrant 就绪等待秒数，1 到 180，默认 60"
+    )
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port 必须在 1 到 65535 之间")
+    if not 1 <= args.qdrant_wait <= 180:
+        parser.error("--qdrant-wait 必须在 1 到 180 之间")
 
     venv = ROOT / ".venv"
     python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -69,10 +77,14 @@ def main() -> int:
         import uvicorn
 
         from kg_crag.api.app import create_app
+        from kg_crag.application.local_startup import prepare_local_qdrant
         from kg_crag.settings import get_settings
 
         dist = prepare_frontend(ROOT / "ui")
         settings = get_settings().model_copy(update={"enable_live_query": args.live})
+        prepare_local_qdrant(
+            settings, ROOT, auto_start=not args.no_start_qdrant, wait_seconds=args.qdrant_wait
+        )
         application = create_app(settings=settings, workbench_dir=dist)
         print(f"工作台 http://{HOST}:{args.port}", flush=True)
         uvicorn.run(application, host=HOST, port=args.port)

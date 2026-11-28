@@ -34,3 +34,11 @@ def test_launcher_rejects_ports_outside_valid_range(monkeypatch: pytest.MonkeyPa
     with pytest.raises(SystemExit) as raised:
         launcher["main"]()
     assert raised.value.code == 2
+
+
+def test_launcher_rejects_unbounded_qdrant_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    launcher = runpy.run_path(str(SCRIPT))
+    monkeypatch.setattr("sys.argv", [str(SCRIPT), "--live", "--qdrant-wait", "181"])
+    with pytest.raises(SystemExit) as raised:
+        launcher["main"]()
+    assert raised.value.code == 2

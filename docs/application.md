@@ -16,6 +16,8 @@ Vue 工作台通过公共 FastAPI 接口提供问答、证据诊断和 PDF 文�
 
 从仓库根目录运行 `python scripts/start_workbench.py --live`，访问 <http://127.0.0.1:7860>。脚本使用项目的 `.venv`，复用或构建 `ui/dist`，在同一回环端口提供 Vue 和 API。按 `Ctrl+C` 关闭，端口冲突时可加 `--port 7862`。
 
+实时启动会检查默认本地 HTTP 6333 的 Qdrant 就绪状态，已可用时直接复用；否则要求 Docker Desktop 已打开，并执行 `docker compose --profile stores up -d --no-deps qdrant`，默认等待 60 秒。可用 `--qdrant-wait 120` 延长，范围 1–180 秒；镜像拉取/Compose 命令另受 120 秒上限约束。退出应用不停止数据库、不删除卷。无 `--live` 不访问 Docker；自定义远程、HTTPS、端口或代理路径不自动管理容器，按原 readiness 判断；`--no-start-qdrant` 可显式退出自动准备。不会自动打开 Docker Desktop 或启动 Neo4j。
+
 待侧栏显示实时问答就绪后，输入科研问题或从首页选择真实论文问题。若省略 `--live`，工作台可用于浏览原文和已有对话，实时问答处于未就绪状态。
 
 「查看证据与检索过程」展示检索来源、证据缺口、补查结果、结束原因和简明用量。输入框左下方直接提供「研究深度」和「允许网页搜索」两项。点击深度打开三档滑动条，默认标准；每次发送时快照设置，后续调整不影响在途请求。网页搜索仍须内部证据不足才触发。
@@ -28,7 +30,7 @@ Vue 工作台通过公共 FastAPI 接口提供问答、证据诊断和 PDF 文�
 
 ### 实时问答与构建
 
-1. 准备 Qdrant。本机 Docker 可运行 `docker compose --profile stores up -d qdrant`，已有服务可用 `KG_CRAG_QDRANT_URL` 配置。
+1. 打开 Docker Desktop，默认本地 Qdrant 由启动脚本自动准备；手工管理也可运行 `docker compose --profile stores up -d qdrant`。已有自定义服务可用 `KG_CRAG_QDRANT_URL` 配置。
 2. 用 `python scripts/prepare_demo_models.py` 查看固定模型计划，加 `--confirm-download` 准备模型，或加 `--local-files-only` 验证已有缓存。缓存根为 `KG_CRAG_MODEL_CACHE_ROOT`。
 3. 运行 `python scripts/start_workbench.py --live`。已有 Dense/Sparse 索引应匹配同一语料。有多个旧 Sparse 版本时用 `KG_CRAG_LIVE_SPARSE_INDEX_VERSION` 选择基准。没有索引时可先在文献库上传并构建。
 4. 使用外部模型时，在本地 `.env` 设置 `KG_CRAG_LLM_PROVIDER=openai-compatible`、`KG_CRAG_LLM_MODEL` 和 `KG_CRAG_LLM_API_KEY`。服务商有独立接口地址时设置 `KG_CRAG_LLM_BASE_URL`。默认 `mock` 只用于本地开发。预热、重排、Graph、Critic 由服务端配置控制。外部网页补查还要求配置搜索服务、用户许可及内部证据不足。
