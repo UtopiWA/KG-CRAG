@@ -102,7 +102,7 @@ grounded_answer:
   schema_version: v1
   enabled: false
   prompts:
-    answer_path: prompts/grounded-answer-v7.txt
+    answer_path: prompts/grounded-answer-v8.txt
     critic_path: prompts/answer-critic-v4.txt
     checker_version: answer-checker-v1
     policy_version: answer-policy-v4

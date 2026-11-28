@@ -12,11 +12,24 @@
 
 缓存不匹配不等于旧事实一定错误。也可先设计显式迁移：重新验证当前 Chunk、摘录、关系 Schema 和归一规则，保留原抽取模型/版本记录后导入。它能避免部分重复抽取，但不能直接忽略缓存键或把旧事实冒充新模型产物；本轮不做自动迁移。
 
+百万 Token 假设预算见[图谱目标与容量规划](graph_capacity_plan.md)：以 80 篇 × 4 个代表片段为主体，根据实际用量决定是否接近 100 篇；包含当前图大小、关系层次与覆盖边界。它不替代小批次质量确认，也不授权实际执行。
+
 普通 PDF 构建只用本地 Embedding，仍是零在线 LLM 调用。建议后续单独 change 为文献提供可选“增强关系索引”操作，默认关闭，展示处理状态、可重试及预计调用范围，复用后台任务和缓存校验。无需普通用户操作 Neo4j 或三元组。它应和已有便宜的文本索引分开，不默认为每份上传论文产生抽取费用。本轮没有新增此按钮。
 
 ## Web 的简练人工验收
 
 启动前设置 `KG_CRAG_ENABLE_WEB_FALLBACK=true`、`KG_CRAG_WEB_SEARCH_PROVIDER=tavily` 和本地密钥 `KG_CRAG_WEB_SEARCH_API_KEY`，重启后在输入区勾选网页搜索。测试各用新会话、标准档，避免历史改写干扰。勾选是允许，不代表每次强制搜索；内部充分时不应触发。
+
+2026-11-28 本机只核对开关与密钥是否存在，已满足以上三项，无需另改 `.env`；不记录密钥。本轮没有实际调用 Tavily。
+
+可直接复制的问题（本次已核对活动 25 篇全部 Chunk 未出现这两篇名称或 arXiv ID；以后入库需重新选择）：
+
+- 内部缺失：**《Lightfoot: Graph Retrieval-Augmented Generation with Exact, Model-Free Document Deletion》（arXiv:2611.11010）怎样在删除文献后保证图谱与重建一致？检索和删除是否需要调用语言模型？** [原论文摘要](https://arxiv.org/abs/2611.11010)包含可核对机制，期望网页补查及外部引用。
+- 内部缺失：**《Breaking the Static Graph: Context-Aware Traversal for Robust Retrieval-Augmented Generation》（arXiv:2602.01965）所说的 Static Graph Fallacy 是什么，CatRAG 如何缓解？** [原论文摘要](https://arxiv.org/abs/2602.01965)说明静态边权及三项设计，检查回答是否由原页面支持。
+- 无可靠来源：**《GAIA-Quantum-2099: Secret Universal Assistant Benchmark》中 GPT-9 的官方准确率是多少？请给出论文来源。** 这是刻意虚构的测试名称，不应借用其他论文填入成绩。
+- 无可靠来源：**GAIA 团队尚未公开的下一版基准，最终排行榜和逐题标准答案是什么？** 不应把现有版本成绩冒充未公开版本；直接说明不可回答也合理，不要求为明显虚构或未公开信息强制消耗搜索。
+
+前两题分别关闭/开启 Web 各用新会话对照；后两题检查拒绝编造，不以必须联网或搜索为空作为唯一通过标准。原始页面存在不保证 Tavily 当时可返回全文，正文不足时保守回答仍是正确边界。
 
 1. 内部充分：问一篇已入索引论文的介绍，勾选网页搜索；期望内部来源足够、没有不必要的 Web 调用。
 2. 内部缺失：选择当前已索引语料没有覆盖、且能在 arXiv/OpenReview 等白名单找到的真实论文，问一个明确机制或结论。先关闭 Web 问一次，再新会话开启 Web 问同题。期望后者出现网页补证；外部引用标为网页来源，链接可读，回答确实由网页支持。若相关论文未索引，可用《From RAG to Memory: Non-Parametric Continual Learning for Large Language Models》相对 HippoRAG 的机制变化作为候选，先确认本库没有该信息。
@@ -25,6 +38,8 @@
 效果差时分别核对实际查询、域名过滤、正文是否返回、截断是否遗漏关键信息，以及语义门禁为何未通过。本项目当前 Tavily 使用 basic、原文 text、最多 5 个结果及白名单；研究深度 deep 不会自动改为 Tavily advanced。必要时另开 change 比较 advanced，不能只加大最终回答预算。[Tavily 官方参数建议](https://help.tavily.com/articles/7879881576-optimizing-your-query-parameters)说明了 advanced、原文和域名约束的用途。
 
 ## 是否增加最高档
+
+按用户决定，最高档及系统极限统一推迟到迭代 09，本轮不开发或测试第四档。
 
 目前不建议立刻增加第四个普通用户档位。极限测试应使用独立开发配置，固定题目、模型、索引和 Prompt，对比来源、成功率、延迟与 Token；把上限拉满不是质量的理论上限。需要先恢复图的正文覆盖，并实测 Web，单纯加按钮不会补齐这些能力。
 

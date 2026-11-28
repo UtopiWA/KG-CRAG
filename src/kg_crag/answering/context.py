@@ -207,9 +207,10 @@ def _claim_id(payload: dict[str, Any]) -> str:
 def claim_separator(
     previous_text: str, previous_facets: list[str], text: str, facets: list[str]
 ) -> str:
-    if _LIST_ITEM.match(text) or _LIST_ITEM.match(previous_text):
+    if _LIST_ITEM.match(text) and _LIST_ITEM.match(previous_text):
         return "\n"
-    return "\n\n" if set(previous_facets).isdisjoint(facets) else " "
+    # facet 是支撑约束，不是排版边界；单主题也可包含多个解释段落。
+    return "\n\n"
 
 
 def render_answer_claims(claims: list[GroundedClaim]) -> str:
@@ -223,7 +224,9 @@ def render_answer_claims(claims: list[GroundedClaim]) -> str:
                 claim_separator(previous.text, previous.facet_ids, claim.text, claim.facet_ids)
             )
         citations = " ".join(f"[{value}]" for value in claim.citation_ids)
-        parts.append(f"{claim.text} {citations}".rstrip())
+        # 多行块可能以公式、表格或围栏结束；引用独立成段，不能污染其语法。
+        separator = "\n\n" if "\n" in claim.text else " "
+        parts.append(f"{claim.text}{separator}{citations}".rstrip())
         previous = claim
     return "".join(parts)
 
@@ -282,7 +285,7 @@ def parse_grounded_answer(
         if item.claim_type is not ClaimType.UNCERTAIN and not set(facet_ids) <= supported_facets:
             raise AnswerResponseError(AnswerResponseFailure.UNSUPPORTED_FACET_BINDING)
         claim_payload = {
-            "text": " ".join(item.text.split()),
+            "text": item.text.strip(),
             "claim_type": item.claim_type.value,
             "citation_ids": citation_ids,
             "facet_ids": facet_ids,

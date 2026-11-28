@@ -5,6 +5,7 @@ import {
   ListTree, LoaderCircle, Menu, MessageSquare, Plus, Search, Settings2, Square, Trash2, X,
 } from 'lucide-vue-next'
 import EvidencePanel from './EvidencePanel.vue'
+import AnswerText from './AnswerText.vue'
 import { questionTime, showQuestionTime } from './conversation'
 import { TranscriptFollow, researchDepths } from './scrolling'
 import LibraryView from './LibraryView.vue'
@@ -13,7 +14,7 @@ import {
   listConversations, postQuery, RequestError,
 } from './api'
 import type { ConversationSummary, QueryResult, QueryUpdate, Readiness } from './api'
-import { answerParts, citationGroups, citationHref, citationPosition } from './reading'
+import { citationGroups, citationHref, citationPosition } from './reading'
 
 interface Turn {
   id: number
@@ -112,7 +113,8 @@ onBeforeUnmount(() => {
 })
 
 function openEvidence(turn: Turn, event: MouseEvent, citation?: string) {
-  returnFocus = event.currentTarget as HTMLElement
+  returnFocus = (event.target instanceof Element ? event.target.closest<HTMLElement>('button, a') : null)
+    ?? event.currentTarget as HTMLElement
   activeCitation.value = citation
   activeEvidence.value = turn.id
   void nextTick(() => {
@@ -392,7 +394,7 @@ function onComposerKey(event: KeyboardEvent) {
               <div class="assistant-content">
                 <div class="answer-label"><strong>KG-CRAG</strong></div>
                 <template v-if="turn.state === 'waiting'">
-                  <p v-if="turn.streamedText" class="answer-text"><template v-for="(part, index) in answerParts(turn.streamedText, turn.result?.citations ?? [])" :key="index"><a v-if="part.citation && citationHref(part.citation)" class="inline-citation" :href="citationHref(part.citation)" target="_blank" rel="noopener noreferrer">{{ part.text }}</a><template v-else>{{ part.text }}</template></template></p>
+                  <AnswerText v-if="turn.streamedText" :text="turn.streamedText" :citations="turn.result?.citations ?? []" @evidence="(event, id) => openEvidence(turn, event, id)" />
                   <p v-else class="status-message" role="status">{{ turn.stage ?? '正在准备问答…' }}</p>
                 </template>
                 <p v-else-if="turn.state === 'stopped'" class="status-message">已停止此请求。</p>
@@ -403,12 +405,7 @@ function onComposerKey(event: KeyboardEvent) {
                   <button v-if="turn.error.retryable" type="button" :disabled="working" @click="editQuestion(turn.question)">重新编辑</button>
                 </div>
                 <template v-else-if="turn.result">
-                  <p class="answer-text"><template v-for="(part, index) in answerParts(turn.result.answer, turn.result.citations)" :key="index"><a
-                    v-if="part.citation && citationHref(part.citation)" class="inline-citation"
-                    :href="citationHref(part.citation)" target="_blank" rel="noopener noreferrer"
-                    :aria-label="[part.citation.display_id, part.citation.title, citationPosition(part.citation), '在新标签页打开原文'].filter(Boolean).join('，')">{{ part.text }}</a><button v-else-if="part.citation"
-                    class="inline-citation" type="button" @click="openEvidence(turn, $event, part.citation.citation_id)"
-                  >{{ part.text }}</button><template v-else>{{ part.text }}</template></template></p>
+                  <AnswerText :text="turn.result.answer" :citations="turn.result.citations" @evidence="(event, id) => openEvidence(turn, event, id)" />
                   <div v-if="turn.result.citations.length" class="answer-citations">
                     <div v-for="group in citationGroups(turn.result.citations)" :key="group.key" class="answer-citation-group">
                       <strong>{{ group.title }}</strong>

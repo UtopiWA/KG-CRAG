@@ -64,7 +64,7 @@ def test_streamed_claims_keep_final_paragraphs_and_show_citations_before_complet
             citation_ids=[f"E{i}"],
             facet_ids=["facet-one"],
         )
-        for i, text in [(1, "First statement."), (2, "Second statement.")]
+        for i, text in [(1, "First statement."), (2, "## Explanation\n\nSecond statement.")]
     ]
     payload = {
         "claims": [
@@ -76,7 +76,7 @@ def test_streamed_claims_keep_final_paragraphs_and_show_citations_before_complet
     drafts = [answer_draft(raw[:i]) for i in range(len(raw))]
     assert any("[E1]" in draft and "Second" not in draft for draft in drafts)
     assert answer_draft(raw) == render_answer_claims(claims)
-    assert "\n\n" not in answer_draft(raw)
+    assert "\n\n" in answer_draft(raw)
     assert "E2" not in answer_draft(raw, {"E1": "paper-a"})
 
 

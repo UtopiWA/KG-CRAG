@@ -5,16 +5,20 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test api.test.ts pagination.test.ts reading.test.ts conversation.test.ts scrolling.test.ts library.test.ts presentation.test.ts",
+    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test api.test.ts pagination.test.ts reading.test.ts conversation.test.ts scrolling.test.ts library.test.ts presentation.test.ts markdown.test.ts",
     "typecheck": "vue-tsc --noEmit",
     "build": "npm run typecheck && vite build"
   },
   "dependencies": {
+    "@mdit/plugin-katex": "1.2.1",
+    "katex": "0.19.1",
     "lucide-vue-next": "0.468.0",
+    "markdown-it": "15.0.3",
     "pdfjs-dist": "5.4.296",
     "vue": "3.5.22"
   },
   "devDependencies": {
+    "@types/markdown-it": "14.2.0",
     "@types/node": "22.18.10",
     "@vitejs/plugin-vue": "6.0.1",
     "typescript": "5.9.3",

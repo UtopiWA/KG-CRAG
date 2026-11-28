@@ -37,6 +37,8 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 新增重要入口或变更模块职责时，同步更新此索引。
 
+回答正文由 `answering/context.py` 保留 Markdown 换行并按表达块附引用，`grounded-answer-v8.txt` 允许按问题选证与组织结构。`ui/AnswerText.vue` 和 `ui/markdown.ts` 对渐进文本及历史共用安全 Markdown/KaTeX 与引用 token 渲染；来源、语义充分性和最终 Critic 仍分属独立边界，详见[回答说明](grounded_answer.md)。
+
 `application/local_startup.py` 为本机启动提供默认 Qdrant 复用、Compose 启动及有界就绪等待，`scripts/start_workbench.py` 仅编排。远程/自定义服务与离线模式不自动管理 Docker，原有卷保留，不自动启动 Neo4j。
 
 文献删除复用后台 jobs，`operation=delete`。`LibraryIndexer.remove` 按剩余 processed 版本生成同源 Dense/Sparse 快照（可为空），`LibraryService` 自动启用并记录 deleted.json；当前图来源随快照更新。删除标记阻止原文及定位读取、旧快照恢复，原稿和缓存不擦除。普通 UI 只有单篇删除，整体回退保留维护 API。

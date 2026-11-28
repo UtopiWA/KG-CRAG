@@ -25,4 +25,5 @@
 ## 工作台依赖
 
 - Vue、Vite 与 PDF.js 的版本见 `ui/package.json` 和锁文件。构建后的界面通过 HTTP 使用公共 API，Python 运行环境只需核心依赖。
+- MarkdownIt、`@mdit/plugin-katex` 与 KaTeX 为回答排版依赖，固定版本见锁文件；公式样式和字体随本地构建提供，不访问 CDN。禁用 HTML、图片、危险 URL 和受信任公式扩展，未知公式保守显示。Markdown 与公式不能代替后端来源核查。
 - `dev` 组中的 `httpx` 用于 FastAPI 测试客户端。运行与验收见[工作台手册](application.md)。

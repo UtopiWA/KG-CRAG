@@ -82,7 +82,7 @@ def answer_draft(raw: str, sources: dict[str, str] | None = None) -> str:
                 position = _space(raw, position + 1)
                 if key == "text" and raw[position] == '"':
                     value, position, text_complete = _prefix_string(raw, position)
-                    current["text"] = " ".join(value.split())
+                    current["text"] = value.strip()
                     if not text_complete:
                         raise ValueError("incomplete text")
                 else:
@@ -123,11 +123,14 @@ def answer_draft(raw: str, sources: dict[str, str] | None = None) -> str:
         parts.append(text)
         ids = claim.get("citation_ids", [])
         if claim.get("complete") and isinstance(ids, list):
+            first_citation = True
             for citation in dict.fromkeys(ids):
                 if re.fullmatch(r"E[1-9][0-9]*", citation) and (
                     sources is None or citation in sources
                 ):
-                    parts.append(f" [{citation}]")
+                    separator = "\n\n" if first_citation and "\n" in text else " "
+                    parts.append(f"{separator}[{citation}]")
+                    first_citation = False
                     if citation not in used:
                         used.append(citation)
         previous_text, previous_facets = text, facet_ids

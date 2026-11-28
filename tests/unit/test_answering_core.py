@@ -192,9 +192,27 @@ def test_answer_claims_flow_within_a_topic_and_keep_citations_and_enumeration() 
     )
     bullet = next_topic.model_copy(update={"text": "1. Count completed tasks."})
     assert render_answer_claims([first, second, next_topic, bullet]) == (
-        "It uses a skill library. [E1] This lets the agent reuse routines. [E1]\n\n"
-        "The benchmark measures task success. [E1]\n1. Count completed tasks. [E1]"
+        "It uses a skill library. [E1]\n\nThis lets the agent reuse routines. [E1]\n\n"
+        "The benchmark measures task success. [E1]\n\n1. Count completed tasks. [E1]"
     )
+
+
+def test_parser_preserves_markdown_and_can_omit_unused_sources() -> None:
+    from kg_crag.answering.context import BoundEvidence
+
+    _, _, bindings, facets, sufficiency = _candidate()
+    unused = BoundEvidence("E2", _evidence(), (facets[0].facet_id,), "Unneeded details.")
+    text = "## Core idea\n\nA **skill library**.\n\n$$p(x) = \\frac{1}{2}$$"
+    raw = json.dumps(
+        {"claims": [{"text": text, "citation_ids": ["E1"], "facet_ids": [facets[0].facet_id]}]}
+    )
+    parsed = parse_grounded_answer(
+        raw, [*bindings, unused], facets, config=AnswerGenerationConfig()
+    )
+    assert parsed.claims[0].text == text
+    assert parsed.answer == text + "\n\n[E1]"
+    assert [c.citation_id for c in parsed.citations] == ["E1"]
+    assert deterministic_check(parsed, facets, sufficiency).acceptable
 
 
 def test_parser_accepts_only_a_single_markdown_json_fence_wrapper() -> None:
