@@ -352,19 +352,19 @@ API、UI、Qdrant 和 Neo4j SHALL 通过显式 Compose profile 按需启动，�
 
 ### Requirement: Streaming workbench queries remain verified and cancellable
 
-实时工作台 SHALL 通过独立 POST 流传输阶段状态与已验证正文。单次 JSON API MUST 保持兼容。
+实时工作台 SHALL 通过独立 POST 流传输阶段状态与最终已核查结果，MUST 不交付未经核查的模型草稿。客户端 MAY 基于唯一最终答案模拟渐进展示。单次 JSON API MUST 保持兼容。
 
 #### Scenario: Successful streamed conversation turn
 
 - **WHEN** 用户发送实时问题
-- **THEN** 工作台能在完成前接收阶段状态，校验后接收正文片段和一个最终响应
+- **THEN** 工作台在完成前接收阶段状态，完成全部核查后接收唯一最终响应并按同一文本逐步展示
 - **AND** 会话只保存一次规范回答和引用
 
 #### Scenario: Streaming request is interrupted
 
-- **WHEN** 用户停止查询、删除会话或连接断开
-- **THEN** 终止在途任务并释放本轮运行槽
-- **AND** 未完成内容不得写入成功历史
+- **WHEN** 用户在最终生成完成前停止查询、删除会话或断开连接
+- **THEN** 终止在途任务并释放运行槽，不将未完成内容写入成功历史
+- **AND** 已经完成的结果停止展示时保留完整答案，不倒退为取消
 
 ### Requirement: Long conversations retain bounded topic clues
 
@@ -391,25 +391,6 @@ API、UI、Qdrant 和 Neo4j SHALL 通过显式 Compose profile 按需启动，�
 - **THEN** 原稿保持不可变，向量和关键词索引针对同一语料快照
 - **AND** 只有运行时校验通过后才启用，旧快照仍可恢复
 
-### Requirement: Answer drafts stream during model generation
-
-流式查询 SHALL 在模型生成期间交付可展示正文草稿，MUST NOT 仅在完整结果返回后模拟流式。最终校验结果 SHALL 替换草稿，历史只保存最终结果。原始 JSON、思考和工具输入 MUST NOT 进入草稿正文。
-
-#### Scenario: Provider emits text over several chunks
-
-- **WHEN** 答案生成尚未结束但已经产生可解析正文
-- **THEN** 客户端收到草稿事件并更新页面，随后由最终结果确认正文及引用
-
-#### Scenario: Retry, cancellation or error
-
-- **WHEN** 当前生成被重试、停止或失败
-- **THEN** 清理旧草稿，关闭流，不将未核对内容写入历史
-
-#### Scenario: Provider lacks streaming support
-
-- **WHEN** Provider 明确不支持原生流
-- **THEN** 使用有界的普通生成回退，最终结果和用量保持可诊断
-
 ### Requirement: 工作台按来源展示顺序统一引用编号
 
 工作台 SHALL 按最终引用分组及组内展示顺序从 E1 连续编号。正文已知引用、引用按钮、证据侧栏及其无障碍名称 MUST 使用一致的展示编号。内部 citation_id 和来源标识 MUST 保持不变，历史回答 MUST 使用同一展示规则。
@@ -423,3 +404,170 @@ API、UI、Qdrant 和 Neo4j SHALL 通过显式 Compose profile 按需启动，�
 
 - **WHEN** 回答有未知方括号文本、空引用列表、无 PDF 链接或独立外部引用
 - **THEN** 未知文本不获得错误引用链接，空列表正常渲染，无链接引用仍可打开对应证据卡片，外部来源标记和安全链接规则不变
+
+### Requirement: Citation links highlight matching source text in the PDF reader
+
+完整定位文本 SHALL 允许覆盖最多 8,000 字符的来源窗口，与卡片短预览分离。完整连续匹配 MUST 防止共用前缀误标。内部引用 SHALL 能携带有界原文摘录，在 PDF 阅读页匹配并高亮原文，切换页和缩放时 SHALL 更新高亮。不能匹配时 MUST 保留阅读能力并提示。外部引用及旧引用 MUST 继续可用。
+
+#### Scenario: 正常操作
+
+- **WHEN** 用户打开回答引用
+- **THEN** 在原页展示匹配片段并反馈是否找到，历史链接缺少摘录仍可阅读
+
+#### Scenario: 数据缺失或达到限制
+
+- **WHEN** 输入不完整、服务失败或达到配置上限
+- **THEN** 返回有界、可诊断的降级结果，保持既有来源与数据可用
+
+### Requirement: Research questions receive original table values as source evidence
+
+实时问答 SHALL 按用户问题选取可验证原文窗口，并有界恢复召回来源页上的原始表头、行、数值、单位和位置。系统 MUST 不再规划或执行程序数值运算；回答模型 MAY 据原始数值推导结果并说明方向、范围和单位，不得将推导结果伪装为原文报告值。表格恢复 MUST 不依赖问题关键词。
+
+#### Scenario: User asks for a comparison of table results
+
+- **WHEN** 用户提出包含排名或差值的信息需求
+- **THEN** 系统提供已检索来源中的原始表格数值，由回答模型推导，回答携带原文引用
+
+#### Scenario: Model provides invalid source selection
+
+- **WHEN** 摘录或表格来源无法验证
+- **THEN** 拒绝该选择，保留可验证原始证据，不重复抄写长摘录，不生成虚构事实
+
+#### Scenario: Supplementary retrieval finds a numeric table
+
+- **WHEN** 内部补查获得新的来源和表格
+- **THEN** 在重评充分性前执行同样的原文选择和原始表格提供流程，用量纳入公开摘要
+
+### Requirement: Source enrichment and graph snapshots remain verifiable
+
+系统 SHALL 从活动索引的同版本语料补相邻原文，允许 Graph 在初检提供经过来源验证的证据。缓存变化后新请求 SHALL 使用刷新后的图版本，进行中的请求 MUST 保持自身快照。引用窗口 SHALL 保留来源标识，并提供附近页原文定位；匹配失败不得妨碍阅读。
+
+#### Scenario: Graph cache changes between requests
+
+- **WHEN** 来源和版本匹配的新事实缓存出现
+- **THEN** 后续请求刷新图快照并记录自身图版本，不在普通问答中执行批量抽取
+
+#### Scenario: Citation text appears on a nearby page
+
+- **WHEN** 引用摘录无法匹配当前页但可匹配附近页
+- **THEN** 阅读器跳转实际页并尝试高亮，无法定位时继续提供原文阅读
+
+### Requirement: 检索过程区分目标要点与实际查询
+
+公开补查摘要 SHALL 提供真实执行的渠道查询，界面 SHALL 与目标要点分开展示。来源类别 SHALL 按首次出现顺序去重，执行次数 SHALL 由动作和 Trace 保留，旧历史缺少查询时 MUST 不虚构内容。
+
+#### Scenario: 同一渠道被初检与补查使用
+
+- **WHEN** Hybrid 被初检及补查各调用一次
+- **THEN** 来源列表只显示一次 Hybrid，补查列表保留该轮实际语义与关键词查询
+
+### Requirement: 会话运行独立于工作台浏览选择且保持单任务
+
+工作台 SHALL 在切换会话、创建新对话和浏览文献库时继续当前生成，并在所属会话侧栏显示运行状态。任何时刻 MUST 只允许一个会话运行，后端 MUST 原子拒绝第二个会话请求。草稿和结果 MUST 只更新所属会话。显式停止、删除和连接关闭 SHALL 继续取消对应请求。
+
+#### Scenario: 切换后返回运行会话
+
+- **WHEN** 会话 A 正在生成，用户查看会话 B 后返回 A
+- **THEN** A 保持流式生成，侧栏显示转圈，B 不出现 A 的草稿，第二轮提交被禁止直至第一轮结算
+
+#### Scenario: 跨标签并发与取消
+
+- **WHEN** 其他标签页提交第二个会话请求或用户停止正在运行的请求
+- **THEN** 第二请求返回可重试冲突；取消结算后释放运行槽，过期残留可恢复
+
+### Requirement: 提问时间按间隔呈现
+
+历史与新提问 SHALL 保留提问开始时间。界面 SHALL 对首轮、间隔至少五分钟及跨本地日期的轮次显示时间分隔，并允许查看每条提问的准确时间。缺失或非法旧时间 MUST 安全略过。
+
+#### Scenario: 连续提问与较晚追问
+
+- **WHEN** 用户连续提问后隔十分钟再次提问
+- **THEN** 连续轮次只显示首个时间分隔，较晚追问显示新分隔，刷新历史后规则一致
+
+### Requirement: 研究深度具有请求级且有界的实际语义
+
+实时请求 SHALL 支持 quick、standard、deep，默认 standard。各档 MUST 对来源、上下文、可选整理和补查规模生效，且不得修改其他请求配置。语义来源校验在各档 MUST 保持。
+
+#### Scenario: 简单介绍问题
+
+- **WHEN** 用户按标准档询问某论文或方法的介绍
+- **THEN** 系统避免重复抄录全文与无必要的 facet 调用，保留真实来源并由模型判断充分性
+
+#### Scenario: 深入档和旧客户端
+
+- **WHEN** 用户选择深入档，或旧请求没有深度字段
+- **THEN** 前者使用更大但有界的来源与补查空间，后者使用标准档，两个请求互不污染
+
+### Requirement: 结构失败与预算诊断不得放大无效研究
+
+系统 MUST 区分模型评估不可用与文献不足，前者不得触发同一证据的反复补查。结构化响应失败 MUST 保留可信 usage；估算 MUST 明确标记。合法且未超配置的 12k 以上回答预留 MUST 不被遗留常量拦截。
+
+#### Scenario: JSON 截断或评估服务失败
+
+- **WHEN** Provider 返回截断、空正文或非法结构
+- **THEN** 失败有界、实际用量可追溯，评估不可用不冒充知识缺失
+
+#### Scenario: 合法的大于 12k 回答预留
+
+- **WHEN** 回答预留超过 12k 但仍在已声明配置及总硬上限内
+- **THEN** 允许生成，真实超限时报告对应维度
+
+### Requirement: 原表恢复按来源页范围缓存
+
+原表读取 SHALL 按文件版本和页码缓存，容量 MUST 有界；跨页读取 MUST 服从该档页数上限，不追踪无限长表。文件变化和失败 MUST 不复用错误结果。
+
+#### Scenario: 重复命中与跨页长表
+
+- **WHEN** 多个片段命中相同 PDF 页或跨页表格
+- **THEN** 同版本页复用缓存，只读取命中页范围及预算内页数
+
+### Requirement: 输入区控件简洁且尊重用户滚动
+
+输入区 SHALL 直接提供三档研究深度与联网复选框。其他会话运行时 MUST 禁用输入与提交，不额外展示忙碌文字。增量滚动 MUST 尊重用户向上浏览，回到底部或显式回底后 SHALL 恢复跟随。
+
+#### Scenario: 阅读较早消息
+
+- **WHEN** 回答生成中用户向上滚动
+- **THEN** 后续增量不拉回底部，用户显式回底后恢复跟随
+
+### Requirement: 流式正文与最终段落和引用连续
+
+流式输出 SHALL 使用与最终结果一致的段落规则并逐步呈现引用，MUST 不暴露思考或原始 JSON。未知来源 MUST 不获得错误链接，最终校验 MAY 修正草稿并补全来源。
+
+#### Scenario: 多结论具有相同要点
+
+- **WHEN** 模型逐步输出同一要点的多个结论和引用
+- **THEN** 生成中即按最终规则连接正文与引用，完成时不再把多段无引用文字整段重排
+
+### Requirement: 回答结构失败不得反复覆盖可见草稿
+
+系统 SHALL 向模型提供与解析器一致的生成 Schema，保留真实引用校验。重试 MUST 有界且不得重复清空重播草稿。失败 MUST 区分生成格式问题和文献不足，错误诊断 MUST 不保存模型正文。
+
+#### Scenario: 已有充分证据但生成缺少非事实元数据
+
+- **WHEN** 回答缺少 claim_type 或 confidence
+- **THEN** 使用 fact 和保守的零自评分，仍校验全部事实引用与需求绑定
+
+#### Scenario: 两次生成结构错误
+
+- **WHEN** 生成仍不符合 Schema
+- **THEN** 后台最多重试既有允许次数，不反复重播，最终明确显示生成格式失败，并记录有界字段路径
+
+### Requirement: 渐进正文必须是最终核查答案的前缀
+
+工作台 SHALL 先完成生成和全部核查，再逐步展示最终文本，MUST 不交付或重播未核查草稿。每步正文 MUST 只增长为同一最终答案的前缀，段落与引用投影保持一致，不产生额外模型调用。
+
+#### Scenario: 首稿重试后才通过
+
+- **WHEN** 生成或检查触发重试
+- **THEN** 用户只见阶段进度，最终确定后逐步显示同一最终正文
+
+#### Scenario: 用户停止渐进展示
+
+- **WHEN** 最终答案已经完成而用户点击停止显示
+- **THEN** 直接显示完整结果，历史仍为成功，不丢弃或取消已完成答案
+
+#### Scenario: 生成期间关闭连接
+
+- **WHEN** 最终结果尚未完成时页面关闭或取消
+- **THEN** 沿用现有取消语义，不建立断线续接任务，继续保持单用户

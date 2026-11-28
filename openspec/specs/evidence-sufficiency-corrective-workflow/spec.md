@@ -234,7 +234,7 @@
 
 ### Requirement: Live sufficiency is based on verified semantic support
 
-实时模式 SHALL 由模型判断证据对需求的语义支持，程序 MUST 验证证据来源、标识和逐字摘录。仅词项相关 MUST NOT 直接视为充分。模型失败 SHALL 保守标记不足，并记录可诊断状态。离线规则模式 SHALL 保持可用。
+实时模式 SHALL 由模型判断证据对需求的语义支持，程序 MUST 验证证据来源、标识及输入绑定；模型提供摘录时 MUST 验证逐字来源，但不得强制复制长摘录。仅词项相关 MUST NOT 直接视为充分。模型评估不可用 SHALL 记录执行失败并停止，不得冒充文献缺失启动补查。离线规则模式 SHALL 保持可用。
 
 #### Scenario: Related text does not answer the question
 
@@ -246,6 +246,16 @@
 - **WHEN** 补查返回真实支持片段
 - **THEN** 使用相同语义门禁重评，并根据更新后的结构化覆盖状态回答
 
+#### Scenario: Compact semantic verdict binds known sources
+
+- **WHEN** 模型返回充分需求、已提供的来源 ID 和支持理由而未复制长引文
+- **THEN** 程序验证输入绑定后保留判断，未知 ID 或不匹配摘录不得作为支持
+
+#### Scenario: Assessment is unavailable
+
+- **WHEN** 语义模型返回截断、非法结构或服务错误
+- **THEN** 不以知识缺失触发重复研究，记录可诊断的执行失败并有界停止
+
 ### Requirement: Evidence preparation avoids unnecessary context amplification
 
 系统 SHALL 在配置内按问题选择子窗口，保留父片段标识与限定，避免普通定义题默认加载大量相邻全文和无关表格。模型用量与预算不足 SHALL 可追踪，失败不得伪造实际用量。
@@ -254,3 +264,21 @@
 
 - **WHEN** 用户询问某方法是什么
 - **THEN** 研究服务优先传入相关句段，原文标识保持稳定，无需重建索引
+
+### Requirement: 检索意图与扩展概念具有输入依据
+
+facet 与渠道查询 MUST 保持原问的对象、范围、否定和关系方向，MUST NOT 根据模型先验补入待验证机制、模型名单或结论。新增具体概念 MUST 能回溯至原问或本轮提供的原文，允许中性语言翻译。无法验证的候选 SHALL 保守回退。
+
+#### Scenario: 开放式协作问题不预填机制
+
+- **WHEN** 用户询问 CAMEL 与 MetaGPT 如何组织多智能体协作，没有指定具体机制
+- **THEN** 要点和查询保留中性协作问题，不擅自要求角色扮演、SOP 等潜在答案；用户明确指定的维度仍保留
+
+### Requirement: 补查利用缺口反馈并避免重复执行
+
+查询规划 SHALL 获得缺失要点、不足原因、已有原文及查询历史，并据此生成渠道适配的补查表达。规范化后重复的查询 MUST 不再次执行，失败和跳过 MUST 有可诊断状态且不伪造检索次数。
+
+#### Scenario: 已有相关原文但缺少结论
+
+- **WHEN** 初检有相关背景而缺少用户询问的结论
+- **THEN** 补查聚焦结论及已有证据支持的术语，查询不再重复初检文本
