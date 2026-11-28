@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { deleteDocument, listDocuments, uploadPdf } from './library.ts'
+import { createBuild, deleteDocument, listDocuments, stageLabel, uploadPdf } from './library.ts'
 import { listConversations, renameConversation } from './api.ts'
 import type { UploadProgress } from './library.ts'
 
@@ -20,6 +20,18 @@ class Transfer {
   setRequestHeader(name: string, value: string) { assert.equal(name, 'Content-Type'); assert.equal(value, 'application/pdf') }
   send(_file: File) {}
 }
+
+test('普通构建自动发布且能够展示发布阶段', async context => {
+  const previous = globalThis.fetch
+  context.after(() => { globalThis.fetch = previous })
+  globalThis.fetch = async (input, options) => {
+    assert.equal(String(input), '/v1/library/builds')
+    assert.deepEqual(JSON.parse(String(options?.body)), {paper_id:'paper-one', auto_activate:true})
+    return new Response(JSON.stringify({build_id:'job', stage:'queued', auto_activate:true}), {status:202})
+  }
+  assert.equal((await createBuild('paper-one')).auto_activate, true)
+  assert.equal(stageLabel.activating, '正在完成索引')
+})
 
 test('搜索参数正确编码，重命名使用 PATCH 而不创建新会话', async context => {
   const previous = globalThis.fetch

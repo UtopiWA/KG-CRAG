@@ -78,7 +78,7 @@ class SemanticEvidenceAssessor:
         base = build_coverage_matrix(
             facets,
             evidence,
-            rule_version="semantic-support-v3",
+            rule_version="semantic-support-v4",
             verifier=ExternalVerifier() if external else verifier,
         )
         valid_ids = {
@@ -206,7 +206,7 @@ class SemanticEvidenceAssessor:
         matrix = CoverageMatrix(
             matrix_id="matrix-"
             + stable_digest([entry.model_dump(mode="json") for entry in entries])[:16],
-            rule_version="semantic-support-v3",
+            rule_version="semantic-support-v4",
             facet_ids=base.facet_ids,
             evidence_ids=base.evidence_ids,
             entries=entries,

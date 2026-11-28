@@ -1,5 +1,116 @@
 {
   "$defs": {
+    "LibraryBuild": {
+      "additionalProperties": false,
+      "properties": {
+        "auto_activate": {
+          "default": false,
+          "title": "Auto Activate",
+          "type": "boolean"
+        },
+        "base_snapshot": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Snapshot"
+        },
+        "build_id": {
+          "pattern": "^[a-f0-9]{32}$",
+          "title": "Build Id",
+          "type": "string"
+        },
+        "candidate_snapshot": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Candidate Snapshot"
+        },
+        "configuration_hash": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Configuration Hash"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Message"
+        },
+        "operation": {
+          "default": "build",
+          "enum": [
+            "build",
+            "delete"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "paper_id": {
+          "title": "Paper Id",
+          "type": "string"
+        },
+        "retryable": {
+          "default": false,
+          "title": "Retryable",
+          "type": "boolean"
+        },
+        "stage": {
+          "enum": [
+            "queued",
+            "parsing",
+            "dense",
+            "sparse",
+            "validating",
+            "activating",
+            "ready",
+            "failed",
+            "interrupted"
+          ],
+          "title": "Stage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "build_id",
+        "paper_id",
+        "stage",
+        "created_at"
+      ],
+      "title": "LibraryBuild",
+      "type": "object"
+    },
     "LibraryDocument": {
       "additionalProperties": false,
       "properties": {
@@ -12,6 +123,7 @@
                 "dense",
                 "sparse",
                 "validating",
+                "activating",
                 "ready",
                 "failed",
                 "interrupted"
@@ -111,6 +223,17 @@
   },
   "additionalProperties": false,
   "properties": {
+    "active_build": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LibraryBuild"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "active_snapshot": {
       "anyOf": [
         {

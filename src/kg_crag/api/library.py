@@ -1,4 +1,4 @@
-"""工作台 PDF、后台构建和显式索引切换的 HTTP 资源。"""
+"""工作台 PDF、自动发布构建与维护索引切换的 HTTP 资源。"""
 
 from __future__ import annotations
 
@@ -182,7 +182,7 @@ def create_library_router(library: LibraryService) -> APIRouter:
     @router.post("/builds", status_code=202)
     async def build(payload: LibraryBuildRequest, request: Request) -> LibraryBuild:
         require_same_origin(request)
-        return await library.create_build(payload.paper_id)
+        return await library.create_build(payload.paper_id, auto_activate=payload.auto_activate)
 
     @router.get("/builds/{build_id}")
     async def build_status(build_id: BuildKey) -> LibraryBuild:

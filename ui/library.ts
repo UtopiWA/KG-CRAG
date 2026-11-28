@@ -1,10 +1,10 @@
 import { apiRequest, describeError, RequestError } from './api.ts'
 
-export type Stage = 'queued' | 'parsing' | 'dense' | 'sparse' | 'validating' | 'ready' | 'failed' | 'interrupted'
+export type Stage = 'queued' | 'parsing' | 'dense' | 'sparse' | 'validating' | 'activating' | 'ready' | 'failed' | 'interrupted'
 
 export const stageLabel: Record<Stage, string> = {
   queued: '等待构建', parsing: '解析 PDF', dense: '构建向量索引', sparse: '构建关键词索引',
-  validating: '校验索引', ready: '校验通过', failed: '构建失败', interrupted: '构建中断',
+  validating: '校验索引', activating: '正在完成索引', ready: '索引已就绪', failed: '构建失败', interrupted: '构建中断',
 }
 
 export interface LibraryDocument {
@@ -24,6 +24,7 @@ export interface LibraryPage {
   previous_snapshot: string | null
   build_enabled: boolean
   index_status: 'available' | 'missing' | 'unverified'
+  active_build?: Build | null
 }
 
 export interface Build {
@@ -33,6 +34,7 @@ export interface Build {
   stage: Stage
   candidate_snapshot: string | null
   retryable: boolean
+  auto_activate?: boolean
 }
 
 const base = '/v1/library'
@@ -82,7 +84,7 @@ export function uploadPdf(file: File, progress?: (state: UploadProgress) => void
 
 export function createBuild(paperId: string) {
   return apiRequest<Build>(`${base}/builds`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paper_id: paperId }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paper_id: paperId, auto_activate: true }),
   })
 }
 

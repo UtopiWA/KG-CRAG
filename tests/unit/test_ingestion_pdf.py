@@ -11,7 +11,13 @@ from kg_crag.ingestion.base import DocumentParser, MockDocumentParser
 from kg_crag.ingestion.chunking import chunk_document
 from kg_crag.ingestion.cleaning import clean_document
 from kg_crag.ingestion.config import ChunkingConfig, CleaningConfig
-from kg_crag.ingestion.pdf import PyMuPDFParser, _block_kind, _overlap_exists, _RawBlock
+from kg_crag.ingestion.pdf import (
+    PyMuPDFParser,
+    _block_kind,
+    _overlap_exists,
+    _RawBlock,
+    _sort_blocks,
+)
 from kg_crag.models import BlockKind, ParseRequest
 
 
@@ -222,3 +228,32 @@ def test_heading_fallback_keeps_all_blocks(tmp_path: Path) -> None:
     assert first.sections[0].block_ids == [
         block.block_id for page in first.pages for block in page.blocks
     ]
+
+
+def test_single_column_keeps_math_fragments_between_correct_paragraphs() -> None:
+    def block(index: int, box: tuple[float, float, float, float], text: str) -> _RawBlock:
+        return _RawBlock(index, box, text, 10, False, BlockKind.TEXT)
+
+    blocks = [
+        block(0, (108, 100, 505, 150), "First single-column paragraph. " * 12),
+        block(1, (108, 170, 245, 180), "2.1 Sequence"),
+        block(2, (108, 200, 505, 250), "Sequence probability definition. " * 12),
+        block(3, (160, 270, 245, 280), "p_sequence ="),
+        block(4, (270, 260, 280, 281), "SUM"),
+        block(5, (325, 265, 340, 283), "PRODUCT"),
+        block(6, (108, 300, 505, 350), "Token probability definition. " * 12),
+        block(7, (108, 400, 245, 410), "2.4 Training"),
+        block(8, (108, 430, 505, 480), "Training details. " * 15),
+    ]
+    ordered, columns = _sort_blocks(blocks, 612, 0.72)
+    assert not columns
+    assert [item.index for item in ordered] == list(range(9))
+
+
+def test_short_math_on_each_side_does_not_imply_two_columns() -> None:
+    blocks = [
+        _RawBlock(0, (70, 100, 250, 130), "p(y|x) =", 10, False, BlockKind.FORMULA),
+        _RawBlock(1, (320, 90, 370, 140), "SUM", 10, False, BlockKind.FORMULA),
+    ]
+    ordered, columns = _sort_blocks(blocks, 600, 0.72)
+    assert not columns and ordered == blocks

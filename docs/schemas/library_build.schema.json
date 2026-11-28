@@ -1,6 +1,11 @@
 {
   "additionalProperties": false,
   "properties": {
+    "auto_activate": {
+      "default": false,
+      "title": "Auto Activate",
+      "type": "boolean"
+    },
     "base_snapshot": {
       "anyOf": [
         {
@@ -86,6 +91,7 @@
         "dense",
         "sparse",
         "validating",
+        "activating",
         "ready",
         "failed",
         "interrupted"

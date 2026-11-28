@@ -1,6 +1,11 @@
 {
   "additionalProperties": false,
   "properties": {
+    "auto_activate": {
+      "default": true,
+      "title": "Auto Activate",
+      "type": "boolean"
+    },
     "paper_id": {
       "maxLength": 160,
       "minLength": 1,

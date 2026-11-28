@@ -43,7 +43,7 @@ corrective_workflow:
     source_window_chars: 3000
     timeout_seconds: 25
     max_output_tokens: 2400
-    prompt_path: prompts/semantic-support-v3.txt
+    prompt_path: prompts/semantic-support-v4.txt
   queries:
     enabled: true
     prompt_path: prompts/retrieval-query-v5.txt
@@ -102,8 +102,8 @@ grounded_answer:
   schema_version: v1
   enabled: false
   prompts:
-    answer_path: prompts/grounded-answer-v9.txt
-    critic_path: prompts/answer-critic-v6.txt
+    answer_path: prompts/grounded-answer-v10.txt
+    critic_path: prompts/answer-critic-v7.txt
     checker_version: answer-checker-v1
     policy_version: answer-policy-v5
   generation:
@@ -176,6 +176,9 @@ ingestion:
 parsing:
   full_width_ratio: 0.72
   column_gap_ratio: 0.08
+  column_body_min_chars: 160
+  column_body_min_width_ratio: 0.2
+  single_column_anchor_ratio: 0.5
   heading_font_ratio: 1.15
   heading_max_chars: 160
 

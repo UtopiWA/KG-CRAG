@@ -7,7 +7,7 @@ KG-CRAG 是模块化单体。FastAPI 提供查询、摄取和文献库接口，V
 ```text
 PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 问题 → facet / 查询规划 → Hybrid + Graph → 自动证据整理 / 原始表格 → 充分性 → 有界纠错 → 回答与校验 → 引用 / Trace
-上传 PDF → 构建候选 → 校验同源索引 → 显式启用 → 新请求使用活动快照
+上传 PDF → 构建候选 → 校验同源索引并预备运行时 → 自动启用 → 新请求使用活动快照
 冻结题集 + 策略观察 → 统一 runner → 逐题结果 / Trace / 汇总
 ```
 
@@ -39,11 +39,11 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 `application/search.py` 为文献与聊天提供字面搜索归一化。文献目录先过滤标题/编号再分页，聊天通过参数化 SQLite 查询标题、提问与回答正文，并独立返回全局运行会话。`ConversationStore` 兼容迁移 title_customized，PATCH 重命名不改变历史或被首轮自动标题覆盖。Vue 在上传同行与新对话上方提供搜索，以及行内标题编辑。
 
-回答正文由 `answering/context.py` 保留 Markdown 换行并按表达块附引用，`grounded-answer-v9.txt` 允许按问题选证、组织结构并约束对象身份。`ui/AnswerText.vue` 和 `ui/markdown.ts` 对渐进文本及历史共用安全 Markdown/KaTeX 与引用 token 渲染；来源、语义充分性和最终 Critic 仍分属独立边界，详见[回答说明](grounded_answer.md)。
+回答正文由 `answering/context.py` 保留 Markdown 换行并按表达块附引用，`grounded-answer-v10.txt` 允许按问题组织表达并约束对象身份和完整公式边界。`ui/AnswerText.vue` 和 `ui/markdown.ts` 共用安全 Markdown/KaTeX 与引用 token 渲染；来源、语义充分性和最终 Critic 仍分属独立边界，详见[回答说明](grounded_answer.md)。
 
-`semantic-support-v3.txt` 在既有评估中判断完整对象身份，别名须由短原文支持；程序核验 ID、摘录及 direct/alias 结论。`workflow/answer.py` 区分 Web 候选、有效支持及评估失败，无有效支持不生成。`application/services.py` 从独立 Web Trace 投影补查动作、查询与覆盖数量，失败分类只输出安全标识；新增字段兼容旧会话。
+`semantic-support-v4.txt` 在既有评估中判断完整对象身份和公式完整性，别名须由短原文支持；程序核验 ID、摘录及 direct/alias 结论。`workflow/answer.py` 区分 Web 候选、有效支持及评估失败，无有效支持不生成。`application/services.py` 从独立 Web Trace 投影补查动作、查询与覆盖数量，失败分类只输出安全标识；新增字段兼容旧会话。
 
-最终缺口由 `answering/checker.py` 的阻断性发现与有效覆盖共同计算，决策和结果共享规则，不能被旧 Web 覆盖清除。`answering/critic.py` 按 BoundEvidence 为每个引用分配原文窗口，容量不足明确核查失败；默认 `answer-critic-v6.txt`。应用以 validation_codes 和要点原因解释最终核查，保留早期搜索成功的事实。
+最终缺口由 `answering/checker.py` 的阻断性发现与有效覆盖共同计算，决策和结果共享规则，不能被旧 Web 覆盖清除。`answering/critic.py` 按 BoundEvidence 为每个引用分配原文窗口，容量不足明确核查失败；默认 `answer-critic-v7.txt`。应用以 validation_codes 和要点原因解释最终核查，保留早期搜索成功的事实。
 
 `application/local_startup.py` 为本机启动提供默认 Qdrant 复用、Compose 启动及有界就绪等待，`scripts/start_workbench.py` 仅编排。远程/自定义服务与离线模式不自动管理 Docker，原有卷保留，不自动启动 Neo4j。
 

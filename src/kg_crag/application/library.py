@@ -64,6 +64,7 @@ class LibraryOverview:
     current: LibrarySnapshot | None
     previous: LibrarySnapshot | None
     index_status: IndexStatus
+    active_build: LibraryBuild | None = None
 
 
 def _regular_names(directory: Path) -> set[str]:
@@ -92,6 +93,7 @@ class LibraryService:
         self._changes = asyncio.Lock()
         self._uploads = asyncio.Lock()
         self._build: asyncio.Task[None] | None = None
+        self._started = False
         self._catalog_lock = asyncio.Lock()
         self._catalog: tuple[float, object, LibraryOverview] | None = None
         self._catalog_generation = 0
@@ -241,7 +243,8 @@ class LibraryService:
             )
         latest_jobs: dict[str, LibraryBuild] = {}
         cleared_jobs: set[str] = set()
-        for job in self._jobs():
+        jobs = self._jobs()
+        for job in jobs:
             if job.paper_id in latest_jobs or job.paper_id in cleared_jobs:
                 continue
             if job.operation == "delete" and job.stage == "ready":
@@ -273,7 +276,13 @@ class LibraryService:
                 ),
             )
         ]
-        return LibraryOverview(items, current, active.previous if active else None, index_status)
+        return LibraryOverview(
+            items,
+            current,
+            active.previous if active else None,
+            index_status,
+            next((job for job in jobs if job.stage not in _TERMINAL), None),
+        )
 
     async def list(self, offset: int, limit: int, query: str = "") -> LibraryDocuments:
         overview = await self._catalog_overview()
@@ -290,6 +299,7 @@ class LibraryService:
             index_status=overview.index_status,
             active_snapshot=overview.current.snapshot_id if overview.current else None,
             previous_snapshot=overview.previous.snapshot_id if overview.previous else None,
+            active_build=overview.active_build,
         )
 
     def _input(self, paper_id: str) -> RawPaperInput:
@@ -442,6 +452,9 @@ class LibraryService:
                 temp.unlink(missing_ok=True)
 
     async def start(self) -> None:
+        if self._started:
+            return
+        self._started = True
         for job in self._jobs():
             if job.stage not in _TERMINAL:
                 self._write_job(
@@ -482,6 +495,7 @@ class LibraryService:
             self._build.cancel()
             with suppress(asyncio.CancelledError):
                 await self._build
+        self._started = False
 
     def build_details(self, build_id: str) -> LibraryBuild:
         path = self.root / "jobs" / f"{build_id}.json"
@@ -489,7 +503,7 @@ class LibraryService:
             raise _error(ApplicationErrorCode.NOT_FOUND, "构建任务不存在。", 404)
         return LibraryBuild.model_validate_json(path.read_bytes())
 
-    async def create_build(self, paper_id: str) -> LibraryBuild:
+    async def create_build(self, paper_id: str, *, auto_activate: bool = False) -> LibraryBuild:
         if not self.settings.enable_live_query:
             raise _error(ApplicationErrorCode.DEPENDENCY_UNAVAILABLE, "请先启用实时问答配置。", 503)
         async with self._changes:
@@ -521,7 +535,7 @@ class LibraryService:
                 ),
                 None,
             )
-            if ready:
+            if ready and not auto_activate:
                 if ready.paper_id == paper_id:
                     return ready
                 raise _error(ApplicationErrorCode.CONFLICT, "已有待启用的候选索引。", 409)
@@ -534,6 +548,10 @@ class LibraryService:
                 base_snapshot=base_id,
                 configuration_hash=configuration_hash,
                 created_at=datetime.now(UTC),
+                auto_activate=auto_activate,
+                candidate_snapshot=ready.candidate_snapshot
+                if ready and ready.paper_id == paper_id
+                else None,
             )
             self._write_job(job)
             self._build = asyncio.create_task(self._run_job(job, raw, base))
@@ -635,15 +653,29 @@ class LibraryService:
         base: LibrarySnapshot | None,
     ) -> None:
         stage: BuildStage = "queued"
+        progress_lock = Lock()
+        active = True
+        completed = False
 
         def advance(next_stage: BuildStage) -> None:
             nonlocal stage
-            self._space_check()
-            stage = next_stage
-            self._write_job(job.model_copy(update={"stage": stage}))
+            with progress_lock:
+                if not active:
+                    return
+                self._space_check()
+                stage = next_stage
+                self._write_job(job.model_copy(update={"stage": stage}))
 
         try:
-            candidate = await self.indexer.build(raw, base, advance)
+            candidate = (
+                LibrarySnapshot.model_validate_json(
+                    (self.root / "snapshots" / f"{job.candidate_snapshot}.json").read_bytes()
+                )
+                if job.candidate_snapshot
+                else await self.indexer.build(raw, base, advance)
+            )
+            with progress_lock:
+                active = False
             if job.configuration_hash != self.indexer.configuration_hash():
                 stage = "validating"
                 raise ValueError("build configuration changed during the run")
@@ -652,31 +684,49 @@ class LibraryService:
                 self.root / "snapshots" / f"{candidate.snapshot_id}.json",
                 stable_json_bytes(candidate),
             )
-            self._write_job(
-                job.model_copy(
-                    update={
-                        "stage": "ready",
-                        "candidate_snapshot": candidate.snapshot_id,
-                    }
-                )
+            finished = job.model_copy(
+                update={"stage": "ready", "candidate_snapshot": candidate.snapshot_id}
             )
+            if job.auto_activate:
+                stage = "activating"
+                self._write_job(job.model_copy(update={"stage": stage}))
+                async with self._changes:
+                    if (
+                        self._current() != base
+                        or job.configuration_hash != self.indexer.configuration_hash()
+                    ):
+                        raise ValueError("active index changed before publishing")
+                    await self._load_active(
+                        ActiveIndex(current=candidate, previous=base), persist=True
+                    )
+                    self._write_job(finished)
+                    completed = True
+            else:
+                self._write_job(finished)
+                completed = True
         except asyncio.CancelledError:
-            self._write_job(
-                job.model_copy(
-                    update={
-                        "stage": "interrupted",
-                        "message": "构建已中断。",
-                        "retryable": True,
-                    }
-                )
-            )
+            with progress_lock:
+                active = False
+                if not completed:
+                    self._write_job(
+                        job.model_copy(
+                            update={
+                                "stage": "interrupted",
+                                "message": "构建已中断。",
+                                "retryable": True,
+                            }
+                        )
+                    )
             raise
         except Exception as exc:
+            with progress_lock:
+                active = False
             message = {
                 "parsing": "PDF 解析失败，请检查可提取文本和摄取门限。",
                 "dense": "向量索引构建失败，请检查 Qdrant 和本地模型。",
                 "sparse": "关键词索引构建失败，请检查 SQLite 和磁盘空间。",
                 "validating": "候选索引未通过一致性校验。",
+                "activating": "索引启用未完成，原有索引保持生效，请重试。",
             }.get(stage, "构建未能完成。")
             if isinstance(exc, TimeoutError):
                 message = "构建已达到时间上限。"
@@ -691,6 +741,9 @@ class LibraryService:
                     }
                 )
             )
+        finally:
+            with progress_lock:
+                active = False
 
     async def _load_active(self, active: ActiveIndex, *, persist: bool = False) -> None:
         if set(active.current.versions) & self._deleted():

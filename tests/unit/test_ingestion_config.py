@@ -18,6 +18,11 @@ def test_default_config_loads_expected_limits() -> None:
     assert config.limits.max_papers == 200
     assert config.chunking.tokenizer == "regex-v1"
     assert config.cleaning.repeated_margin_coverage == pytest.approx(0.60)
+    assert config.parsing.column_body_min_chars == 160
+    changed = config.model_copy(
+        update={"parsing": config.parsing.model_copy(update={"column_body_min_chars": 200})}
+    )
+    assert config_hash(changed) != config_hash(config)
 
 
 @pytest.mark.parametrize(

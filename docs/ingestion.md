@@ -60,7 +60,11 @@ python scripts/verify_ingestion_outputs.py --all
 
 ## 最近验收记录
 
-工作台上传使用独立的已校验 PDF 存储，随后通过同一 `IngestionPipeline` 生成 Paper 与 Chunk。页面还负责候选索引的显式启用。[PDF 文献库与构建](application.md#pdf-文献库与构建)
+`adapter-v3` 使用左右两侧的长正文确认双栏，单栏页以宽正文为锚点，段间短公式保持原生绘制顺序，避免公式上下标和小标题被分到错误栏。旧版本兼容读取，重建目标论文才采用新版；不改写 raw 或旧缓存。
+
+PDF 文本层通常没有原始 LaTeX。字形编码、上下标和运算符可能拆散或损坏，保序不能保证完整恢复公式。系统不按论文名称替换 X/Y 为求和/连乘，不从模型记忆补齐完整概率。无法连续匹配时仅定位原页，不猜测公式高亮区域。
+
+工作台上传使用独立的已校验 PDF 存储，随后通过同一 `IngestionPipeline` 生成 Paper 与 Chunk。普通构建在校验及运行时预备后自动启用。[PDF 文献库与构建](application.md#pdf-文献库与构建)
 
 2026-09-28 的 `pymupdf 1.28.2 + adapter-v1` 验收结果：
 

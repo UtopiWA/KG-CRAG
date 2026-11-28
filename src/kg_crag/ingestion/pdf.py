@@ -114,36 +114,55 @@ def _extract_raw_blocks(page: pymupdf.Page) -> list[_RawBlock]:
 
 
 def _sort_blocks(
-    blocks: list[_RawBlock], page_width: float, full_width_ratio: float
+    blocks: list[_RawBlock],
+    page_width: float,
+    full_width_ratio: float,
+    config: ParsingConfig | None = None,
 ) -> tuple[list[_RawBlock], bool]:
-    """以全宽块为锚点，在每个垂直区间内先左栏后右栏。"""
+    """用正文确认栏布局，避免把单栏中的短公式碎片误当作左右栏。"""
+
+    config = config or ParsingConfig()
+    middle = page_width / 2
+    narrative = [
+        block
+        for block in blocks
+        if len(block.text) >= config.column_body_min_chars
+        and block.bbox[2] - block.bbox[0] >= page_width * config.column_body_min_width_ratio
+    ]
+    columns = any(block.bbox[2] <= middle for block in narrative) and any(
+        block.bbox[0] >= middle for block in narrative
+    )
 
     full = [
-        block for block in blocks if block.bbox[2] - block.bbox[0] >= page_width * full_width_ratio
+        block
+        for block in blocks
+        if block.bbox[2] - block.bbox[0]
+        >= page_width * (full_width_ratio if columns else config.single_column_anchor_ratio)
+        and (columns or block.bbox[0] < middle < block.bbox[2])
     ]
     # 标题等全宽块把页面切成多个垂直区间，避免左右栏内容跨区间交错。
     narrow = [block for block in blocks if block not in full]
     full.sort(key=lambda item: (item.bbox[1], item.bbox[0], item.index))
     ordered: list[_RawBlock] = []
     lower = 0.0
-    has_left = False
-    has_right = False
     for anchor in [*full, None]:
         upper = anchor.bbox[1] if anchor is not None else float("inf")
         segment = [item for item in narrow if lower <= (item.bbox[1] + item.bbox[3]) / 2 < upper]
         left = [item for item in segment if (item.bbox[0] + item.bbox[2]) / 2 < page_width / 2]
         right = [item for item in segment if item not in left]
-        has_left = has_left or bool(left)
-        has_right = has_right or bool(right)
-        ordered.extend(sorted(left, key=lambda item: (item.bbox[1], item.bbox[0], item.index)))
-        ordered.extend(sorted(right, key=lambda item: (item.bbox[1], item.bbox[0], item.index)))
+        if columns:
+            ordered.extend(sorted(left, key=lambda item: (item.bbox[1], item.bbox[0], item.index)))
+            ordered.extend(sorted(right, key=lambda item: (item.bbox[1], item.bbox[0], item.index)))
+        else:
+            # 上下标的几何高度不能代表阅读次序；段落间沿用 PDF 原生绘制顺序。
+            ordered.extend(sorted(segment, key=lambda item: item.index))
         if anchor is not None:
             ordered.append(anchor)
             lower = anchor.bbox[3]
     # 对跨锚点的异常块采用稳定兜底，确保不丢内容。
     missing = [item for item in blocks if item not in ordered]
     ordered.extend(sorted(missing, key=lambda item: (item.bbox[1], item.bbox[0], item.index)))
-    return ordered, has_left and has_right
+    return ordered, columns
 
 
 def _stable_block_id(
@@ -240,7 +259,7 @@ class PyMuPDFParser:
     """不向公共模型泄漏 PyMuPDF 对象的同步解析器。"""
 
     name = "pymupdf"
-    version = f"{pymupdf.__version__}+adapter-v2"
+    version = f"{pymupdf.__version__}+adapter-v3"
 
     def __init__(self, config: ParsingConfig | None = None) -> None:
         self.config = config or ParsingConfig()
@@ -285,6 +304,7 @@ class PyMuPDFParser:
                     [*raw_blocks, *structure_blocks],
                     float(source_page.rect.width),
                     request.full_width_ratio,
+                    self.config,
                 )
                 page_number = page_index + 1
                 blocks = [

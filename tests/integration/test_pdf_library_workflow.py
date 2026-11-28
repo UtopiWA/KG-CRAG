@@ -25,7 +25,7 @@ from kg_crag.application.services import ApplicationServiceError, build_default_
 from kg_crag.ingestion.config import IngestionConfig
 from kg_crag.ingestion.raw import RawPaperInput
 from kg_crag.models import ApplicationErrorCode
-from kg_crag.models.library import BuildStage, LibraryBuild
+from kg_crag.models.library import BuildStage, LibraryBuild, LibraryBuildRequest
 from kg_crag.providers import EmbeddingService
 from kg_crag.retrieval import DenseRAGConfig
 from kg_crag.settings import Settings
@@ -172,7 +172,7 @@ async def test_startup_primes_catalog(tmp_path: Path, monkeypatch: MonkeyPatch) 
 
 
 def _await_build(client: TestClient, paper_id: str) -> dict[str, str]:
-    response = client.post(f"{LIBRARY}/builds", json={"paper_id": paper_id})
+    response = client.post(f"{LIBRARY}/builds", json={"paper_id": paper_id, "auto_activate": False})
     assert response.status_code == 202, response.text
     build_id = response.json()["build_id"]
     for _ in range(80):
@@ -573,3 +573,126 @@ def test_pdf_candidate_does_not_change_live_until_activated(
             client.get(f"{LIBRARY}/documents/by-id/pdf", params={"paper_id": first}).status_code
             == 410
         )
+
+
+@pytest.mark.parametrize("fail_publish", [False, True])
+async def test_automatic_build_publishes_or_keeps_previous_snapshot(
+    tmp_path: Path, monkeypatch: MonkeyPatch, fail_publish: bool
+) -> None:
+    library = _library(tmp_path, live_enabled=True)
+
+    async def stream() -> AsyncIterator[bytes]:
+        yield _pdf("Automatic paper", "auto marker")
+
+    paper = await library.upload(stream(), "automatic.pdf")
+    base = LibrarySnapshot(
+        snapshot_id="d" * 64,
+        dense_prefix="papers",
+        sparse_root="data/processed/sparse-index",
+        sparse_version="e" * 64,
+        versions={},
+        managed=False,
+    )
+    monkeypatch.setattr(library.indexer, "baseline", lambda: base)
+    candidate = LibrarySnapshot(
+        snapshot_id="a" * 64,
+        dense_prefix="papers",
+        sparse_root="data/processed/sparse-index",
+        sparse_version="b" * 64,
+        versions={paper.paper_id: "c" * 64},
+    )
+    observed: list[str] = []
+    build_calls = 0
+
+    async def build(
+        raw: RawPaperInput, base: LibrarySnapshot | None, stage: Callable[[BuildStage], None]
+    ) -> LibrarySnapshot:
+        nonlocal build_calls
+        build_calls += 1
+        stage("parsing")
+        assert (await library.list(0, 10, "not found")).active_build is not None
+        # 重复初始化不能把本进程任务改成中断。
+        await library.start()
+        await library.start()
+        return candidate
+
+    async def publish(active: ActiveIndex, *, persist: bool = False) -> None:
+        from kg_crag.ingestion.arxiv import atomic_write
+        from kg_crag.ingestion.storage import stable_json_bytes
+
+        observed.append(library._jobs()[0].stage)
+        assert persist and active.current == candidate
+        if fail_publish:
+            raise OSError("offline prepare failure")
+        atomic_write(library.root / "active.json", stable_json_bytes(active))
+        library._invalidate_catalog()
+
+    monkeypatch.setattr(library.indexer, "build", build)
+    monkeypatch.setattr(library, "_load_active", publish)
+    await library.start()
+    payload = LibraryBuildRequest(paper_id=paper.paper_id)
+    job = await library.create_build(payload.paper_id, auto_activate=payload.auto_activate)
+    assert library._build is not None
+    await library._build
+    result = library.build_details(job.build_id)
+    assert observed == ["activating"]
+    assert result.stage == ("failed" if fail_publish else "ready")
+    assert library._current() == (base if fail_publish else candidate)
+    assert (await library.list(0, 10)).active_build is None
+    assert (await library.document(paper.paper_id)).indexed is not fail_publish
+
+    if not fail_publish:
+        from kg_crag.ingestion.arxiv import atomic_write
+        from kg_crag.ingestion.storage import stable_json_bytes
+
+        # 旧维护任务的候选可接续自动发布，不重复解析。
+        previous = candidate
+        candidate = candidate.model_copy(update={"snapshot_id": "f" * 64})
+        atomic_write(
+            library.root / "snapshots" / f"{candidate.snapshot_id}.json",
+            stable_json_bytes(candidate),
+        )
+        legacy = LibraryBuild(
+            build_id="b" * 32,
+            paper_id=paper.paper_id,
+            stage="ready",
+            created_at=datetime.now(UTC),
+            configuration_hash=library.indexer.configuration_hash(),
+            base_snapshot=previous.snapshot_id,
+            candidate_snapshot=candidate.snapshot_id,
+        )
+        library._write_job(legacy)
+        resumed = await library.create_build(paper.paper_id, auto_activate=True)
+        assert library._build is not None
+        await library._build
+        assert library.build_details(resumed.build_id).stage == "ready"
+        assert library._current() == candidate and build_calls == 1
+
+
+async def test_cancelled_build_ignores_late_thread_progress(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    library = _library(tmp_path, live_enabled=True)
+
+    async def stream() -> AsyncIterator[bytes]:
+        yield _pdf("Cancelled paper", "cancel marker")
+
+    paper = await library.upload(stream(), "cancel.pdf")
+    callbacks: list[Callable[[BuildStage], None]] = []
+    entered = asyncio.Event()
+
+    async def build(
+        raw: RawPaperInput, base: LibrarySnapshot | None, stage: Callable[[BuildStage], None]
+    ) -> LibrarySnapshot:
+        callbacks.append(stage)
+        stage("parsing")
+        entered.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(library.indexer, "build", build)
+    job = await library.create_build(paper.paper_id, auto_activate=True)
+    await entered.wait()
+    await library.shutdown()
+    callbacks[0]("dense")
+    assert library.build_details(job.build_id).stage == "interrupted"

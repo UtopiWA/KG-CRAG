@@ -24,6 +24,9 @@ class IngestionLimits(StrictModel):
 class ParsingConfig(StrictModel):
     full_width_ratio: float = Field(default=0.72, gt=0.5, le=1.0)
     column_gap_ratio: float = Field(default=0.08, gt=0, lt=0.5)
+    column_body_min_chars: int = Field(default=160, ge=20, le=2000)
+    column_body_min_width_ratio: float = Field(default=0.2, gt=0, lt=0.5)
+    single_column_anchor_ratio: float = Field(default=0.5, gt=0, le=1)
     heading_font_ratio: float = Field(default=1.15, gt=1.0, le=3.0)
     heading_max_chars: int = Field(default=160, ge=10, le=1000)
 

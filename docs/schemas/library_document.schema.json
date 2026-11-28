@@ -10,6 +10,7 @@
             "dense",
             "sparse",
             "validating",
+            "activating",
             "ready",
             "failed",
             "interrupted"

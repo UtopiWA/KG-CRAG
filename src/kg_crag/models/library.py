@@ -10,7 +10,15 @@ from pydantic import Field
 from kg_crag.models.domain import StrictModel
 
 BuildStage = Literal[
-    "queued", "parsing", "dense", "sparse", "validating", "ready", "failed", "interrupted"
+    "queued",
+    "parsing",
+    "dense",
+    "sparse",
+    "validating",
+    "activating",
+    "ready",
+    "failed",
+    "interrupted",
 ]
 IndexStatus = Literal["available", "missing", "unverified"]
 
@@ -35,10 +43,12 @@ class LibraryDocuments(StrictModel):
     previous_snapshot: str | None = None
     build_enabled: bool
     index_status: IndexStatus = "missing"
+    active_build: LibraryBuild | None = None
 
 
 class LibraryBuildRequest(StrictModel):
     paper_id: str = Field(min_length=1, max_length=160)
+    auto_activate: bool = True
 
 
 class LibraryBuild(StrictModel):
@@ -52,8 +62,12 @@ class LibraryBuild(StrictModel):
     candidate_snapshot: str | None = None
     message: str | None = Field(default=None, max_length=300)
     retryable: bool = False
+    auto_activate: bool = False
 
 
 class LibraryActivation(StrictModel):
     active_snapshot: str
     previous_snapshot: str | None = None
+
+
+LibraryDocuments.model_rebuild()
