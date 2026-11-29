@@ -86,7 +86,7 @@ def test_answer_config_defaults_and_hard_bounds() -> None:
     assert config.prompts.answer_path == GroundedAnswerConfig().prompts.answer_path
     assert config.prompts.answer_path == "prompts/grounded-answer-v10.txt"
     assert config.prompts.critic_path == "prompts/answer-critic-v7.txt"
-    assert config.prompts.policy_version == "answer-policy-v5"
+    assert config.prompts.policy_version == "answer-policy-v6"
     assert config.generation.max_selected_evidence == 16
     assert config.generation.max_context_chars == 48_000
     assert config.budget.answer_calls == 2

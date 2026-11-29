@@ -35,7 +35,7 @@ class AnswerPromptConfig(StrictModel):
     answer_path: str = "prompts/grounded-answer-v10.txt"
     critic_path: str = "prompts/answer-critic-v7.txt"
     checker_version: str = "answer-checker-v1"
-    policy_version: str = "answer-policy-v5"
+    policy_version: str = "answer-policy-v6"
 
     @field_validator("answer_path", "critic_path")
     @classmethod

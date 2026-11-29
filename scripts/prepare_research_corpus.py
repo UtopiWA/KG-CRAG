@@ -67,4 +67,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--acquire", action="store_true")
     parser.add_argument("--activate", action="store_true")
-    asyncio.run(run(parser.parse_args()))
+    try:
+        asyncio.run(run(parser.parse_args()))
+    except TimeoutError:
+        print(
+            json.dumps(
+                {
+                    "paused": True,
+                    "reason": "build_timeout",
+                    "message": "单次期限已到，完成点和缓存已保留；再次运行同一命令可续建。",
+                },
+                ensure_ascii=True,
+            ),
+            flush=True,
+        )
+        raise SystemExit(2) from None

@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from pydantic import Field, ValidationError
+from pydantic import ConfigDict, Field, ValidationError, model_validator
+from pydantic_core import PydanticCustomError
 
 from kg_crag.answering.config import AnswerGenerationConfig
 from kg_crag.answering.packing import pack_source_text
@@ -30,10 +31,35 @@ _LIST_ITEM = re.compile(r"^(?:[-*•]\s+|\d+(?:\.(?!\d)|[)、]))")
 
 
 class _GeneratedClaim(StrictModel):
+    # Schema与最终GroundedClaim使用同一来源约束；uncertain仍允许空绑定。
+    model_config = ConfigDict(
+        json_schema_extra={
+            "anyOf": [
+                {"properties": {"claim_type": {"const": "uncertain"}}, "required": ["claim_type"]},
+                {
+                    "properties": {
+                        "citation_ids": {"minItems": 1},
+                        "facet_ids": {"minItems": 1},
+                    },
+                    "required": ["citation_ids", "facet_ids"],
+                },
+            ]
+        }
+    )
+
     text: str = Field(min_length=1, max_length=3000)
     claim_type: ClaimType = ClaimType.FACT
     citation_ids: list[str] = Field(default_factory=list, max_length=8)
     facet_ids: list[str] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def supported_claim_has_bindings(self) -> _GeneratedClaim:
+        if self.claim_type is not ClaimType.UNCERTAIN:
+            if not self.citation_ids:
+                raise PydanticCustomError("missing_citation_binding", "citation binding required")
+            if not self.facet_ids:
+                raise PydanticCustomError("missing_facet_binding", "facet binding required")
+        return self
 
 
 class _GeneratedAnswer(StrictModel):

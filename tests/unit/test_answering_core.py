@@ -86,6 +86,29 @@ def test_generation_failure_notice_is_not_a_knowledge_gap() -> None:
     assert "格式或引用校验" in result.answer
 
 
+@pytest.mark.parametrize("missing", ["citation_ids", "facet_ids"])
+def test_generation_schema_rejects_missing_provenance_with_safe_diagnostics(missing: str) -> None:
+    _value, _, bindings, facets, _ = _candidate()
+    claim = {
+        "text": "PRIVATE_MODEL_TEXT",
+        "claim_type": "fact",
+        "citation_ids": ["E1"],
+        "facet_ids": [facets[0].facet_id],
+    }
+    del claim[missing]
+    with pytest.raises(AnswerResponseError) as caught:
+        parse_grounded_answer(
+            json.dumps({"claims": [claim]}), bindings, facets, config=AnswerGenerationConfig()
+        )
+    assert caught.value.category.value == "invalid_schema"
+    assert "claims/0:missing_" in caught.value.schema_errors
+    assert "PRIVATE_MODEL_TEXT" not in caught.value.schema_errors
+    schema = json.loads(generated_answer_schema())
+    alternatives = schema["$defs"]["_GeneratedClaim"]["anyOf"]
+    assert alternatives[0]["properties"]["claim_type"]["const"] == "uncertain"
+    assert alternatives[1]["properties"][missing]["minItems"] == 1
+
+
 @pytest.mark.parametrize(
     "category, expected",
     [

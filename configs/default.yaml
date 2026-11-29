@@ -105,7 +105,7 @@ grounded_answer:
     answer_path: prompts/grounded-answer-v10.txt
     critic_path: prompts/answer-critic-v7.txt
     checker_version: answer-checker-v1
-    policy_version: answer-policy-v5
+    policy_version: answer-policy-v6
   generation:
     max_selected_evidence: 16
     max_chars_per_evidence: 8000

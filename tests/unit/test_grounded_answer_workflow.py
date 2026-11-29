@@ -122,6 +122,7 @@ async def test_invalid_schema_retry_does_not_replay_visible_stream(repair_succee
             _correction(StopReason.SUFFICIENT, evidence=[_evidence()]), _deps(llm)
         )
     assert llm.stream_calls == 1 and len(llm.calls) == 2
+    assert "unexpected:extra_forbidden" in llm.calls[1]
     assert drafts.count("") == 1
     assert result.stop_reason is (
         AnswerStopReason.ACCEPTED if repair_succeeds else AnswerStopReason.GENERATION_FAILED

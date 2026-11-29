@@ -56,6 +56,17 @@ _STRUCTURE_RETRY_CONSTRAINTS = (
 )
 
 
+def _structure_retry_constraints(state: AnswerWorkflowState) -> str:
+    for event in reversed(state.trace):
+        if event.event == "answer_generation_failed":
+            details = event.details.get("schema_errors")
+            # 诊断只包含解析器记录的字段路径/类型，不把模型正文带回提示词。
+            if isinstance(details, str) and details:
+                return _STRUCTURE_RETRY_CONSTRAINTS + " 上次字段错误: " + details[:800]
+            break
+    return _STRUCTURE_RETRY_CONSTRAINTS
+
+
 def _update(state: AnswerWorkflowState, **updates: object) -> AnswerWorkflowState:
     payload = state.model_dump(mode="python")
     payload.update(updates)
@@ -644,7 +655,7 @@ async def _complete_decision(
         state = await generate_answer_node(
             state,
             deps,
-            constraints=_STRUCTURE_RETRY_CONSTRAINTS,
+            constraints=_structure_retry_constraints(state),
             stage=AnswerWorkflowStage.REMEDIATE,
         )
     sequence = _checkpoint(checkpoint_store, state, sequence)
@@ -776,7 +787,7 @@ async def run_grounded_answer_workflow(
                     deps,
                     checkpoint_store,
                     sequence,
-                    constraints=_STRUCTURE_RETRY_CONSTRAINTS if retry_structure else None,
+                    constraints=_structure_retry_constraints(state) if retry_structure else None,
                 )
                 sequence = _checkpoint(checkpoint_store, state, sequence)
             if state.candidate is not None:
