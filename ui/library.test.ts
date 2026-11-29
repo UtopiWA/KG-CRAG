@@ -1,8 +1,20 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cancelQueuedBuild, createBuild, deleteDocument, deleteIndex, pdfUrl, listDocuments, stageLabel, uploadPdf } from './library.ts'
+import { cancelQueuedBuild, createBuild, deleteDocument, deleteIndex, pdfUrl, listDocuments, stageLabel, uploadPdf, waitingBuilds } from './library.ts'
 import { listConversations, renameConversation } from './api.ts'
-import type { UploadProgress } from './library.ts'
+import type { UploadProgress, Build, LibraryPage } from './library.ts'
+
+test('目录快照滞后时排除已晋升运行项，同时保留真实等待项和原始快照', () => {
+  const task = (id: string, stage: Build['stage']): Build => ({build_id:id, paper_id:id, stage, candidate_snapshot:null, retryable:false})
+  const page: LibraryPage = {items:[], total:0, previous_snapshot:null, build_enabled:true, index_status:'available', active_build:task('old','dense'), build_queue:[task('next','queued'), task('last','queued')]}
+  assert.deepEqual(waitingBuilds(page, task('next','dense')).map(job=>job.build_id), ['last'])
+  assert.equal(page.build_queue!.length, 2)
+  assert.equal(waitingBuilds(page, task('next','queued')).length, 2)
+  const advanced = {...page, active_build:task('next','dense'), build_queue:[task('next','queued')]}
+  assert.deepEqual(waitingBuilds(advanced, task('old','ready')), [])
+  assert.deepEqual(waitingBuilds(undefined, undefined), [])
+  assert.deepEqual(waitingBuilds(page, task('next','ready')).map(job=>job.build_id), ['last'])
+})
 
 test('仅删除索引使用独立接口，引用 PDF 明确标记校验而普通浏览不受影响', async context => {
   const previous = globalThis.fetch

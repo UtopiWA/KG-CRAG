@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { ArrowLeft, ArrowRight, BookOpenText, FileText, ListOrdered, Search, Trash2, UploadCloud, X } from 'lucide-vue-next'
 import { RequestError } from './api'
-import { cancelQueuedBuild, createBuild, deleteDocument, deleteIndex, getDocument, listDocuments, loadBuild, stageLabel, uploadPdf } from './library'
+import { cancelQueuedBuild, createBuild, deleteDocument, deleteIndex, getDocument, listDocuments, loadBuild, stageLabel, uploadPdf, waitingBuilds } from './library'
 import type { Build, LibraryDocument, LibraryPage, UploadProgress } from './library'
 import { libraryPageCount, libraryPageOffset, libraryPageSize, parseLibraryPage } from './pagination'
 import { readerHref } from './reading'
@@ -34,7 +34,7 @@ let pageRequest = 0
 let requestedPage = 1
 
 const inProgress = computed(() => build.value && !['ready', 'failed', 'interrupted', 'cancelled'].includes(build.value.stage))
-const queued = computed(() => page.value?.build_queue ?? [])
+const queued = computed(() => waitingBuilds(page.value, build.value))
 const processing = computed(() => !!inProgress.value || queued.value.length > 0)
 const pendingCount = computed(() => queued.value.length + (inProgress.value && build.value?.stage !== 'queued' ? 1 : 0))
 const selectedPending = computed(() => selected.value && (
@@ -65,10 +65,11 @@ function showError(cause: unknown) {
   error.value = cause instanceof RequestError ? cause.message : '文献库请求失败。'
 }
 
-async function refresh(target = requestedPage) {
+async function refresh(target = requestedPage, background = false, followBuild = true) {
+  if (background && loading.value) return
   requestedPage = target
   const request = ++pageRequest
-  loading.value = true
+  if (!background) loading.value = true
   try {
     const query = search.value
     const result = await listDocuments(libraryPageOffset(target), libraryPageSize, query)
@@ -81,9 +82,12 @@ async function refresh(target = requestedPage) {
     page.value = visibleResult
     const current = visibleResult.items.find(item => item.paper_id === selected.value?.paper_id)
     if (current) selected.value = current
-    const task = visibleResult.active_build ?? visibleResult.build_queue?.[0]
-    if (task && task.build_id === build.value?.build_id) build.value = task
-    if (task && task.build_id !== build.value?.build_id) {
+    const finishedId = build.value && ['ready', 'failed', 'interrupted', 'cancelled'].includes(build.value.stage)
+      ? build.value.build_id : undefined
+    const task = [visibleResult.active_build, ...(visibleResult.build_queue ?? [])]
+      .find(candidate => candidate && candidate.build_id !== finishedId)
+    if (followBuild && task && task.build_id === build.value?.build_id) build.value = task
+    if (followBuild && task && task.build_id !== build.value?.build_id) {
       track(task)
     }
     currentPage.value = visiblePage
@@ -143,9 +147,9 @@ async function observe(buildId: string, version: number) {
       if (result.stage === 'cancelled') notice.value = result.message || '已停止处理。'
       if (result.stage === 'ready' && result.operation === 'delete_index') notice.value = '索引已删除，PDF 保留，旧引用已失效。'
       if (result.stage === 'ready' && result.operation === 'delete') notice.value = '文献已删除，旧引用已失效。'
-      build.value = undefined
       if (result.operation === 'delete' && selected.value?.paper_id === result.paper_id) selected.value = undefined
       await refresh()
+      if (build.value?.build_id === result.build_id) build.value = undefined
       const document = selected.value
       const selectedVersion = selection
       if (document) {
@@ -155,7 +159,11 @@ async function observe(buildId: string, version: number) {
       if (result.stage === 'ready' && (result.operation === 'delete' || result.operation === 'delete_index' || result.auto_activate)) emit('activated')
       return
     }
-    if (inProgress.value) polling = setTimeout(() => void observe(buildId, version), 1500)
+    if (inProgress.value) {
+      await refresh(requestedPage, true, false)
+      if (version !== jobVersion) return
+      polling = setTimeout(() => void observe(buildId, version), 1500)
+    }
     else await refresh()
   } catch (cause) {
     if (version === jobVersion) {
@@ -287,16 +295,23 @@ onBeforeUnmount(() => {
     <p v-if="notice" class="muted" role="status">{{ notice }}</p>
     <dialog ref="queueDialog" class="queue-dialog" aria-labelledby="queue-heading">
       <header class="queue-dialog-header"><h3 id="queue-heading">索引处理队列</h3><button type="button" class="icon-button" aria-label="关闭索引队列" autofocus @click="queueDialog?.close()"><X :size="19" /></button></header>
-      <div class="build-state library-queue" role="status">
-      <p v-if="!processing" class="muted">当前没有待处理的索引任务。</p>
+      <div class="library-queue" role="status">
+      <section class="queue-section" aria-labelledby="queue-active-heading">
+      <h4 id="queue-active-heading">正在构建</h4>
       <div v-if="inProgress && build?.stage !== 'queued'" class="queue-active">
         <div class="queue-active-heading"><strong>{{ build?.title || '当前文献' }}</strong><button v-if="!build?.operation || build.operation === 'build'" type="button" class="danger-button" :disabled="busy || build?.stop_requested || build?.stage === 'activating'" @click="cancelWaiting(build!)">{{ build?.stop_requested ? '正在停止…' : '停止处理' }}</button></div>
         <p>{{ build?.stop_requested ? '等待当前解析或模型批次完成后停止' : stageLabel[build!.stage] }} · {{ Math.round(build?.progress_percent ?? 0) }}%</p>
         <progress :value="build?.progress_percent ?? 0" max="100" aria-label="文献处理进度"></progress>
       </div>
+      <p v-else class="muted">当前没有正在构建的文献。</p>
+      </section>
+      <section class="queue-section" aria-labelledby="queue-waiting-heading">
+      <h4 id="queue-waiting-heading">等待构建</h4>
       <ol v-if="queued.length">
         <li v-for="(task, index) in queued" :key="task.build_id"><span>{{ index + 1 }}. {{ task.title || '文献' }}</span><button type="button" class="secondary-button" :disabled="busy" @click="cancelWaiting(task)">取消排队</button></li>
       </ol>
+      <p v-else class="muted">暂无等待构建的文献。</p>
+      </section>
       <span v-if="progressError">{{ progressError }}</span>
       </div>
     </dialog>

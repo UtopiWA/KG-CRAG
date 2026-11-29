@@ -43,6 +43,14 @@ export interface Build {
   auto_activate?: boolean
 }
 
+export function waitingBuilds(page: LibraryPage | undefined, observed: Build | undefined): Build[] {
+  // 任务状态比目录快照更新时，已晋升的运行项不能继续出现在等待列表。
+  const running = new Set([page?.active_build, observed]
+    .filter(job => job && job.stage !== 'queued')
+    .map(job => job!.build_id))
+  return (page?.build_queue ?? []).filter(job => job.stage === 'queued' && !running.has(job.build_id))
+}
+
 const base = '/v1/library'
 const fileQuery = (paperId: string) => new URLSearchParams({ paper_id: paperId })
 
