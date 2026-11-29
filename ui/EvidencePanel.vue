@@ -75,7 +75,7 @@ function targets(ids: string[]) {
             <p v-if="step.reason && reasonLabel(step.reason)" class="muted">{{ reasonLabel(step.reason) }}</p>
           </li>
         </ol>
-        <p v-else class="muted">{{ stage.phase === 'initial' ? '此记录没有保存首次查询的实际渠道与内容。' : '本轮没有记录补查动作。' }}</p>
+        <p v-else class="muted">{{ stage.phase === 'initial' ? '此记录未保存首次查询的实际输入；新版新提问会记录。' : '本轮没有记录补查动作。' }}</p>
       </section>
       <section class="process-stage">
       <h3>结果</h3>
@@ -85,7 +85,9 @@ function targets(ids: string[]) {
         <p v-if="validationLabel(code)" class="muted">{{ validationLabel(code) }}</p>
       </template>
       <p v-for="dimension in result.budget.exhausted_dimensions" :key="dimension" class="muted">{{ budgetLimitLabel(dimension) }}</p>
-      <p v-if="!result.facets.length" class="muted">暂无覆盖诊断。</p>
+      <h4>回答要点覆盖</h4>
+      <p class="muted">以下是回答需要覆盖的要点及最终证据状态，不是检索输入。</p>
+      <p v-if="!result.facets.length" class="muted">暂无回答要点的覆盖记录。</p>
       <ul class="facet-list">
         <li v-for="facet in result.facets" :key="facet.facet_id">
           <span>{{ facet.label }}</span>

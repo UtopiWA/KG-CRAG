@@ -23,3 +23,11 @@ test('旧来源总表不冒充首次查询，旧动作不推测实际渠道', ()
   assert.deepEqual(steps[0].queries, [])
   assert.equal(steps[0].reason, 'legacy_query_record')
 })
+
+test('最终要点覆盖不能填充首次实际查询', () => {
+  const result = {facets:[{facet_id:'f1',label:'ANSWER_TARGET',status:'covered'}],actions:[],retrieval_steps:[]} as unknown as QueryResult
+  assert.deepEqual(retrievalSteps(result), [])
+  result.retrieval_steps = [{sequence:0,phase:'initial',action:'initial',status:'succeeded',target_facet_ids:[],queries:[{channel:'dense',query:'ACTUAL_QUERY',status:'succeeded'}]}]
+  assert.equal(retrievalSteps(result)[0].queries[0].query, 'ACTUAL_QUERY')
+  assert.equal(result.facets[0].label, 'ANSWER_TARGET')
+})

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, ArrowRight, BookOpenText, FileText, Search, Trash2, UploadCloud } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { ArrowLeft, ArrowRight, BookOpenText, FileText, ListOrdered, LoaderCircle, Search, Trash2, UploadCloud, X } from 'lucide-vue-next'
 import { RequestError } from './api'
 import { cancelQueuedBuild, createBuild, deleteDocument, getDocument, listDocuments, loadBuild, stageLabel, uploadPdf } from './library'
 import type { Build, LibraryDocument, LibraryPage, UploadProgress } from './library'
@@ -11,6 +11,7 @@ const emit = defineEmits<{ activated: [] }>()
 const page = ref<LibraryPage>()
 const selected = ref<LibraryDocument>()
 const build = ref<Build>()
+const queueDialog = ref<HTMLDialogElement>()
 const currentPage = ref(1)
 const pageInput = ref('1')
 const pageInputError = ref(false)
@@ -34,6 +35,7 @@ let requestedPage = 1
 const inProgress = computed(() => build.value && !['ready', 'failed', 'interrupted', 'cancelled'].includes(build.value.stage))
 const queued = computed(() => page.value?.build_queue ?? [])
 const processing = computed(() => !!inProgress.value || queued.value.length > 0)
+const pendingCount = computed(() => queued.value.length + (inProgress.value && build.value?.stage !== 'queued' ? 1 : 0))
 const selectedPending = computed(() => selected.value && (
   (inProgress.value && build.value?.paper_id === selected.value.paper_id)
   || queued.value.some(job => job.paper_id === selected.value?.paper_id)
@@ -237,7 +239,9 @@ async function cancelWaiting(task: Build) {
 }
 
 onMounted(refresh)
+onDeactivated(() => queueDialog.value?.close())
 onBeforeUnmount(() => {
+  queueDialog.value?.close()
   pageRequest++
   selection++
   jobVersion++
@@ -254,6 +258,7 @@ onBeforeUnmount(() => {
         <label class="search-input library-search"><Search :size="17" /><input v-model="search" type="search" maxlength="200" placeholder="搜索文献标题或编号" aria-label="搜索文献标题或编号" /></label>
         <input ref="fileInput" type="file" accept="application/pdf,.pdf" aria-label="选择 PDF" hidden @change="importFile" />
         <button class="primary-button" type="button" :disabled="busy" @click="fileInput?.click()"><UploadCloud :size="17" /> 上传 PDF</button>
+        <button class="secondary-button" type="button" aria-haspopup="dialog" @click="queueDialog?.showModal()"><LoaderCircle v-if="processing" class="running-spinner" :size="17" /><ListOrdered v-else :size="17" /> 索引队列<span class="queue-count">{{ pendingCount }}</span></button>
       </div>
     </div>
     <div v-if="uploadState" class="upload-state" role="status">
@@ -262,15 +267,18 @@ onBeforeUnmount(() => {
       <progress v-else-if="uploadState.phase === 'validating'" aria-label="正在校验 PDF"></progress>
     </div>
     <p v-if="error" class="library-error" role="alert">{{ error }}</p>
-    <div v-if="processing" class="build-state library-queue" role="status">
-      <strong>索引处理队列</strong>
+    <dialog ref="queueDialog" class="queue-dialog" aria-labelledby="queue-heading">
+      <header class="queue-dialog-header"><h3 id="queue-heading">索引处理队列</h3><button type="button" class="icon-button" aria-label="关闭索引队列" autofocus @click="queueDialog?.close()"><X :size="19" /></button></header>
+      <div class="build-state library-queue" role="status">
+      <p v-if="!processing" class="muted">当前没有待处理的索引任务。</p>
       <p v-if="inProgress && build?.stage !== 'queued'">{{ build?.title || '当前文献' }} · {{ build?.operation === 'delete' ? '正在删除并同步索引…' : stageLabel[build!.stage] }}</p>
       <progress v-if="inProgress" aria-label="文献处理进度"></progress>
       <ol v-if="queued.length">
         <li v-for="(task, index) in queued" :key="task.build_id"><span>{{ index + 1 }}. {{ task.title || '文献' }} · 等待处理</span><button type="button" class="secondary-button" :disabled="busy" @click="cancelWaiting(task)">取消排队</button></li>
       </ol>
       <span v-if="progressError">{{ progressError }}</span>
-    </div>
+      </div>
+    </dialog>
     <div class="library-grid">
       <div class="document-list">
         <p v-if="loading && !page" class="muted" role="status">正在读取文献…</p>

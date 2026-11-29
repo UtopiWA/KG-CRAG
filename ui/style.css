@@ -255,6 +255,13 @@ textarea:disabled { opacity: .5; cursor: not-allowed; }
 .library-queue ol { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow: auto; }
 .library-queue li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; }
 .library-queue li span { min-width: 0; overflow-wrap: anywhere; }
+.queue-count { min-width: 22px; padding: 1px 6px; border-radius: 12px; background: var(--blue-tint); color: var(--blue-strong); font-size: .75rem; text-align: center; }
+.queue-dialog { width: min(560px, calc(100vw - 32px)); max-height: 75dvh; padding: 20px; border: 1px solid var(--line); border-radius: 16px; background: white; color: inherit; box-shadow: 0 20px 70px #14274c33; overflow: auto; }
+.queue-dialog::backdrop { background: #14274c55; }
+.queue-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.queue-dialog-header h3 { margin: 0; font-size: 1.05rem; }
+.queue-dialog .library-queue { margin: 16px 0 0; }
+.diagnostic h4 { margin: 18px 0 6px; font-size: .85rem; }
 .process-stage + .process-stage { margin-top: 24px; padding-top: 8px; border-top: 1px solid var(--line); }
 .process-stage .action-list li { display: block; }
 .process-stage .action-list li:last-child { border-bottom: 0; }
