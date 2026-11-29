@@ -21,6 +21,10 @@ from kg_crag.knowledge.models import (
 class KnowledgeStore:
     def __init__(self, path: Path) -> None:
         self.path = path
+        if path.is_file():
+            with self.connect() as existing:
+                if existing.execute("PRAGMA user_version").fetchone()[0] >= 3:
+                    return
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.executescript("""
@@ -85,6 +89,13 @@ class KnowledgeStore:
             CREATE TABLE IF NOT EXISTS metadata_edges(paper TEXT NOT NULL,
                 subject TEXT NOT NULL,relation TEXT NOT NULL,target TEXT NOT NULL,
                 PRIMARY KEY(paper,subject,relation,target));
+            CREATE TABLE IF NOT EXISTS merge_audit(id INTEGER PRIMARY KEY,
+                source TEXT NOT NULL,target TEXT NOT NULL,basis TEXT NOT NULL,
+                campaign TEXT NOT NULL,task TEXT NOT NULL,created REAL NOT NULL);
+            INSERT INTO merge_audit(source,target,basis,campaign,task,created)
+                SELECT source,target,basis,'legacy-migration','',0 FROM merges
+                WHERE NOT EXISTS(SELECT 1 FROM merge_audit);
+            PRAGMA user_version=3;
             """)
 
     @contextmanager
@@ -126,7 +137,11 @@ class KnowledgeStore:
             db.execute("DELETE FROM windows WHERE paper=?", (paper_id,))
             db.execute("DELETE FROM metadata_edges WHERE paper=?", (paper_id,))
             db.execute(
-                "INSERT OR REPLACE INTO papers(id,version,title,metadata) VALUES(?,?,?,?)",
+                "INSERT INTO papers(id,version,title,metadata) VALUES(?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET title=excluded.title,metadata=excluded.metadata,"
+                "profile=CASE WHEN papers.version=excluded.version "
+                "THEN papers.profile ELSE '{}' END,"
+                "version=excluded.version",
                 (paper_id, version, title, json.dumps(metadata, ensure_ascii=False)),
             )
             paper_entity = stable_id("entity", "Paper", paper_id)
@@ -148,7 +163,7 @@ class KnowledgeStore:
                     (identifier, "Author", author["name"], "[]"),
                 )
                 db.execute(
-                    "INSERT INTO metadata_edges VALUES(?,?,?,?)",
+                    "INSERT OR IGNORE INTO metadata_edges VALUES(?,?,?,?)",
                     (paper_id, paper_entity, "AUTHORED_BY", identifier),
                 )
             for window in windows:
@@ -157,7 +172,7 @@ class KnowledgeStore:
                     (window.window_id, paper_id, window.model_dump_json()),
                 )
                 db.execute(
-                    "INSERT INTO metadata_edges VALUES(?,?,?,?)",
+                    "INSERT OR IGNORE INTO metadata_edges VALUES(?,?,?,?)",
                     (paper_id, paper_entity, "CONTAINS", window.window_id),
                 )
             for claim in claims:
@@ -194,6 +209,40 @@ class KnowledgeStore:
                 db.execute("SELECT value FROM graph_metadata WHERE key='revision'").fetchone()[0]
             )
 
+    def merge_entities(
+        self, source: str, target: str, basis: str, *, campaign: str = "", task: str = ""
+    ) -> None:
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO merge_audit(source,target,basis,campaign,task,created) "
+                "VALUES(?,?,?,?,?,?)",
+                (source, target, basis[:1000], campaign, task, time.time()),
+            )
+            mapping = {r[0]: r[1] for r in db.execute("SELECT source,target FROM merges")}
+
+            def root(identifier: str) -> tuple[str, set[str]]:
+                visited: set[str] = set()
+                while identifier in mapping and identifier not in visited:
+                    visited.add(identifier)
+                    identifier = mapping[identifier]
+                return (
+                    min(visited | {identifier}) if identifier in visited else identifier,
+                    visited,
+                )
+
+            left, left_path = root(source)
+            right, right_path = root(target)
+            canonical = min(left, right)
+            for identifier in sorted(left_path | right_path | {source, target, left, right}):
+                if identifier == canonical:
+                    db.execute("DELETE FROM merges WHERE source=?", (identifier,))
+                else:
+                    db.execute(
+                        "INSERT OR REPLACE INTO merges VALUES(?,?,?)",
+                        (identifier, canonical, basis[:1000]),
+                    )
+            db.execute("UPDATE graph_metadata SET value=value+1 WHERE key='revision'")
+
     def claims(self, versions: dict[str, str], *, limit: int = 5000) -> list[PublishedClaim]:
         if not 1 <= limit <= 20_000:
             raise ValueError("fact candidate limit outside bounds")
@@ -203,7 +252,9 @@ class KnowledgeStore:
             conditions = " OR ".join("(paper=? AND version=?)" for _ in versions)
             parameters = [value for pair in versions.items() for value in pair]
             rows = db.execute(
-                "SELECT payload FROM claims WHERE " + conditions + " ORDER BY id LIMIT ?",  # noqa: S608 — 固定占位符，数据参数化
+                "SELECT payload FROM claims WHERE ("  # noqa: S608 — 固定占位符，数据参数化
+                + conditions
+                + ") AND subject<>object ORDER BY id LIMIT ?",
                 (*parameters, limit),
             ).fetchall()
         return [

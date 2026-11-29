@@ -351,10 +351,13 @@ class LiveQueryRuntime:
                 facets,
                 config.actions,
             )
-            graph_result = await graph_tool.execute(
-                graph_request,
-                action_catalog(config.actions)[CorrectionAction.GRAPH].worst_case,
-            )
+            from kg_crag.knowledge.retrieval import evidence_seeds
+
+            with evidence_seeds(initial_evidence):
+                graph_result = await graph_tool.execute(
+                    graph_request,
+                    action_catalog(config.actions)[CorrectionAction.GRAPH].worst_case,
+                )
             known_ids = {e.evidence_id for e in initial_evidence}
             graph_evidence = [e for e in graph_result.evidence if e.evidence_id not in known_ids]
             graph_count = len(graph_evidence)
@@ -417,18 +420,21 @@ class LiveQueryRuntime:
                 )
             }
         )
-        correction = await run_corrective_workflow(initial, dependencies)
-        report_query_stage("answering")
-        answer = await run_grounded_answer_workflow(
-            correction,
-            replace(
-                self.answer_dependencies,
-                action_executor=executor,
-                semantic_assessor=semantic,
-                config=answer_config,
-            ),
-            allow_web=request.allow_web,
-        )
+        from kg_crag.knowledge.retrieval import evidence_seeds
+
+        with evidence_seeds(initial_evidence):
+            correction = await run_corrective_workflow(initial, dependencies)
+            report_query_stage("answering")
+            answer = await run_grounded_answer_workflow(
+                correction,
+                replace(
+                    self.answer_dependencies,
+                    action_executor=executor,
+                    semantic_assessor=semantic,
+                    config=answer_config,
+                ),
+                allow_web=request.allow_web,
+            )
         return LiveQueryExecution(
             answer=answer,
             correction=correction,
@@ -934,13 +940,31 @@ async def build_live_query_runtime(
             return graph_tool, graph_version
         async with graph_lock:
             root = graph_cache_root
+            from kg_crag.knowledge.models import KnowledgeConfig, load_knowledge_config
+
+            knowledge_path = workspace_root / "configs/knowledge.yaml"
+            knowledge_config = (
+                load_knowledge_config(knowledge_path)
+                if knowledge_path.is_file()
+                else KnowledgeConfig()
+            )
+            graph_database = workspace_root / knowledge_config.database
+            paths = list(root.glob("*/*.json"))
+            if knowledge_path.is_file():
+                paths.append(knowledge_path)
             fingerprint = tuple(
                 sorted(
                     (str(path), path.stat().st_mtime_ns, path.stat().st_size)
-                    for path in root.glob("*/*.json")
+                    for path in paths
                     if path.is_file()
                 )
             )
+            if graph_database.is_file():
+                from kg_crag.knowledge.store import KnowledgeStore
+
+                # 调用记账不改变运行图；只有整篇发布或归一变更才触发重新装配。
+                revision = await asyncio.to_thread(KnowledgeStore(graph_database).revision)
+                fingerprint += ((str(graph_database), revision, 0),)
             if fingerprint != cache_fingerprint:
                 graph_tool, graph_version = await _build_graph_tool(
                     workspace_root,
@@ -1053,21 +1077,35 @@ async def _build_graph_tool(
     for bundle in plan.bundles:
         await store.sync_paper(bundle)
     retriever = GraphRetriever(store, ProcessedSourceResolver(papers))
-    return (
-        GraphTool(
-            retriever,
-            graph_version=plan.identity.graph_version,
-            entity_names=sorted(
-                {
-                    entity.name
-                    for bundle in plan.bundles
-                    for entity in bundle.entities
-                    if entity.node_type.value != "Chunk"
-                }
-            ),
+    fallback = GraphTool(
+        retriever,
+        graph_version=plan.identity.graph_version,
+        entity_names=sorted(
+            {
+                entity.name
+                for bundle in plan.bundles
+                for entity in bundle.entities
+                if entity.node_type.value != "Chunk"
+            }
         ),
-        plan.identity.graph_version,
     )
+    from kg_crag.knowledge.models import KnowledgeConfig, load_knowledge_config
+    from kg_crag.knowledge.retrieval import ResearchGraphTool
+    from kg_crag.knowledge.store import KnowledgeStore
+
+    knowledge_path = workspace_root / "configs/knowledge.yaml"
+    knowledge_config = (
+        load_knowledge_config(knowledge_path) if knowledge_path.is_file() else KnowledgeConfig()
+    )
+    database = workspace_root / knowledge_config.database
+    if database.is_file():
+        # 新图按来源版本而非当前回答模型筛选，避免切换模型后图谱失效。
+        research = await asyncio.to_thread(
+            ResearchGraphTool, KnowledgeStore(database), papers, knowledge_config, fallback
+        )
+        if research.facts:
+            return research, research.version
+    return fallback, plan.identity.graph_version
 
 
 def build_live_query_service(

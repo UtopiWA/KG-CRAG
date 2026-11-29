@@ -180,6 +180,22 @@ class LibraryIndexer:
             remaining, base, stage, time.monotonic() + self.settings.library_build_timeout_seconds
         )
 
+    async def replace_corpus(
+        self,
+        raw_papers: Sequence[RawPaperInput],
+        base: LibrarySnapshot | None,
+        stage: Callable[[BuildStage], None],
+    ) -> LibrarySnapshot:
+        """研究活动一次构建整份有界候选，避免逐篇生成整库快照。"""
+        if not 1 <= len(raw_papers) <= 50 or len({p.paper_id for p in raw_papers}) != len(
+            raw_papers
+        ):
+            raise ValueError("select one to fifty distinct research papers")
+        deadline = time.monotonic() + self.settings.library_build_timeout_seconds
+        stage("parsing")
+        papers = await asyncio.to_thread(self._parse, raw_papers, None)
+        return await self._build_processed(papers, base, stage, deadline)
+
     async def _build_processed(
         self,
         papers: list[ProcessedPaper],

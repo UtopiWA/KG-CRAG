@@ -6,7 +6,7 @@ import re
 from collections import Counter, defaultdict
 
 from kg_crag.indexing.processed import ProcessedPaper
-from kg_crag.knowledge.models import KnowledgeConfig, KnowledgeWindow, stable_id, words
+from kg_crag.knowledge.models import KnowledgeConfig, KnowledgeWindow, normalized, stable_id, words
 
 _GROUPS = (
     ("method", r"method|approach|architecture|framework|implementation|design|方法"),
@@ -116,6 +116,11 @@ def select_windows(
                     chunk_ids=[c.chunk_id for c in members],
                     chunk_hashes=[c.content_hash for c in members],
                     pages=sorted({c.page_start for c in members if c.page_start}),
+                    chunk_pages=[c.page_start for c in members],
+                    chunk_ends=[
+                        len(normalized(" ".join(c.text for c in members[: i + 1])))
+                        for i in range(len(members))
+                    ],
                     text=text,
                 )
             )

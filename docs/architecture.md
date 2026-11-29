@@ -18,7 +18,7 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 | 公共契约 | `models/` 定义严格模型，`docs/schemas/` 保存 JSON Schema。 |
 | 摄取与索引 | `ingestion/` 获取、解析、清洗和切分论文，`pdf_layout.py` 处理表格与图注；`indexing/` 校验已发布 Chunk，规划和构建索引。工作台支持持久化队列逐篇构建及本地批处理。 |
 | 检索与存储 | `retrieval/` 实现 Dense、BM25、融合、重排及图检索；`vector_store/`、`sparse_store/`、`graph_store/` 隔离后端。 |
-| 科研图 V2 | `knowledge/` 持久化带限定论断、原文窗口、来源版本与调用账本；独立 SQLite 配置见 `configs/knowledge.yaml`。按四阶段接续旧图，进度和运行边界见 [V2 说明](knowledge_graph_v2.md)。 |
+| 科研图 V2 | `knowledge/` 保存带限定论断、原文窗口、来源版本和调用账本；`campaign.py` 负责有预算抽取与恢复，`retrieval.py` 从实体/原文播种并有界传播，`application.py` 和 `api/knowledge.py` 提供覆盖与活动控制，`ui/KnowledgeView.vue` 浏览关系和来源。配置与运行见 [V2 说明](knowledge_graph_v2.md)。 |
 | 证据充分性与 Agent | `correction/` 定义 facet、覆盖、动作和预算；`workflow/` 使用固定状态图及结构化条件边。 |
 | 回答、图和外部证据 | `generation/`、`answering/` 管理上下文、回答与引用；`graph/` 管理事实及来源；`web/` 管理受控 Web Evidence。 |
 | 模型与配置 | `providers/` 隔离真实模型与替身；`configs/`、`prompts/` 保存版本化配置与模板；`settings.py` 读取本地环境。 |
@@ -61,6 +61,6 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 `LibraryService` 复用持久 jobs 管理有界 FIFO 自动构建队列，单 worker 出队时绑定最新基准，失败继续、等待可取消，重启只恢复尚未开始的自动项。目录投影当前任务与全局队列，页面允许连续提交；维护操作保持互斥。
 
-证据质量链路见 [上下文、图谱与表格](evidence_quality.md)。`application/research.py` 在初检和内部补查后提供原文窗口与有界缓存的原表数值，深入档可由模型选择已知来源 ID。`application/tables.py` 提供后台原表读取和完整连续 PDF 文本定位，`answering/packing.py` 装配回答上下文。`graph/cached.py` 校验活动语料的正文事实，实时运行时按缓存变化刷新图快照。文献详情只提供 PDF 阅读，阅读器按摘录高亮文本或原表区域。
+证据质量链路见 [上下文、图谱与表格](evidence_quality.md)。`application/research.py` 在初检和内部补查后提供原文窗口与有界缓存的原表数值，深入档可由模型选择已知来源 ID。`application/tables.py` 提供后台原表读取和完整连续 PDF 文本定位，`answering/packing.py` 装配回答上下文。V2图按活动索引版本和Chunk哈希核对来源，用实体与Hybrid原文共同播种后返回真实Chunk Evidence；无有效新事实时保留旧图后备。整篇事实发布改变图修订号，调用记账不会触发查询快照重建。文献详情只提供 PDF 阅读，阅读器按摘录高亮文本或原表区域。
 
 工作台的运行槽与会话浏览选择独立；SQLite 会话准入保持全局单任务。`ui/conversation.ts` 处理提问时间分组；会话列表返回运行标记。引用短预览与完整定位文本分离，`POST /v1/library/documents/by-id/locate` 接收长定位文本。在线要点由原问片段组成，查询与补查反馈由 `retrieval/planning.py` 管理。

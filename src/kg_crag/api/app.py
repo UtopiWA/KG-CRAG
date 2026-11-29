@@ -23,6 +23,7 @@ from kg_crag.api.conversations import (
     create_conversation_router,
     run_until_disconnect,
 )
+from kg_crag.api.knowledge import create_knowledge_router
 from kg_crag.api.library import create_library_router
 from kg_crag.api.origin import require_same_origin
 from kg_crag.api.query_stream import stream_query
@@ -121,6 +122,9 @@ def create_app(
         and isinstance(runtime_service, DefaultApplicationService)
     ):
         library = LibraryService(PROJECT_ROOT, runtime_settings, runtime_service)
+    from kg_crag.knowledge.application import KnowledgeApplication
+
+    knowledge = KnowledgeApplication(library) if library is not None else None
 
     @asynccontextmanager
     async def lifespan(_application: FastAPI) -> AsyncIterator[None]:
@@ -132,6 +136,8 @@ def create_app(
                 await library.start()
             yield
         finally:
+            if knowledge is not None:
+                await knowledge.shutdown()
             if library is not None:
                 await library.shutdown()
             shutdown = getattr(runtime_service, "shutdown", None)
@@ -337,6 +343,8 @@ def create_app(
 
     if library is not None:
         application.include_router(create_library_router(library))
+    if knowledge is not None:
+        application.include_router(create_knowledge_router(knowledge))
     application.include_router(create_conversation_router(conversation_store, active_queries))
     if workbench_dir is not None:
         # API 路由优先，静态服务只读取 Vue 的构建目录。

@@ -99,6 +99,17 @@ async def test_campaign_resume_does_not_repeat_completed_calls(tmp_path: Path) -
     assert result["processed_papers"] == 1
     assert len(runner.store.claims({"p": "v"})) == 1
     calls = provider.calls
+    query_tuned = runner.config.model_copy(
+        update={
+            "query_weights": runner.config.query_weights.model_copy(update={"entity_seed": 4.0})
+        }
+    )
+    assert (
+        GraphCampaign(
+            runner.store, query_tuned, provider, workspace=tmp_path, model=runner.model
+        ).recipe
+        == runner.recipe
+    )
     await runner.run("campaign", manifest, papers)
     assert (
         provider.calls == calls
@@ -148,3 +159,39 @@ def test_window_selection_prioritizes_body_over_long_appendix(tmp_path: Path) ->
     )
     paper = ProcessedPaper("p", "v", (body, reference, appendix), tmp_path, papers[0].paper)
     assert select_windows(paper, runner.config, 1)[0].chunk_ids == ["body"]
+
+
+async def test_all_ready_sources_freeze_before_next_paid_call(tmp_path: Path) -> None:
+    runner, manifest, papers, provider = prepare(tmp_path, batch_calls=1)
+    extra = ProcessedPaper("p2", "v", papers[0].chunks, tmp_path, papers[0].paper)
+    manifest["papers"].append({"paper_id": "p2", "windows": 1})
+    with pytest.raises(CampaignPaused, match="batch call"):
+        await runner.run("campaign", manifest, [*papers, extra], paper_limit=1)
+    changed = ProcessedPaper("p2", "new", extra.chunks, tmp_path, extra.paper)
+    with pytest.raises(CampaignPaused, match="source processing version"):
+        await runner.run("campaign", manifest, [*papers, changed], paper_limit=1)
+    assert provider.calls == 1
+
+
+async def test_invalid_profile_is_bounded_and_paid_not_unhandled(tmp_path: Path) -> None:
+    runner, manifest, papers, _ = prepare(tmp_path)
+
+    class BrokenProfile(FixedProvider):
+        async def generate_with_usage(
+            self, prompt: str, *, system_prompt: str | None = None, temperature: float = 0
+        ) -> LLMGeneration:
+            if "produce JSON" in prompt:
+                self.calls += 1
+                return LLMGeneration(
+                    content='{"overview":"Alpha","claim_ids":null}',
+                    input_tokens=100,
+                    output_tokens=50,
+                )
+            return await super().generate_with_usage(prompt)
+
+    provider = BrokenProfile()
+    runner.provider = provider
+    with pytest.raises(CampaignPaused, match="retry limit"):
+        await runner.run("campaign", manifest, papers)
+    assert provider.calls == 3
+    assert runner.store.status("campaign")["accounted_tokens"] == 450

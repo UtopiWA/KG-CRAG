@@ -9,6 +9,7 @@ import AnswerText from './AnswerText.vue'
 import { questionTime, showQuestionTime } from './conversation'
 import { TranscriptFollow, researchDepths } from './scrolling'
 import LibraryView from './LibraryView.vue'
+import KnowledgeView from './KnowledgeView.vue'
 import {
   createConversation, deleteConversation, describeError, fetchReadiness, getConversation,
   listConversations, postQuery, renameConversation, RequestError,
@@ -39,7 +40,7 @@ const stageLabels = {
   checking: '正在检查回答和引用…',
 }
 
-const view = ref<'chat' | 'library'>('chat')
+const view = ref<'chat' | 'library' | 'knowledge'>('chat')
 const draft = ref('')
 const allowWeb = ref(false)
 const depthIndex = ref(1)
@@ -137,7 +138,7 @@ function closeEvidence() {
   returnFocus?.focus()
 }
 
-function showView(selected: 'chat' | 'library') {
+function showView(selected: 'chat' | 'library' | 'knowledge') {
   view.value = selected
   navigationOpen.value = false
   settingsOpen.value = false
@@ -384,6 +385,7 @@ function onComposerKey(event: KeyboardEvent) {
         <span class="nav-section">工作台</span>
         <button class="nav-item" :class="{ current: view === 'chat' }" :aria-current="view === 'chat' ? 'page' : undefined" type="button" @click="showView('chat')"><MessageSquare :size="17" /> 文献问答</button>
         <button class="nav-item" :class="{ current: view === 'library' }" :aria-current="view === 'library' ? 'page' : undefined" type="button" @click="showView('library')"><BookOpen :size="17" /> 文献库</button>
+        <button class="nav-item" :class="{ current: view === 'knowledge' }" :aria-current="view === 'knowledge' ? 'page' : undefined" type="button" @click="showView('knowledge')"><ListTree :size="17" /> 科研图谱</button>
       </nav>
       <nav class="history-nav" aria-label="对话历史">
         <span class="nav-section">对话历史</span>
@@ -415,11 +417,12 @@ function onComposerKey(event: KeyboardEvent) {
       <header class="topbar">
         <div class="topbar-title">
           <button type="button" class="icon-button mobile-menu" aria-label="打开导航" @click="navigationOpen = true"><Menu :size="21" /></button>
-          <h1>{{ view === 'chat' ? '文献问答' : '文献库' }}</h1>
+          <h1>{{ view === 'chat' ? '文献问答' : view === 'library' ? '文献库' : '科研图谱' }}</h1>
         </div>
       </header>
 
       <KeepAlive><LibraryView v-if="view === 'library'" @activated="refreshReadiness" /></KeepAlive>
+      <KeepAlive><KnowledgeView v-if="view === 'knowledge'" /></KeepAlive>
       <div v-show="view === 'chat'" ref="transcript" class="transcript" aria-label="对话记录" aria-live="polite" tabindex="0"
         @scroll.passive="onTranscriptScroll" @wheel.passive="($event.deltaY < 0) && follow.pause()"
         @keydown="onTranscriptKey" @touchstart.passive="touchY = $event.touches[0]?.clientY"

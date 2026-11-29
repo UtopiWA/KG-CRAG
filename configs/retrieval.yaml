@@ -4,7 +4,7 @@ dense_embedding:
   revision: 5617a9f61b028005a4858fdac845db406aefb181
   dimensions: 1024
   normalization: nfc-strip-v1
-  batch_size: 16
+  batch_size: 4
   max_batch_size: 64
   normalize: true
   query_prefix: "Represent this sentence for searching relevant passages: "

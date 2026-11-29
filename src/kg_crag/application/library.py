@@ -1141,6 +1141,35 @@ class LibraryService:
             await self._load_active(ActiveIndex(current=candidate, previous=base), persist=True)
             return candidate
 
+    async def replace_research_corpus(
+        self, raw: Sequence[RawPaperInput], stage: Callable[[BuildStage], None]
+    ) -> LibrarySnapshot:
+        """仅供显式本地维护；发布成功后失效移出语料的旧引用，原 PDF 保留。"""
+        async with self._changes:
+            if self.application.active_queries or any(
+                j.stage not in _TERMINAL for j in self._jobs()
+            ):
+                raise _error(ApplicationErrorCode.CONFLICT, "请先完成问答和索引队列。", 409)
+            base = await asyncio.to_thread(self._current)
+            config_hash = self.indexer.configuration_hash()
+
+            def advance(next_stage: BuildStage) -> None:
+                self._space_check()
+                stage(next_stage)
+
+            candidate = await self.indexer.replace_corpus(raw, base, advance)
+            if candidate == base:
+                return candidate
+            if self.indexer.configuration_hash() != config_hash or self._current() != base:
+                raise _error(ApplicationErrorCode.CONFLICT, "构建期间配置或索引已变化。", 409)
+            self._space_check()
+            await self._load_active(ActiveIndex(current=candidate, previous=base), persist=True)
+            for paper_id in set(base.versions if base else {}) - set(candidate.versions):
+                self._set_index_removed(paper_id, True)
+            for paper_id in candidate.versions:
+                self._set_index_removed(paper_id, False)
+            return candidate
+
     async def activate(self, snapshot_id: str) -> LibraryActivation:
         if not self.settings.enable_live_query:
             raise _error(ApplicationErrorCode.DEPENDENCY_UNAVAILABLE, "请先启用实时问答配置。", 503)

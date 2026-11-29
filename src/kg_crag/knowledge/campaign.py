@@ -27,6 +27,19 @@ class CampaignPaused(ValueError):
     """保留完成项，等待恢复或资源条件改变。"""
 
 
+def validate_auxiliary_response(phase: str, data: dict[str, Any]) -> None:
+    if phase == "profile":
+        if not isinstance(data.get("overview"), str) or not isinstance(data.get("claim_ids"), list):
+            raise ValueError("invalid paper profile")
+    elif phase in {"review", "resolve"}:
+        key, flag = ("decisions", "supported") if phase == "review" else ("merges", "same")
+        rows = data.get(key)
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict) or not isinstance(row.get(flag), bool) for row in rows
+        ):
+            raise ValueError("invalid graph review/normalization response")
+
+
 class GraphCampaign:
     def __init__(
         self,
@@ -44,7 +57,7 @@ class GraphCampaign:
         self.recipe = stable_id(
             "recipe",
             "section-first-v2-compact-profile-v1",
-            config.model_dump(),
+            config.model_dump(exclude={"query_weights"}),
             model,
             [
                 (p.name, p.read_text(encoding="utf-8"))
@@ -62,6 +75,7 @@ class GraphCampaign:
             result = json.loads(previous["result"])
             if not isinstance(result, dict):
                 raise ValueError("invalid cached task result")
+            validate_auxiliary_response(phase, result)
             return result
         if self.store.status(campaign)["stop_requested"]:
             raise CampaignPaused("campaign stopped")
@@ -100,6 +114,11 @@ class GraphCampaign:
                 data: dict[str, Any] = parsed
                 if phase == "extract":
                     data = dict(parse_claim_response(data).model_dump(mode="json"))
+                    data["format_rejected"] = max(
+                        0, len(parsed.get("claims", [])) - len(data["claims"])
+                    )
+                else:
+                    validate_auxiliary_response(phase, data)
                 self.store.finish_task(campaign, key, result=data)
                 return data
             except asyncio.CancelledError:
@@ -174,12 +193,13 @@ class GraphCampaign:
             raise ValueError("campaign window count outside approved bounds")
         self.store.create_campaign(campaign, manifest, self.config.campaign_limit)
         by_id = {p.paper_id: p for p in papers}
-        processed = 0
-        for record in records[: paper_limit or len(records)]:
+        planned: dict[str, list[KnowledgeWindow]] = {}
+        # 在任何新调用之前冻结已就绪来源；后续论文变化不能等付费到该篇才发现。
+        for record in records:
             paper_id = str(record["paper_id"])
             paper = by_id.get(paper_id)
             if paper is None:
-                raise CampaignPaused("selected paper has no valid text index yet: " + paper_id)
+                continue
             quota = int(record.get("windows", self.config.regular_windows))
             windows = select_windows(paper, self.config, quota)
             plan_key = "plan:" + paper_id
@@ -199,6 +219,14 @@ class GraphCampaign:
                     "source processing version changed; explicit migration required"
                 )
             self.store.finish_task(campaign, plan_key, result=frozen)
+            planned[paper_id] = windows
+        processed = 0
+        for record in records[: paper_limit or len(records)]:
+            paper_id = str(record["paper_id"])
+            paper = by_id.get(paper_id)
+            if paper is None:
+                raise CampaignPaused("selected paper has no valid text index yet: " + paper_id)
+            windows = planned[paper_id]
             selected = windows[:pilot_windows] if pilot_windows else windows
             completed = self.store.task(campaign, "publication:" + paper_id)
             if (
@@ -222,12 +250,18 @@ class GraphCampaign:
                 )
                 accepted, invalid = materialize(
                     window,
-                    ClaimResponse.model_validate(result),
+                    ClaimResponse.model_validate(
+                        {"claims": result["claims"][: self.config.max_facts_per_window]}
+                    ),
                     model=self.model,
                     recipe=self.store.producer(campaign, window.window_id)[1],
                     min_confidence=self.config.min_confidence,
                 )
-                rejected += invalid
+                rejected += (
+                    invalid
+                    + int(result.get("format_rejected", 0))
+                    + max(0, len(result["claims"]) - self.config.max_facts_per_window)
+                )
                 high_risk = any(
                     c.candidate.relation in {"REPORTS_RESULT", "HAS_LIMITATION", "COMPARES_WITH"}
                     for c in accepted
@@ -248,10 +282,15 @@ class GraphCampaign:
                         ]
                     )
                     reviewed = await self.review(campaign, window, to_review)
+                    rejected += len(to_review) - len(reviewed)
                     reviewed_ids = {c.claim_id for c in to_review}
                     accepted = [c for c in accepted if c.claim_id not in reviewed_ids] + reviewed
                 claims.extend(accepted)
             # 只在选定整篇工作单元结束后发布；失败不会用半篇覆盖旧版本。
+            if not claims:
+                raise CampaignPaused(
+                    "paper has no source-grounded claims; inspect extraction quality"
+                )
             if self.store.status(campaign)["stop_requested"]:
                 raise CampaignPaused("campaign stopped")
             self.store.publish(
@@ -426,6 +465,12 @@ class GraphCampaign:
                 paper,
                 {"pairs": compact},
             )
+            # 局部编号只用于压缩模型输入；持久记录实际映射及当时的支持原文以便审计。
+            result["entity_ids"] = reverse
+            result["pair_sources"] = compact
+            self.store.finish_task(
+                campaign, stable_id("resolve-compact-v1", paper, batch), result=result
+            )
             allowed = {(p["source"], p["target"]) for p in batch}
             for merge in result.get("merges", []):
                 if not isinstance(merge, dict) or merge.get("same") is not True:
@@ -434,14 +479,13 @@ class GraphCampaign:
                 target = reverse.get(str(merge.get("target")))
                 if (source, target) not in allowed:
                     continue
-                with self.store.connect() as db:
-                    # 原论断不重写，保留归一依据；稳定定向避免 A→B→A 的映射环。
-                    left, right = sorted([str(source), str(target)])
-                    db.execute(
-                        "INSERT OR REPLACE INTO merges VALUES(?,?,?)",
-                        (right, left, str(merge.get("basis", ""))[:1000]),
-                    )
-                    db.execute("UPDATE graph_metadata SET value=value+1 WHERE key='revision'")
+                self.store.merge_entities(
+                    str(source),
+                    str(target),
+                    str(merge.get("basis", "")),
+                    campaign=campaign,
+                    task=stable_id("resolve-compact-v1", paper, batch),
+                )
         with self.store.connect() as db:
             db.execute(
                 "UPDATE tasks SET status='done',error=NULL,result=? "

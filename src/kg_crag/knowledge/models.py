@@ -48,9 +48,27 @@ def normalized(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
+def visible_name(name: str, source: str) -> bool:
+    def folded(value: str) -> str:
+        return re.sub(r"\s*([/-])\s*", r"\1", normalized(value))
+
+    needle = folded(name)
+    return bool(
+        needle and re.search(r"(?<![\w-])" + re.escape(needle) + r"(?![\w-])", folded(source))
+    )
+
+
 def stable_id(prefix: str, *parts: object) -> str:
     value = json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str).encode()
     return prefix + ":" + hashlib.sha256(value).hexdigest()
+
+
+class GraphQueryWeights(StrictModel):
+    unverified: float = Field(default=0.8, gt=0, le=1)
+    window_edge: float = Field(default=0.6, gt=0, le=1)
+    lexical_seed: float = Field(default=0.2, gt=0, le=10)
+    entity_seed: float = Field(default=2, gt=0, le=10)
+    passage_seed: float = Field(default=1, gt=0, le=10)
 
 
 class KnowledgeConfig(StrictModel):
@@ -83,6 +101,7 @@ class KnowledgeConfig(StrictModel):
     max_query_facts: int = Field(default=5000, ge=1, le=20000)
     max_query_evidence: int = Field(default=12, ge=1, le=30)
     max_query_seeds: int = Field(default=20, ge=1, le=50)
+    query_weights: GraphQueryWeights = Field(default_factory=GraphQueryWeights)
 
     @field_validator("database", "prompt_root")
     @classmethod
@@ -124,14 +143,17 @@ def parse_claim_response(payload: dict[str, object]) -> ClaimResponse:
     if (
         not isinstance(entities, list)
         or not isinstance(claims, list)
-        or len(entities) > 48
+        or len(entities) > 512
         or len(claims) > 24
     ):
         raise ValueError("invalid compact graph response")
+    references = {
+        str(item.get(key)) for item in claims if isinstance(item, dict) for key in ["s", "o"]
+    }
     index = {
         str(item["id"]): {key: value for key, value in item.items() if key != "id"}
         for item in entities
-        if isinstance(item, dict)
+        if isinstance(item, dict) and str(item.get("id")) in references
     }
     expanded = []
     for item in claims:
@@ -164,7 +186,18 @@ class KnowledgeWindow(StrictModel):
     chunk_ids: list[str]
     chunk_hashes: list[str]
     pages: list[int]
+    chunk_pages: list[int | None] = Field(default_factory=list)
+    chunk_ends: list[int] = Field(default_factory=list)
     text: str
+
+
+def window_page(window: KnowledgeWindow, quote: str) -> int | None:
+    position = normalized(window.text).find(normalized(quote))
+    if position >= 0 and len(window.chunk_pages) == len(window.chunk_ends):
+        for end, page in zip(window.chunk_ends, window.chunk_pages, strict=True):
+            if position < end and page is not None:
+                return page
+    return window.pages[0] if window.pages else None
 
 
 class PublishedClaim(StrictModel):
@@ -207,16 +240,18 @@ def materialize(
             rejected += 1
             continue
         if any(
-            not any(
-                normalized(name) in text + " " + normalized(window.title)
-                for name in [e.name, *e.aliases]
-            )
+            not visible_name(e.name, window.text + " " + window.title)
+            or (e.external_id is not None and not visible_name(e.external_id, window.text))
+            or any(not visible_name(alias, window.text + " " + window.title) for alias in e.aliases)
             for e in [item.subject, item.object]
         ):
             rejected += 1
             continue
         subject = entity_identity(item.subject, window.paper_id)
         target = entity_identity(item.object, window.paper_id)
+        if subject == target:
+            rejected += 1
+            continue
         identifier = stable_id(
             "claim",
             window.window_id,

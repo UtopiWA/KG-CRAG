@@ -38,7 +38,7 @@ python -m venv .venv
 | 模块、数据与依赖 | [架构索引](docs/architecture.md) · [数据契约](docs/data_schema.md) · [依赖说明](docs/dependencies.md) |
 | 论文获取、解析和切分 | [语料获取](data/raw/README.md) · [摄取手册](docs/ingestion.md) |
 | 检索基线与图谱 | [Dense](docs/dense_rag.md) · [Hybrid](docs/hybrid_retrieval.md) · [Graph](docs/graph_retrieval.md) |
-| 科研关系图 V2 进度 | [来源、账本与运行边界](docs/knowledge_graph_v2.md) |
+| 科研关系图 V2 | [覆盖、关系浏览、抽取及预算](docs/knowledge_graph_v2.md) |
 | 证据纠错、回答和 Web | [纠错工作流](docs/corrective_workflow.md) · [回答与 Web](docs/grounded_answer.md) |
 | 评测流程与结果 | [统一评测](docs/evaluation_observability.md) · [实验记录](docs/experiments.md) |
 | 公共行为与数据模型 | [OpenSpec 规格](openspec/specs/) · [变更](openspec/changes/) · [Schema 快照](docs/schemas/) |

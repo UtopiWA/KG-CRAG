@@ -15,6 +15,7 @@ from kg_crag.knowledge.models import (
     KnowledgeWindow,
     materialize,
     parse_claim_response,
+    window_page,
 )
 from kg_crag.knowledge.store import KnowledgeStore
 
@@ -63,6 +64,10 @@ def test_compact_response_expands_to_strict_source_claim() -> None:
         ],
     }
     assert parse_claim_response(payload) == response
+    payload["entities"].extend(
+        {"id": f"unused{i}", "name": "unused", "kind": "Method"} for i in range(50)
+    )
+    assert parse_claim_response(payload) == response
     payload["claims"].append({"s": "a", "o": "an undeclared entity", "r": "HAS_LIMITATION"})
     assert parse_claim_response(payload) == response
     assert materialize(
@@ -77,7 +82,9 @@ def test_published_facts_survive_model_change_and_filter_source_versions(tmp_pat
     )
     assert not rejected
     store = KnowledgeStore(tmp_path / "graph.sqlite3")
-    store.publish("paper", "v1", "Alpha", {}, [window], claims)
+    store.publish(
+        "paper", "v1", "Alpha", {"authors": [{"name": "A"}, {"name": "A"}]}, [window], claims
+    )
     reopened = KnowledgeStore(store.path)
     assert reopened.claims({"paper": "v1"}) == claims
     assert not reopened.claims({"paper": "v2"})
@@ -106,6 +113,27 @@ def test_invalid_support_and_atomic_failure_preserve_old_graph(tmp_path: Path) -
     with pytest.raises(sqlite3.IntegrityError):
         store.publish("paper", "v1", "Alpha", {}, [window, window], claims)
     assert store.claims({"paper": "v1"}) == claims
+    self_relation = response.claims[0].model_copy(update={"object": response.claims[0].subject})
+    assert materialize(
+        window, ClaimResponse(claims=[self_relation]), model="m", recipe="v2", min_confidence=0.75
+    ) == ([], 1)
+    invented = response.claims[0].model_copy(
+        update={"subject": EntityMention(name="Alpha-RAG", kind="Method", aliases=["Alpha"])}
+    )
+    assert materialize(
+        window, ClaimResponse(claims=[invented]), model="m", recipe="v2", min_confidence=0.75
+    ) == ([], 1)
+    prefix_only = window.model_copy(
+        update={"title": "Alpha-RAG", "text": "Alpha-RAG uses GPT-4-Turbo on the Example dataset."}
+    )
+    prefix_claim = response.claims[0].model_copy(update={"quote": prefix_only.text})
+    assert not materialize(
+        prefix_only,
+        ClaimResponse(claims=[prefix_claim]),
+        model="m",
+        recipe="v2",
+        min_confidence=0.75,
+    )[0]
 
 
 def test_budget_is_reserved_atomically_and_unknown_usage_is_not_free(tmp_path: Path) -> None:
@@ -172,3 +200,28 @@ def test_revision_preserves_budget_producer_and_requires_idle_campaign(tmp_path:
     store.record_producer("run", "w", "m", "new")
     assert store.producer("run", "w") == ("m", "old")
     store.create_campaign("run", revised, 1000)
+
+
+def test_alias_merges_compress_existing_cycles_and_keep_direction_stable(tmp_path: Path) -> None:
+    store = KnowledgeStore(tmp_path / "graph.sqlite3")
+    with store.connect() as db:
+        db.executemany("INSERT INTO merges VALUES(?,?,?)", [("a", "b", "old"), ("b", "a", "old")])
+    store.merge_entities("b", "c", "same definition")
+    store.merge_entities("c", "b", "same definition")
+    with store.connect() as db:
+        assert dict(db.execute("SELECT source,target FROM merges")) == {"b": "a", "c": "a"}
+
+
+def test_support_page_tracks_the_chunk_containing_quote() -> None:
+    window, _ = source()
+    first = "First page."
+    second = "The supporting result appears on another page."
+    window = window.model_copy(
+        update={
+            "text": first + "\n\n" + second,
+            "pages": [1, 2],
+            "chunk_pages": [1, 2],
+            "chunk_ends": [len(first), len(first + " " + second)],
+        }
+    )
+    assert window_page(window, second) == 2

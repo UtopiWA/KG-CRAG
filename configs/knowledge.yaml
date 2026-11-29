@@ -16,3 +16,9 @@ min_confidence: 0.75
 review_fraction: 0.15
 ppr_iterations: 30
 ppr_restart: 0.2
+query_weights:
+  unverified: 0.8
+  window_edge: 0.6
+  lexical_seed: 0.2
+  entity_seed: 2.0
+  passage_seed: 1.0
