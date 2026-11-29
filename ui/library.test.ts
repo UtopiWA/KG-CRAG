@@ -1,8 +1,21 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cancelQueuedBuild, createBuild, deleteDocument, listDocuments, stageLabel, uploadPdf } from './library.ts'
+import { cancelQueuedBuild, createBuild, deleteDocument, deleteIndex, pdfUrl, listDocuments, stageLabel, uploadPdf } from './library.ts'
 import { listConversations, renameConversation } from './api.ts'
 import type { UploadProgress } from './library.ts'
+
+test('仅删除索引使用独立接口，引用 PDF 明确标记校验而普通浏览不受影响', async context => {
+  const previous = globalThis.fetch
+  context.after(() => { globalThis.fetch = previous })
+  globalThis.fetch = async (input, options) => {
+    assert.equal(String(input), '/v1/library/documents/by-id/index?paper_id=paper-one')
+    assert.equal(options?.method, 'DELETE')
+    return new Response(JSON.stringify({build_id:'job', operation:'delete_index', stage:'queued'}), {status:202})
+  }
+  assert.equal((await deleteIndex('paper-one')).operation, 'delete_index')
+  assert.ok(pdfUrl('paper-one', true).endsWith('&citation=true'))
+  assert.ok(!pdfUrl('paper-one').includes('citation'))
+})
 
 class Transfer {
   static latest: Transfer

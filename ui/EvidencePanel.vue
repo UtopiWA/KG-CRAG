@@ -22,6 +22,20 @@ const stages = computed(() => {
   ]
 })
 const groups = computed(() => citationGroups(props.result.citations))
+const invalidPapers = ref(new Set<string>())
+watch(() => props.result.citations, async (citations, _, onCleanup) => {
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  invalidPapers.value = new Set()
+  const ids = [...new Set(citations.filter(item => !item.external && item.paper_id).map(item => item.paper_id!))]
+  await Promise.all(ids.map(async paperId => {
+    try {
+      const query = new URLSearchParams({ paper_id: paperId, citation: 'true' })
+      const result = await fetch(`/v1/library/documents/by-id?${query}`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]) })
+      if (!controller.signal.aborted && result.status === 410) invalidPapers.value = new Set([...invalidPapers.value, paperId])
+    } catch { /* 网络故障不等同于引用失效。 */ }
+  }))
+}, { immediate: true })
 watch(() => props.selectedCitation, () => { tab.value = 'citations' })
 
 function targets(ids: string[]) {
@@ -51,7 +65,8 @@ function targets(ids: string[]) {
           </div>
           <blockquote v-if="item.excerpt" class="citation-excerpt">{{ item.excerpt }}</blockquote>
           <div class="tags"><span v-for="channel in item.source_channels" :key="channel">{{ sourceLabel(channel) }}</span></div>
-          <a v-if="citationHref(item)" :href="citationHref(item)" target="_blank" rel="noopener noreferrer">
+          <span v-if="item.paper_id && invalidPapers.has(item.paper_id)" class="citation-invalid">引用失效 · 文献或索引已删除</span>
+          <a v-else-if="citationHref(item)" :href="citationHref(item)" target="_blank" rel="noopener noreferrer">
             {{ item.external ? '在新标签页打开网页' : '在新标签页打开 PDF' }} <ArrowUpRight :size="14" />
           </a>
           <p v-else class="muted">此引用没有可打开的原文链接。</p>

@@ -40,6 +40,8 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 新增重要入口或变更模块职责时，同步更新此索引。
 
+文献和索引的移除是两个操作，`index_deleted.json` 只失效引用与维护回退，不隐藏原文。构建 stop_requested 在阶段和向量批次检查，候选回收复用安全 GC 并优先处理取消产物；EmbeddingService 缓存读取在线程中进行。公共 LibraryBuild 兼容增加 progress_percent、stop_requested 和 delete_index 操作，Vue 使用确定值进度和失效引用标记，详见[管理说明](application.md#pdf-文献库与构建)。
+
 `application/search.py` 为文献与聊天提供字面搜索归一化。文献目录先过滤标题/编号再分页，聊天通过参数化 SQLite 查询标题、提问与回答正文，并独立返回全局运行会话。`ConversationStore` 兼容迁移 title_customized，PATCH 重命名不改变历史或被首轮自动标题覆盖。Vue 在上传同行与新对话上方提供搜索，以及行内标题编辑。
 
 回答正文由 `answering/context.py` 保留 Markdown 换行并按表达块附引用，`grounded-answer-v10.txt` 允许按问题组织表达并约束对象身份和完整公式边界。`ui/AnswerText.vue` 和 `ui/markdown.ts` 共用安全 Markdown/KaTeX 与引用 token 渲染；来源、语义充分性和最终 Critic 仍分属独立边界，详见[回答说明](grounded_answer.md)。

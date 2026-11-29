@@ -61,8 +61,15 @@ def create_library_router(library: LibraryService) -> APIRouter:
         return result
 
     @router.get("/documents/by-id")
-    async def document(paper_id: PaperKey) -> LibraryDocument:
+    async def document(paper_id: PaperKey, citation: bool = False) -> LibraryDocument:
+        if citation:
+            library.check_citation(paper_id)
         return await library.document(paper_id)
+
+    @router.delete("/documents/by-id/index", status_code=202)
+    async def delete_index(paper_id: PaperKey, request: Request) -> LibraryBuild:
+        require_same_origin(request)
+        return await library.delete_document(paper_id, index_only=True)
 
     @router.delete("/documents/by-id", status_code=202)
     async def delete_document(paper_id: PaperKey, request: Request) -> LibraryBuild:
@@ -70,8 +77,8 @@ def create_library_router(library: LibraryService) -> APIRouter:
         return await library.delete_document(paper_id)
 
     @router.get("/documents/by-id/pdf", response_class=FileResponse)
-    async def pdf(paper_id: PaperKey) -> FileResponse:
-        path = await library.pdf(paper_id)
+    async def pdf(paper_id: PaperKey, citation: bool = False) -> FileResponse:
+        path = await library.pdf(paper_id, citation=citation)
         return FileResponse(
             path,
             media_type="application/pdf",
@@ -197,7 +204,7 @@ def create_library_router(library: LibraryService) -> APIRouter:
     @router.delete("/builds/{build_id}")
     async def cancel_build(build_id: BuildKey, request: Request) -> LibraryBuild:
         require_same_origin(request)
-        return await library.cancel_queued_build(build_id)
+        return await library.cancel_queued_build(build_id, allow_running=True)
 
     @router.post("/snapshots/{snapshot_id}/activate")
     async def activate(snapshot_id: SnapshotKey, request: Request) -> LibraryActivation:

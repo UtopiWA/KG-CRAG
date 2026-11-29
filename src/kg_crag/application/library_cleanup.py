@@ -64,6 +64,7 @@ async def collect_snapshots(
     client: AsyncQdrantClient,
     apply: bool = False,
     limit: int = 4,
+    priority_ids: set[str] | None = None,
 ) -> CleanupReport:
     report = CleanupReport()
     manifests = root / "snapshots"
@@ -75,7 +76,10 @@ async def collect_snapshots(
     owned_sparse = root / "sparse"
     # 名称必须同时符合固定格式和已登记快照，绝不按 lib_ 通配清理整个服务。
     collections = [item.name for item in (await client.get_collections()).collections]
-    for manifest in sorted(manifests.glob("*.json")):
+    for manifest in sorted(
+        manifests.glob("*.json"),
+        key=lambda path: (path.stem not in (priority_ids or set()), path.name),
+    ):
         if len(report.candidates) >= limit:
             break
         try:

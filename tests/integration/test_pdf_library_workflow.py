@@ -35,6 +35,167 @@ ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = "/v1/library"
 
 
+@pytest.mark.parametrize("fail", [False, True])
+async def test_index_only_removal_preserves_pdf_and_invalidates_citation(
+    tmp_path: Path, monkeypatch: MonkeyPatch, fail: bool
+) -> None:
+    import httpx
+
+    from kg_crag.ingestion.storage import stable_json_bytes
+
+    library = _library(tmp_path, live_enabled=True)
+
+    async def stream() -> AsyncIterator[bytes]:
+        yield _pdf("Index removal", "original")
+
+    document = await library.upload(stream(), "original.pdf")
+    base = LibrarySnapshot(
+        snapshot_id="a" * 64,
+        dense_prefix="papers",
+        sparse_root="data/workbench/sparse",
+        sparse_version="b" * 64,
+        versions={document.paper_id: "c" * 64},
+    )
+    candidate = base.model_copy(update={"snapshot_id": "d" * 64, "versions": {}})
+    monkeypatch.setattr(library.indexer, "baseline", lambda: base)
+
+    async def remove(*args: object) -> LibrarySnapshot:
+        return candidate
+
+    async def publish(active: ActiveIndex, *, persist: bool = False) -> None:
+        if fail:
+            raise OSError("dependency offline")
+        (library.root / "active.json").write_bytes(stable_json_bytes(active))
+
+    monkeypatch.setattr(library.indexer, "remove", remove)
+    monkeypatch.setattr(library, "_load_active", publish)
+    app = create_app(settings=library.settings, service=library.application, library=library)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://test"
+    ) as client:
+        result = await client.delete(
+            f"{LIBRARY}/documents/by-id/index", params={"paper_id": document.paper_id}
+        )
+        assert result.status_code == 202
+        assert library._build is not None
+        await library._build
+        assert library.build_details(result.json()["build_id"]).stage == (
+            "failed" if fail else "ready"
+        )
+        assert (await library.document(document.paper_id)).pdf_available
+        assert (
+            await client.get(
+                f"{LIBRARY}/documents/by-id/pdf", params={"paper_id": document.paper_id}
+            )
+        ).status_code == 200
+        citation = await client.get(
+            f"{LIBRARY}/documents/by-id", params={"paper_id": document.paper_id, "citation": "true"}
+        )
+        assert citation.status_code == (200 if fail else 410)
+        if not fail:
+            with pytest.raises(ApplicationServiceError):
+                await library.activate(base.snapshot_id)
+            library._set_index_removed(document.paper_id, False)
+            library.check_citation(document.paper_id)
+
+
+async def test_enqueue_does_not_hash_pdf_or_scan_storage(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    library = _library(tmp_path, live_enabled=True)
+
+    async def stream() -> AsyncIterator[bytes]:
+        yield _pdf("Quick enqueue", "queue")
+
+    document = await library.upload(stream(), "quick.pdf")
+    await library.list(0, 10)
+
+    def forbidden(*args: object) -> None:
+        raise AssertionError("expensive work in enqueue")
+
+    monkeypatch.setattr(library, "_input", forbidden)
+    monkeypatch.setattr(library, "_space_check", forbidden)
+    monkeypatch.setattr(library, "document", forbidden)
+    monkeypatch.setattr(library, "_ensure_worker", lambda: None)
+    result = await library.create_build(document.paper_id, auto_activate=True)
+    assert result.stage == "queued"
+    async with library._changes:
+        with pytest.raises(ApplicationServiceError, match="索引维护"):
+            await library.create_build(document.paper_id, auto_activate=True)
+
+
+async def test_stop_build_waits_for_checkpoint_cleans_candidate_and_continues_queue(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from qdrant_client import models as qm
+
+    from kg_crag.ingestion.storage import stable_json_bytes
+
+    library = _library(tmp_path, live_enabled=True)
+    papers = []
+    for n in range(2):
+
+        async def stream(n: int = n) -> AsyncIterator[bytes]:
+            yield _pdf(f"Stop paper {n}", str(n))
+
+        papers.append(await library.upload(stream(), f"stop{n}.pdf"))
+    entered, release = asyncio.Event(), asyncio.Event()
+    candidate = LibrarySnapshot(
+        snapshot_id="a" * 64,
+        dense_prefix="lib_" + "a" * 32,
+        sparse_root="data/workbench/sparse",
+        sparse_version="b" * 64,
+        versions={papers[0].paper_id: "c" * 64},
+    )
+    memory = AsyncQdrantClient(":memory:")
+    name = candidate.dense_prefix + "_" + "f" * 16
+    await memory.create_collection(name, vectors_config=qm.VectorParams(size=2, distance="Cosine"))
+    proxy = AsyncMock(wraps=memory)
+    proxy.close = AsyncMock()
+    monkeypatch.setattr("kg_crag.application.library.AsyncQdrantClient", lambda **_: proxy)
+
+    async def build(
+        raw: RawPaperInput, base: LibrarySnapshot | None, stage: Callable[[BuildStage], None]
+    ) -> LibrarySnapshot:
+        if raw.paper_id == papers[0].paper_id:
+            library.indexer.candidate = candidate
+            path = library.root / "snapshots" / f"{candidate.snapshot_id}.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(stable_json_bytes(candidate))
+            sparse = tmp_path / candidate.sparse_root / candidate.sparse_version
+            sparse.mkdir(parents=True)
+            (sparse / "index.sqlite3").write_bytes(b"partial")
+            stage("dense")
+            entered.set()
+            await release.wait()
+            stage("sparse")
+        return candidate.model_copy(
+            update={"snapshot_id": "d" * 64, "versions": {raw.paper_id: "c" * 64}}
+        )
+
+    async def publish(active: ActiveIndex, *, persist: bool = False) -> None:
+        (library.root / "active.json").write_bytes(stable_json_bytes(active))
+
+    monkeypatch.setattr(library.indexer, "build", build)
+    monkeypatch.setattr(library, "_load_active", publish)
+    first = await library.create_build(papers[0].paper_id, auto_activate=True)
+    await entered.wait()
+    second = await library.create_build(papers[1].paper_id, auto_activate=True)
+    stopping = await library.cancel_queued_build(first.build_id, allow_running=True)
+    assert stopping.stop_requested and stopping.stage == "dense"
+    assert await memory.collection_exists(name)
+    release.set()
+    assert library._build is not None
+    await library._build
+    assert library.build_details(first.build_id).stage == "cancelled"
+    assert library.build_details(second.build_id).stage == "ready"
+    assert not await memory.collection_exists(name)
+    assert not (library.root / "snapshots" / f"{candidate.snapshot_id}.json").exists()
+    await memory.close()
+
+
 class FixedEmbedding:
     def __init__(self, dimensions: int) -> None:
         self.dimensions = dimensions
@@ -379,8 +540,9 @@ async def test_queue_restart_keeps_waiting_jobs_and_does_not_repeat_interrupted_
     assert library.build_details(second.build_id).stage == "failed"
 
 
+@pytest.mark.parametrize("index_only", [False, True])
 async def test_deleted_sources_cannot_return_through_startup_fallback(
-    tmp_path: Path, monkeypatch: MonkeyPatch
+    tmp_path: Path, monkeypatch: MonkeyPatch, index_only: bool
 ) -> None:
     library = _library(tmp_path, live_enabled=True)
     snapshot = LibrarySnapshot(
@@ -391,7 +553,10 @@ async def test_deleted_sources_cannot_return_through_startup_fallback(
         versions={},
     )
     monkeypatch.setattr(library, "_active", lambda: ActiveIndex(current=snapshot))
-    library._set_deleted("deleted-paper", True)
+    if index_only:
+        library._set_index_removed("deleted-paper", True)
+    else:
+        library._set_deleted("deleted-paper", True)
 
     async def unavailable(active: ActiveIndex, *, persist: bool = False) -> None:
         raise ApplicationServiceError(

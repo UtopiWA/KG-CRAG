@@ -103,6 +103,7 @@ class LibraryService:
         self._catalog_lock = asyncio.Lock()
         self._catalog: tuple[float, object, LibraryOverview] | None = None
         self._catalog_generation = 0
+        self._queue_documents: dict[str, LibraryDocument] = {}
         self._deleted_lock = Lock()
         self._raw_path_cache: tuple[tuple[str, int, int], Path] | None = None
         self._cleanup_task: asyncio.Task[None] | None = None
@@ -156,6 +157,11 @@ class LibraryService:
                             client=client,
                             apply=apply,
                             limit=self.settings.library_snapshot_gc_batch_size,
+                            priority_ids={
+                                job.candidate_snapshot
+                                for job in jobs
+                                if job.stage == "cancelled" and job.candidate_snapshot
+                            },
                         )
                     finally:
                         await client.close()
@@ -210,6 +216,21 @@ class LibraryService:
         if paper_id in self._deleted():
             raise _error(ApplicationErrorCode.NOT_FOUND, "该文献已删除，引用已失效。", 410)
 
+    def _index_removed(self) -> set[str]:
+        path = self.root / "index_deleted.json"
+        return set(json.loads(path.read_bytes())) if path.is_file() else set()
+
+    def check_citation(self, paper_id: str) -> None:
+        self._check_deleted(paper_id)
+        if paper_id in self._index_removed():
+            raise _error(ApplicationErrorCode.NOT_FOUND, "该文献索引已删除，引用已失效。", 410)
+
+    def _set_index_removed(self, paper_id: str, removed: bool) -> None:
+        values = self._index_removed()
+        values.add(paper_id) if removed else values.discard(paper_id)
+        atomic_write(self.root / "index_deleted.json", json.dumps(sorted(values)).encode())
+        self._invalidate_catalog()
+
     def _catalog_key(self) -> object:
         paths = [
             self.root / "active.json",
@@ -233,6 +254,7 @@ class LibraryService:
             if cached and cached[0] > time.monotonic() and cached[1] == key:
                 return cached[2]
             overview = await asyncio.to_thread(self._overview)
+            self._queue_documents = {item.paper_id: item for item in overview.documents}
             # 构建线程在读目录期间推进状态时，不缓存过期结果。
             if self._catalog_key() == key:
                 self._catalog = (
@@ -432,7 +454,9 @@ class LibraryService:
                 return item
         raise _error(ApplicationErrorCode.NOT_FOUND, "文献不存在。", 404)
 
-    async def pdf(self, paper_id: str) -> Path:
+    async def pdf(self, paper_id: str, *, citation: bool = False) -> Path:
+        if citation and paper_id in self._index_removed():
+            raise _error(ApplicationErrorCode.NOT_FOUND, "该文献索引已删除，引用已失效。", 410)
         item = await asyncio.to_thread(self._input, paper_id)
         return item.pdf_path
 
@@ -573,14 +597,14 @@ class LibraryService:
                 await self._load_active(active)
                 return
             except ApplicationServiceError:
-                if self._deleted():
+                if self._deleted() or self._index_removed():
                     # 已删除来源不能因启动降级重新进入基线运行时。
                     await self.application.shutdown()
                     self.application.live_query = None
                     return
                 if active.previous is None:
                     return
-            if not (set(active.previous.versions) & self._deleted()):
+            if not (set(active.previous.versions) & (self._deleted() | self._index_removed())):
                 with suppress(ApplicationServiceError):
                     await self._load_active(
                         ActiveIndex(current=active.previous, previous=active.current), persist=True
@@ -661,6 +685,8 @@ class LibraryService:
             return job
 
     async def _enqueue_build(self, paper_id: str) -> LibraryBuild:
+        if self._changes.locked():
+            raise _error(ApplicationErrorCode.CONFLICT, "索引维护正在收尾，请稍后重试。", 409)
         async with self._changes:
             pending = [job for job in self._jobs() if job.stage not in _TERMINAL]
             same = next(
@@ -673,9 +699,10 @@ class LibraryService:
                 raise _error(ApplicationErrorCode.CONFLICT, "索引维护中，请稍后提交。", 409)
             if len(pending) >= self.settings.library_build_queue_limit:
                 raise _error(ApplicationErrorCode.BUDGET_STOPPED, "索引队列已满，请稍后提交。", 409)
-            raw = await asyncio.to_thread(self._input, paper_id)
-            await asyncio.to_thread(self._space_check, raw.size_bytes)
-            document = await self.document(paper_id)
+            self._check_deleted(paper_id)
+            document = self._queue_documents.get(paper_id) or await self.document(paper_id)
+            if not document.pdf_available:
+                raise _error(ApplicationErrorCode.NOT_FOUND, "找不到 PDF 原文。", 404)
             job = LibraryBuild(
                 build_id=uuid.uuid4().hex,
                 paper_id=paper_id,
@@ -721,6 +748,7 @@ class LibraryService:
                         # 出队才绑定基准，保证后续任务包含前序刚发布的文献。
                         base = await asyncio.to_thread(self._current)
                         raw = await asyncio.to_thread(self._input, current.paper_id)
+                        await asyncio.to_thread(self._space_check, raw.size_bytes)
                         base_id = base.snapshot_id if base else None
                         ready = next(
                             (
@@ -770,18 +798,33 @@ class LibraryService:
                 )
             raise
 
-    async def cancel_queued_build(self, build_id: str) -> LibraryBuild:
+    async def cancel_queued_build(
+        self, build_id: str, *, allow_running: bool = False
+    ) -> LibraryBuild:
         async with self._changes:
             job = self.build_details(build_id)
             if job.stage == "cancelled":
                 return job
+            if (
+                allow_running
+                and job.operation == "build"
+                and job.stage not in _TERMINAL
+                and job.stage != "queued"
+            ):
+                if job.stage == "activating":
+                    raise _error(ApplicationErrorCode.CONFLICT, "索引正在发布，请等待完成。", 409)
+                stopping = job.model_copy(
+                    update={"stop_requested": True, "message": "正在停止，等待当前批次完成…"}
+                )
+                self._write_job(stopping)
+                return stopping
             if job.stage != "queued" or not job.auto_activate:
-                raise _error(ApplicationErrorCode.CONFLICT, "只能取消尚未开始的排队任务。", 409)
+                raise _error(ApplicationErrorCode.CONFLICT, "该任务已经结束或不能停止。", 409)
             cancelled = job.model_copy(update={"stage": "cancelled", "message": "已取消排队。"})
             self._write_job(cancelled)
             return cancelled
 
-    async def delete_document(self, paper_id: str) -> LibraryBuild:
+    async def delete_document(self, paper_id: str, *, index_only: bool = False) -> LibraryBuild:
         async with self._changes:
             if self._build is not None and not self._build.done():
                 raise _error(ApplicationErrorCode.CONFLICT, "已有文献处理任务，请等待完成。", 409)
@@ -803,7 +846,8 @@ class LibraryService:
             job = LibraryBuild(
                 build_id=uuid.uuid4().hex,
                 paper_id=paper_id,
-                operation="delete",
+                title=(await self.document(paper_id)).title,
+                operation="delete_index" if index_only else "delete",
                 stage="queued",
                 created_at=datetime.now(UTC),
                 base_snapshot=base.snapshot_id if base else None,
@@ -817,7 +861,20 @@ class LibraryService:
         def advance(stage: BuildStage) -> None:
             if stage != "ready":
                 self._space_check()
-            self._write_job(job.model_copy(update={"stage": stage}))
+            self._write_job(
+                job.model_copy(
+                    update={
+                        "stage": stage,
+                        "progress_percent": {
+                            "parsing": 3,
+                            "dense": 15,
+                            "sparse": 82,
+                            "validating": 92,
+                            "ready": 100,
+                        }.get(stage, 0),
+                    }
+                )
+            )
 
         try:
             if base and job.paper_id in base.versions:
@@ -844,9 +901,15 @@ class LibraryService:
                     await self._load_active(
                         ActiveIndex(current=candidate, previous=base), persist=True
                     )
-                    self._set_deleted(job.paper_id, True)
+                    if job.operation == "delete_index":
+                        self._set_index_removed(job.paper_id, True)
+                    else:
+                        self._set_deleted(job.paper_id, True)
             else:
-                self._set_deleted(job.paper_id, True)
+                if job.operation == "delete_index":
+                    self._set_index_removed(job.paper_id, True)
+                else:
+                    self._set_deleted(job.paper_id, True)
             advance("ready")
         except asyncio.CancelledError:
             self._write_job(
@@ -882,15 +945,40 @@ class LibraryService:
         progress_lock = Lock()
         active = True
         completed = False
+        self.indexer.candidate = None
+
+        def report(percent: float) -> None:
+            latest = self.build_details(job.build_id)
+            if latest.stop_requested:
+                raise asyncio.CancelledError
+            self._write_job(
+                latest.model_copy(
+                    update={"progress_percent": max(latest.progress_percent, percent)}
+                )
+            )
+
+        self.indexer.progress = report
 
         def advance(next_stage: BuildStage) -> None:
             nonlocal stage
             with progress_lock:
                 if not active:
                     return
-                self._space_check()
+                report(
+                    {"parsing": 3, "dense": 15, "sparse": 82, "validating": 92}.get(next_stage, 0)
+                )
                 stage = next_stage
-                self._write_job(job.model_copy(update={"stage": stage}))
+                latest = self.build_details(job.build_id)
+                self._write_job(
+                    latest.model_copy(
+                        update={
+                            "stage": stage,
+                            "candidate_snapshot": self.indexer.candidate.snapshot_id
+                            if self.indexer.candidate
+                            else latest.candidate_snapshot,
+                        }
+                    )
+                )
 
         try:
             candidate = (
@@ -902,6 +990,7 @@ class LibraryService:
             )
             with progress_lock:
                 active = False
+            report(96)
             if job.configuration_hash != self.indexer.configuration_hash():
                 stage = "validating"
                 raise ValueError("build configuration changed during the run")
@@ -911,11 +1000,19 @@ class LibraryService:
                 stable_json_bytes(candidate),
             )
             finished = job.model_copy(
-                update={"stage": "ready", "candidate_snapshot": candidate.snapshot_id}
+                update={
+                    "stage": "ready",
+                    "candidate_snapshot": candidate.snapshot_id,
+                    "progress_percent": 100,
+                }
             )
             if job.auto_activate:
                 stage = "activating"
-                self._write_job(job.model_copy(update={"stage": stage}))
+                self._write_job(
+                    self.build_details(job.build_id).model_copy(
+                        update={"stage": stage, "progress_percent": 98}
+                    )
+                )
                 async with self._changes:
                     if (
                         self._current() != base
@@ -925,24 +1022,48 @@ class LibraryService:
                     await self._load_active(
                         ActiveIndex(current=candidate, previous=base), persist=True
                     )
+                    self._set_index_removed(job.paper_id, False)
                     self._write_job(finished)
                     completed = True
             else:
                 self._write_job(finished)
                 completed = True
         except asyncio.CancelledError:
+            stopped = self.build_details(job.build_id).stop_requested
             with progress_lock:
                 active = False
                 if not completed:
                     self._write_job(
                         job.model_copy(
                             update={
-                                "stage": "interrupted",
-                                "message": "构建已中断。",
+                                "stage": "cancelled" if stopped else "interrupted",
+                                "candidate_snapshot": self.indexer.candidate.snapshot_id
+                                if self.indexer.candidate
+                                else job.candidate_snapshot,
+                                "message": "已停止，正在回收候选产物。"
+                                if stopped
+                                else "构建已中断。",
                                 "retryable": True,
                             }
                         )
                     )
+            if stopped:
+                await self.cleanup_snapshots(apply=True)
+                latest = self.build_details(job.build_id)
+                pending = bool(
+                    latest.candidate_snapshot
+                    and (self.root / "snapshots" / f"{latest.candidate_snapshot}.json").exists()
+                )
+                self._write_job(
+                    latest.model_copy(
+                        update={
+                            "message": "已停止；候选清理待重试或仍受保护。"
+                            if pending
+                            else "已停止，半成品已清理。"
+                        }
+                    )
+                )
+                return
             raise
         except Exception as exc:
             with progress_lock:
@@ -968,6 +1089,7 @@ class LibraryService:
                 )
             )
         finally:
+            self.indexer.progress = None
             with progress_lock:
                 active = False
             self._cleanup_wakeup.set()
@@ -1061,6 +1183,10 @@ class LibraryService:
             else:
                 raise _error(
                     ApplicationErrorCode.CONFLICT, "候选索引不可启用或已脱离当前基准。", 409
+                )
+            if set(candidate.versions) & self._index_removed():
+                raise _error(
+                    ApplicationErrorCode.CONFLICT, "此索引包含已移除索引的文献，请重新构建。", 409
                 )
             try:
                 await self._load_active(

@@ -70,7 +70,8 @@
       "default": "build",
       "enum": [
         "build",
-        "delete"
+        "delete",
+        "delete_index"
       ],
       "title": "Operation",
       "type": "string"
@@ -78,6 +79,13 @@
     "paper_id": {
       "title": "Paper Id",
       "type": "string"
+    },
+    "progress_percent": {
+      "default": 0,
+      "maximum": 100.0,
+      "minimum": 0.0,
+      "title": "Progress Percent",
+      "type": "number"
     },
     "retryable": {
       "default": false,
@@ -99,6 +107,11 @@
       ],
       "title": "Stage",
       "type": "string"
+    },
+    "stop_requested": {
+      "default": false,
+      "title": "Stop Requested",
+      "type": "boolean"
     },
     "title": {
       "anyOf": [

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -93,6 +94,7 @@ class DenseIndexPipeline:
         *,
         dry_run: bool,
         rebuild: bool = False,
+        progress: Callable[[int, int], None] | None = None,
     ) -> IndexRunManifest:
         started = datetime.now(UTC)
         plan = await self.plan(papers, rebuild=rebuild)
@@ -102,9 +104,14 @@ class DenseIndexPipeline:
         # dry-run 已提前返回，因此集合创建、重建和后续写入只发生在实际运行路径。
         await self.store.ensure_collection(rebuild=rebuild)
         results: list[IndexItemResult] = []
+        total = sum(len(paper.chunks) for paper in papers)
+        processed = 0
         for paper, item_plan in zip(papers, plan.items, strict=True):
+            if progress:
+                progress(processed, total)
             item_started = time.perf_counter()
             if item_plan.status is IndexItemStatus.SKIPPED:
+                processed += len(paper.chunks)
                 results.append(
                     item_plan.model_copy(
                         update={"latency_ms": (time.perf_counter() - item_started) * 1000}
@@ -120,11 +127,27 @@ class DenseIndexPipeline:
                     or existing[chunk.chunk_id].content_hash != chunk.content_hash
                     or existing[chunk.chunk_id].processing_version != chunk.processing_version
                 ]
+
                 # 先完整向量化本篇所有变更 Chunk；失败时不会留下半篇新向量。
-                embedded = await self.embedding.embed(
-                    [chunk.text for chunk in changed], input_type="document"
-                )
+                def batch_progress(
+                    done: int, count: int, offset: int = processed, size: int = len(paper.chunks)
+                ) -> None:
+                    if progress:
+                        progress(offset + int(size * done / max(1, count) * 0.9), total)
+
+                if progress:
+                    embedded = await self.embedding.embed(
+                        [chunk.text for chunk in changed],
+                        input_type="document",
+                        progress=batch_progress,
+                    )
+                else:
+                    embedded = await self.embedding.embed(
+                        [chunk.text for chunk in changed], input_type="document"
+                    )
                 for offset in range(0, len(changed), self.config.indexing.upsert_batch_size):
+                    if progress:
+                        progress(processed + int(len(paper.chunks) * 0.9), total)
                     batch_chunks = changed[offset : offset + self.config.indexing.upsert_batch_size]
                     batch_vectors = embedded.vectors[
                         offset : offset + self.config.indexing.upsert_batch_size
@@ -154,6 +177,9 @@ class DenseIndexPipeline:
                         error=self._safe_error(error),
                     )
                 )
+            processed += len(paper.chunks)
+            if progress:
+                progress(processed, total)
         config_prefix = dense_config_hash(self.config)[:8]
         run_id = f"{started:%Y%m%dT%H%M%SZ}-{config_prefix}-{uuid.uuid4().hex[:8]}"
         relative = Path(self.config.indexing.manifest_root) / run_id / "manifest.json"

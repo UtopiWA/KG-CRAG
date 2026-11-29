@@ -4,7 +4,7 @@ export type Stage = 'queued' | 'parsing' | 'dense' | 'sparse' | 'validating' | '
 
 export const stageLabel: Record<Stage, string> = {
   queued: '等待构建', parsing: '解析 PDF', dense: '构建向量索引', sparse: '构建关键词索引',
-  validating: '校验索引', activating: '正在完成索引', ready: '索引已就绪', failed: '构建失败', interrupted: '构建中断', cancelled: '已取消排队',
+  validating: '校验索引', activating: '正在完成索引', ready: '索引已就绪', failed: '构建失败', interrupted: '构建中断', cancelled: '已停止',
 }
 
 export interface LibraryDocument {
@@ -32,7 +32,10 @@ export interface LibraryPage {
 export interface Build {
   build_id: string
   paper_id: string
-  operation?: 'build' | 'delete'
+  operation?: 'build' | 'delete' | 'delete_index'
+  progress_percent?: number
+  stop_requested?: boolean
+  message?: string | null
   title?: string | null
   stage: Stage
   candidate_snapshot: string | null
@@ -53,8 +56,8 @@ export function getDocument(paperId: string) {
   return apiRequest<LibraryDocument>(`${base}/documents/by-id?${fileQuery(paperId)}`)
 }
 
-export function pdfUrl(paperId: string) {
-  return `${base}/documents/by-id/pdf?${fileQuery(paperId)}`
+export function pdfUrl(paperId: string, citation = false) {
+  return `${base}/documents/by-id/pdf?${fileQuery(paperId)}${citation ? '&citation=true' : ''}`
 }
 
 export interface UploadProgress { phase: 'uploading' | 'validating' | 'completed' | 'failed'; percent: number }
@@ -101,6 +104,10 @@ export function cancelQueuedBuild(buildId: string) {
 
 export function deleteDocument(paperId: string) {
   return apiRequest<Build>(`${base}/documents/by-id?${fileQuery(paperId)}`, { method: 'DELETE' })
+}
+
+export function deleteIndex(paperId: string) {
+  return apiRequest<Build>(`${base}/documents/by-id/index?${fileQuery(paperId)}`, { method: 'DELETE' })
 }
 
 export function activateSnapshot(snapshotId: string) {

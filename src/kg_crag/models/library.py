@@ -57,7 +57,9 @@ class LibraryBuild(StrictModel):
     build_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     paper_id: str
     title: str | None = Field(default=None, max_length=300)
-    operation: Literal["build", "delete"] = "build"
+    operation: Literal["build", "delete", "delete_index"] = "build"
+    progress_percent: float = Field(default=0, ge=0, le=100)
+    stop_requested: bool = False
     stage: BuildStage
     created_at: datetime
     configuration_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")

@@ -173,11 +173,11 @@ watch([page, scale], () => {
 onMounted(async () => {
   document.addEventListener('fullscreenchange', syncFullscreen)
   try {
-    const availability = await fetch('/v1/library/documents/by-id?' + new URLSearchParams({ paper_id: props.target.paperId }))
+    const availability = await fetch('/v1/library/documents/by-id?' + new URLSearchParams({ paper_id: props.target.paperId, citation: String(!!props.target.citation) }))
     if (destroyed) return
     if (availability.status === 410) {
       status.value = ''
-      error.value = '该文献已删除，引用已失效。历史回答仍然保留。'
+      error.value = '文献或其索引已删除，引用已失效。历史回答仍然保留。'
       return
     }
     if (availability.ok) {
@@ -186,7 +186,7 @@ onMounted(async () => {
       document.title = `${item.title} · PDF 阅读`
     }
     documentTask = openPdf({
-      url: pdfUrl(props.target.paperId), isEvalSupported: false, useSystemFonts: true, maxImageSize: 16_777_216,
+      url: pdfUrl(props.target.paperId, props.target.citation), isEvalSupported: false, useSystemFonts: true, maxImageSize: 16_777_216,
     })
     const loaded = await documentTask.promise
     if (destroyed) return

@@ -60,6 +60,8 @@ class LibraryIndexer:
     def __init__(self, workspace: Path, settings: Settings) -> None:
         self.workspace = workspace
         self.settings = settings
+        self.progress: Callable[[float], None] | None = None
+        self.candidate: LibrarySnapshot | None = None
 
     def configuration_hash(self) -> str:
         digest = hashlib.sha256()
@@ -208,6 +210,7 @@ class LibraryIndexer:
             sparse_version=identity.index_version,
             versions={paper.paper_id: paper.processing_version for paper in papers},
         )
+        self.candidate = candidate
         # 写索引前登记归属，异常/超时留下的半成品也能在下次安全回收。
         atomic_write(
             self.workspace / self.settings.library_data_root / "snapshots" / f"{snapshot}.json",
@@ -233,10 +236,19 @@ class LibraryIndexer:
         async with asyncio.timeout(max(0, deadline - time.monotonic())):
             stage("dense")
             store = build_vector_store(dense, self.settings)
+            progress = self.progress
             try:
                 dense_run = await DenseIndexPipeline(
                     dense, embedding, store, workspace_root=self.workspace
-                ).run(papers, dry_run=False)
+                ).run(
+                    papers,
+                    dry_run=False,
+                    progress=(
+                        (lambda done, total: progress(15 + 65 * done / max(1, total)))
+                        if progress
+                        else None
+                    ),
+                )
                 if any(item.status.value == "failed" for item in dense_run.items):
                     raise ValueError("dense candidate contains failed papers")
                 stage("sparse")

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
 import os
 import unicodedata
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -80,26 +82,27 @@ class EmbeddingService:
         *,
         input_type: InputType,
         use_cache: bool = True,
+        progress: Callable[[int, int], None] | None = None,
     ) -> EmbeddingBatchResult:
         if not texts:
             return EmbeddingBatchResult(vectors=[], cache_hits=0, cache_misses=0)
         normalized = [normalize_embedding_text(value) for value in texts]
         keys = [self._key(value, input_type) for value in normalized]
         # 以原始位置作为缺失队列，批量请求后仍能恢复调用方输入顺序。
-        vectors: list[list[float] | None] = [None] * len(texts)
-        missing: list[int] = []
-        for index, key in enumerate(keys):
-            cached = self._read_cache(key) if use_cache else None
-            if cached is None:
-                missing.append(index)
-            else:
-                vectors[index] = cached
+        if progress:
+            progress(0, len(texts))
+        vectors = await asyncio.to_thread(self._read_vectors, keys, use_cache)
+        missing = [index for index, vector in enumerate(vectors) if vector is None]
 
         prefix = self.config.query_prefix if input_type == "query" else self.config.document_prefix
+        if progress:
+            progress(len(texts) - len(missing), len(texts))
         for offset in range(0, len(missing), self.config.batch_size):
             positions = missing[offset : offset + self.config.batch_size]
             batch_texts = [prefix + normalized[index] for index in positions]
             produced = await self.provider.embed(batch_texts)
+            if progress:
+                progress(len(texts) - len(missing) + offset + len(positions), len(texts))
             checked = self._validate_batch(produced, len(positions))
             if use_cache:
                 pairs = [
@@ -120,6 +123,10 @@ class EmbeddingService:
     def _key(self, normalized: str, input_type: InputType) -> str:
         payload = f"{self.namespace}\n{input_type}\n{normalized}".encode()
         return hashlib.sha256(payload).hexdigest()
+
+    def _read_vectors(self, keys: list[str], use_cache: bool) -> list[list[float] | None]:
+        # 大量缓存文件读取放在线程，构建时不阻塞入队、停止和进度接口。
+        return [self._read_cache(key) if use_cache else None for key in keys]
 
     def _cache_path(self, key: str) -> Path:
         return self.cache_root / self.namespace / f"{key}.json"
