@@ -15,7 +15,19 @@ from pydantic import Field, field_validator
 from kg_crag.models.domain import StrictModel
 
 Kind = Literal[
-    "Paper", "Author", "Method", "Model", "Dataset", "Task", "Metric", "Component", "Benchmark"
+    "Paper",
+    "Author",
+    "Method",
+    "Model",
+    "Dataset",
+    "Task",
+    "Metric",
+    "Component",
+    "Benchmark",
+    "Experiment",
+    "Result",
+    "Limitation",
+    "Property",
 ]
 Relation = Literal[
     "PROPOSES",
@@ -49,8 +61,8 @@ class KnowledgeConfig(StrictModel):
     target_tokens: int = Field(default=1_800_000, ge=1000, le=2_000_000)
     max_papers: int = Field(default=50, ge=1, le=50)
     core_papers: int = Field(default=10, ge=0, le=10)
-    regular_windows: int = Field(default=16, ge=1, le=26)
-    core_windows: int = Field(default=26, ge=1, le=32)
+    regular_windows: int = Field(default=10, ge=1, le=26)
+    core_windows: int = Field(default=18, ge=1, le=32)
     max_windows: int = Field(default=1000, ge=1, le=1200)
     window_chars: int = Field(default=3400, ge=500, le=8000)
     max_window_chunks: int = Field(default=3, ge=1, le=5)
@@ -64,6 +76,8 @@ class KnowledgeConfig(StrictModel):
     min_confidence: float = Field(default=0.75, ge=0, le=1)
     max_facts_per_window: int = Field(default=12, ge=1, le=24)
     max_alias_candidates: int = Field(default=30, ge=1, le=100)
+    alias_similarity: float = Field(default=0.7, ge=0, le=1)
+    duplicate_similarity: float = Field(default=0.85, ge=0, le=1)
     ppr_iterations: int = Field(default=30, ge=1, le=100)
     ppr_restart: float = Field(default=0.2, gt=0, lt=1)
     max_query_facts: int = Field(default=5000, ge=1, le=20000)
@@ -102,6 +116,45 @@ class ClaimResponse(StrictModel):
     claims: list[CandidateClaim] = Field(default_factory=list, max_length=24)
 
 
+def parse_claim_response(payload: dict[str, object]) -> ClaimResponse:
+    if "entities" not in payload:
+        return ClaimResponse.model_validate(payload)
+    entities = payload.get("entities")
+    claims = payload.get("claims")
+    if (
+        not isinstance(entities, list)
+        or not isinstance(claims, list)
+        or len(entities) > 48
+        or len(claims) > 24
+    ):
+        raise ValueError("invalid compact graph response")
+    index = {
+        str(item["id"]): {key: value for key, value in item.items() if key != "id"}
+        for item in entities
+        if isinstance(item, dict)
+    }
+    expanded = []
+    for item in claims:
+        if not isinstance(item, dict):
+            raise ValueError("invalid compact claim")
+        # 同一响应中的坏引用不能丢掉其余有效事实；不把自由文本猜成新实体。
+        subject = index.get(str(item.get("s")))
+        target = index.get(str(item.get("o")))
+        if subject is None or target is None:
+            continue
+        expanded.append(
+            {
+                "subject": subject,
+                "object": target,
+                "relation": item["r"],
+                "quote": item["q"],
+                "qualifiers": item.get("c", {}),
+                "confidence": item.get("p", 0),
+            }
+        )
+    return ClaimResponse.model_validate({"claims": expanded})
+
+
 class KnowledgeWindow(StrictModel):
     window_id: str
     paper_id: str
@@ -130,7 +183,11 @@ class PublishedClaim(StrictModel):
 
 def entity_identity(entity: EntityMention, paper_id: str) -> str:
     # 方法/组件先按论文隔离，跨论文合并必须另有可审计依据。
-    scope = paper_id if entity.kind in {"Method", "Component"} else ""
+    scope = (
+        paper_id
+        if entity.kind in {"Method", "Component", "Experiment", "Result", "Limitation", "Property"}
+        else ""
+    )
     return stable_id("entity", entity.kind, normalized(entity.external_id or entity.name), scope)
 
 

@@ -10,7 +10,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from kg_crag.knowledge.models import KnowledgeWindow, PublishedClaim, normalized
+from kg_crag.knowledge.models import (
+    KnowledgeWindow,
+    PublishedClaim,
+    normalized,
+    stable_id,
+)
 
 
 class KnowledgeStore:
@@ -67,6 +72,19 @@ class KnowledgeStore:
                 output INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'reserved',
                 created REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS leases(campaign TEXT PRIMARY KEY,
+                owner TEXT NOT NULL,expires REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS task_producers(campaign TEXT NOT NULL,
+                task TEXT NOT NULL,model TEXT NOT NULL,recipe TEXT NOT NULL,
+                PRIMARY KEY(campaign,task));
+            CREATE TABLE IF NOT EXISTS campaign_revisions(id INTEGER PRIMARY KEY,
+                campaign TEXT NOT NULL,old_manifest TEXT NOT NULL,
+                new_manifest TEXT NOT NULL,reason TEXT NOT NULL,created REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS graph_metadata(key TEXT PRIMARY KEY,value INTEGER NOT NULL);
+            INSERT OR IGNORE INTO graph_metadata VALUES('revision',0);
+            CREATE TABLE IF NOT EXISTS metadata_edges(paper TEXT NOT NULL,
+                subject TEXT NOT NULL,relation TEXT NOT NULL,target TEXT NOT NULL,
+                PRIMARY KEY(paper,subject,relation,target));
             """)
 
     @contextmanager
@@ -106,14 +124,41 @@ class KnowledgeStore:
         with self.connect() as db:
             db.execute("DELETE FROM claims WHERE paper=?", (paper_id,))
             db.execute("DELETE FROM windows WHERE paper=?", (paper_id,))
+            db.execute("DELETE FROM metadata_edges WHERE paper=?", (paper_id,))
             db.execute(
                 "INSERT OR REPLACE INTO papers(id,version,title,metadata) VALUES(?,?,?,?)",
                 (paper_id, version, title, json.dumps(metadata, ensure_ascii=False)),
             )
+            paper_entity = stable_id("entity", "Paper", paper_id)
+            db.execute(
+                "INSERT OR IGNORE INTO entities VALUES(?,?,?,?)",
+                (paper_entity, "Paper", title, "[]"),
+            )
+            for author in metadata.get("authors", []):
+                if not isinstance(author, dict) or not author.get("name"):
+                    continue
+                # 没有可靠作者 ID 时按论文隔离同名作者，不凭姓名推断身份。
+                identifier = stable_id(
+                    "entity",
+                    "Author",
+                    author.get("author_id") or (paper_id, normalized(author["name"])),
+                )
+                db.execute(
+                    "INSERT OR IGNORE INTO entities VALUES(?,?,?,?)",
+                    (identifier, "Author", author["name"], "[]"),
+                )
+                db.execute(
+                    "INSERT INTO metadata_edges VALUES(?,?,?,?)",
+                    (paper_id, paper_entity, "AUTHORED_BY", identifier),
+                )
             for window in windows:
                 db.execute(
                     "INSERT INTO windows VALUES(?,?,?)",
                     (window.window_id, paper_id, window.model_dump_json()),
+                )
+                db.execute(
+                    "INSERT INTO metadata_edges VALUES(?,?,?,?)",
+                    (paper_id, paper_entity, "CONTAINS", window.window_id),
                 )
             for claim in claims:
                 for identifier, entity in (
@@ -141,6 +186,13 @@ class KnowledgeStore:
                         claim.model_dump_json(),
                     ),
                 )
+            db.execute("UPDATE graph_metadata SET value=value+1 WHERE key='revision'")
+
+    def revision(self) -> int:
+        with self.connect() as db:
+            return int(
+                db.execute("SELECT value FROM graph_metadata WHERE key='revision'").fetchone()[0]
+            )
 
     def claims(self, versions: dict[str, str], *, limit: int = 5000) -> list[PublishedClaim]:
         if not 1 <= limit <= 20_000:
@@ -186,6 +238,59 @@ class KnowledgeStore:
             db.execute(
                 "INSERT OR IGNORE INTO tasks(campaign,key,phase,paper) VALUES(?,?,?,?)",
                 (campaign, key, phase, paper),
+            )
+
+    def record_producer(self, campaign: str, task: str, model: str, recipe: str) -> None:
+        with self.connect() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO task_producers VALUES(?,?,?,?)",
+                (campaign, task, model, recipe),
+            )
+
+    def producer(self, campaign: str, task: str) -> tuple[str, str]:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT model,recipe FROM task_producers WHERE campaign=? AND task=?",
+                (campaign, task),
+            ).fetchone()
+        if row is None:
+            raise ValueError("task producer unavailable")
+        return str(row[0]), str(row[1])
+
+    def revise_campaign(self, campaign: str, manifest: dict[str, Any], reason: str) -> None:
+        """显式校准试点方案；保留调用账本及旧任务生产者，禁止重置预算。"""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT manifest FROM campaigns WHERE id=?", (campaign,)).fetchone()
+            if row is None:
+                raise ValueError("campaign not found")
+            old = json.loads(row[0])
+            if old == manifest:
+                return
+            if old["model"] != manifest["model"] or [p["paper_id"] for p in old["papers"]] != [
+                p["paper_id"] for p in manifest["papers"]
+            ]:
+                raise ValueError("campaign revision must preserve corpus and model")
+            if db.execute(
+                "SELECT 1 FROM leases WHERE campaign=? AND expires>?", (campaign, time.time())
+            ).fetchone():
+                raise ValueError("cannot revise a running campaign")
+            db.execute(
+                "INSERT OR IGNORE INTO task_producers "
+                "SELECT campaign,key,?,? FROM tasks WHERE campaign=?",
+                (old["model"], old["recipe"], campaign),
+            )
+            data = json.dumps(manifest, ensure_ascii=False, sort_keys=True)
+            db.execute(
+                "INSERT INTO campaign_revisions(campaign,old_manifest,new_manifest,"
+                "reason,created) VALUES(?,?,?,?,?)",
+                (campaign, row[0], data, reason, time.time()),
+            )
+            db.execute("UPDATE campaigns SET manifest=? WHERE id=?", (data, campaign))
+            db.execute("DELETE FROM tasks WHERE campaign=? AND phase='plan'", (campaign,))
+            db.execute(
+                "UPDATE tasks SET status='pending' WHERE campaign=? AND phase='publication'",
+                (campaign,),
             )
 
     def task(self, campaign: str, key: str) -> dict[str, Any] | None:
@@ -265,11 +370,32 @@ class KnowledgeStore:
         with self.connect() as db:
             db.execute("UPDATE campaigns SET stop=? WHERE id=?", (int(stopped), campaign))
 
+    def lease(self, campaign: str, owner: str, seconds: float) -> None:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT owner,expires FROM leases WHERE campaign=?", (campaign,)
+            ).fetchone()
+            if row and row[0] != owner and row[1] > time.time():
+                raise ValueError("campaign already running")
+            db.execute(
+                "INSERT OR REPLACE INTO leases VALUES(?,?,?)",
+                (campaign, owner, time.time() + seconds),
+            )
+
+    def release(self, campaign: str, owner: str) -> None:
+        with self.connect() as db:
+            db.execute("DELETE FROM leases WHERE campaign=? AND owner=?", (campaign, owner))
+
     def status(self, campaign: str) -> dict[str, Any]:
         with self.connect() as db:
             job = db.execute("SELECT * FROM campaigns WHERE id=?", (campaign,)).fetchone()
             if job is None:
                 raise ValueError("campaign not found")
+            running = db.execute(
+                "SELECT COUNT(*) FROM leases WHERE campaign=? AND expires>?",
+                (campaign, time.time()),
+            ).fetchone()[0]
             counts = {
                 r[0]: r[1]
                 for r in db.execute(
@@ -294,6 +420,7 @@ class KnowledgeStore:
                 )
             ]
         return {
+            "running": bool(running),
             "campaign_id": campaign,
             "limit_tokens": job["limit_tokens"],
             "stop_requested": bool(job["stop"]),

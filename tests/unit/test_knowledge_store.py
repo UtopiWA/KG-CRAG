@@ -14,6 +14,7 @@ from kg_crag.knowledge.models import (
     EntityMention,
     KnowledgeWindow,
     materialize,
+    parse_claim_response,
 )
 from kg_crag.knowledge.store import KnowledgeStore
 
@@ -40,6 +41,33 @@ def source() -> tuple[KnowledgeWindow, ClaimResponse]:
         confidence=0.95,
     )
     return window, ClaimResponse(claims=[item])
+
+
+def test_compact_response_expands_to_strict_source_claim() -> None:
+    window, response = source()
+    item = response.claims[0]
+    payload = {
+        "entities": [
+            {"id": "a", **item.subject.model_dump()},
+            {"id": "b", **item.object.model_dump()},
+        ],
+        "claims": [
+            {
+                "s": "a",
+                "o": "b",
+                "r": item.relation,
+                "q": item.quote,
+                "c": item.qualifiers,
+                "p": item.confidence,
+            }
+        ],
+    }
+    assert parse_claim_response(payload) == response
+    payload["claims"].append({"s": "a", "o": "an undeclared entity", "r": "HAS_LIMITATION"})
+    assert parse_claim_response(payload) == response
+    assert materialize(
+        window, parse_claim_response(payload), model="m", recipe="v", min_confidence=0.75
+    )[0]
 
 
 def test_published_facts_survive_model_change_and_filter_source_versions(tmp_path: Path) -> None:
@@ -121,3 +149,26 @@ def test_actual_usage_releases_unused_reservation_and_tasks_resume(tmp_path: Pat
     assert store.status("run")["tasks"] == {"done": 1}
     with pytest.raises(ValueError):
         store.create_campaign("too-large", {}, 2_000_001)
+
+
+def test_revision_preserves_budget_producer_and_requires_idle_campaign(tmp_path: Path) -> None:
+    store = KnowledgeStore(tmp_path / "graph.sqlite3")
+    original = {"model": "m", "recipe": "old", "papers": [{"paper_id": "p", "windows": 26}]}
+    revised = {"model": "m", "recipe": "new", "papers": [{"paper_id": "p", "windows": 18}]}
+    store.create_campaign("run", original, 1000)
+    store.add_task("run", "w", "extract", "p")
+    call = store.reserve("run", "w", "extract", 500)
+    store.settle(call, 100, 50)
+    store.finish_task("run", "w", result={"claims": []})
+    store.lease("run", "worker", 60)
+    with pytest.raises(ValueError, match="running"):
+        store.revise_campaign("run", revised, "pilot calibration")
+    with pytest.raises(ValueError, match="already running"):
+        store.lease("run", "other", 60)
+    store.release("run", "worker")
+    store.revise_campaign("run", revised, "pilot calibration")
+    assert store.status("run")["accounted_tokens"] == 150
+    assert store.producer("run", "w") == ("m", "old")
+    store.record_producer("run", "w", "m", "new")
+    assert store.producer("run", "w") == ("m", "old")
+    store.create_campaign("run", revised, 1000)

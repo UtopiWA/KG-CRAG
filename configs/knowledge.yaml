@@ -4,8 +4,8 @@ campaign_limit: 2000000
 target_tokens: 1800000
 max_papers: 50
 core_papers: 10
-regular_windows: 16
-core_windows: 26
+regular_windows: 10
+core_windows: 18
 max_windows: 1000
 window_chars: 3400
 max_window_chunks: 3

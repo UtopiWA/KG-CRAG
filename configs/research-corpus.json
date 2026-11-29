@@ -1,0 +1,305 @@
+{
+  "version": "research-corpus-v1",
+  "papers": [
+    {
+      "paper_id": "arxiv:2410.05779",
+      "category": "rag",
+      "core": true,
+      "title": "LightRAG: Simple and Fast Retrieval-Augmented Generation"
+    },
+    {
+      "paper_id": "arxiv:2303.17760",
+      "category": "agent",
+      "core": true,
+      "title": "CAMEL: Communicative Agents for Mind Exploration of Large Language Model Society"
+    },
+    {
+      "paper_id": "arxiv:2308.00352",
+      "category": "agent",
+      "core": true,
+      "title": "MetaGPT: Meta Programming for A Multi-Agent Collaborative Framework"
+    },
+    {
+      "paper_id": "arxiv:2308.03688",
+      "category": "evaluation",
+      "core": true,
+      "title": "AgentBench: Evaluating LLMs as Agents"
+    },
+    {
+      "paper_id": "arxiv:2311.12983",
+      "category": "evaluation",
+      "core": true,
+      "title": "GAIA: a benchmark for General AI Assistants"
+    },
+    {
+      "paper_id": "arxiv:2005.11401",
+      "category": "rag",
+      "core": true,
+      "title": "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks"
+    },
+    {
+      "paper_id": "arxiv:2404.16130",
+      "category": "rag",
+      "core": true,
+      "title": "From Local to Global: A Graph RAG Approach to Query-Focused Summarization"
+    },
+    {
+      "paper_id": "arxiv:2405.14831",
+      "category": "rag",
+      "core": true,
+      "title": "HippoRAG: Neurobiologically Inspired Long-Term Memory for Large Language Models"
+    },
+    {
+      "paper_id": "arxiv:2502.09956",
+      "category": "rag",
+      "core": true,
+      "title": "KGGen: Extracting Knowledge Graphs from Plain Text with Language Models"
+    },
+    {
+      "paper_id": "arxiv:2502.14802",
+      "category": "rag",
+      "core": true,
+      "title": "From RAG to Memory: Non-Parametric Continual Learning for Large Language Models"
+    },
+    {
+      "paper_id": "arxiv:2210.03629",
+      "category": "agent",
+      "core": false,
+      "title": "ReAct: Synergizing Reasoning and Acting in Language Models"
+    },
+    {
+      "paper_id": "arxiv:2302.04761",
+      "category": "agent",
+      "core": false,
+      "title": "Toolformer: Language Models Can Teach Themselves to Use Tools"
+    },
+    {
+      "paper_id": "arxiv:2303.11366",
+      "category": "agent",
+      "core": false,
+      "title": "Reflexion: Language Agents with Verbal Reinforcement Learning"
+    },
+    {
+      "paper_id": "arxiv:2303.17580",
+      "category": "agent",
+      "core": false,
+      "title": "HuggingGPT: Solving AI Tasks with ChatGPT and its Friends in Hugging Face"
+    },
+    {
+      "paper_id": "arxiv:2304.03442",
+      "category": "agent",
+      "core": false,
+      "title": "Generative Agents: Interactive Simulacra of Human Behavior"
+    },
+    {
+      "paper_id": "arxiv:2305.10601",
+      "category": "agent",
+      "core": false,
+      "title": "Tree of Thoughts: Deliberate Problem Solving with Large Language Models"
+    },
+    {
+      "paper_id": "arxiv:2305.16291",
+      "category": "agent",
+      "core": false,
+      "title": "Voyager: An Open-Ended Embodied Agent with Large Language Models"
+    },
+    {
+      "paper_id": "arxiv:2308.08155",
+      "category": "agent",
+      "core": false,
+      "title": "AutoGen: Enabling Next-Gen LLM Applications via Multi-Agent Conversation"
+    },
+    {
+      "paper_id": "arxiv:2310.04406",
+      "category": "agent",
+      "core": false,
+      "title": "Language Agent Tree Search Unifies Reasoning Acting and Planning in Language Models"
+    },
+    {
+      "paper_id": "arxiv:2405.15793",
+      "category": "agent",
+      "core": false,
+      "title": "SWE-agent: Agent-Computer Interfaces Enable Automated Software Engineering"
+    },
+    {
+      "paper_id": "arxiv:2408.00798",
+      "category": "agent",
+      "core": false,
+      "title": "Golden-Retriever: High-Fidelity Agentic Retrieval Augmented Generation for Industrial Knowledge Base"
+    },
+    {
+      "paper_id": "arxiv:2412.05838",
+      "category": "agent",
+      "core": false,
+      "title": "A Collaborative Multi-Agent Approach to Retrieval-Augmented Generation Across Diverse Data"
+    },
+    {
+      "paper_id": "arxiv:2505.20096",
+      "category": "agent",
+      "core": false,
+      "title": "MA-RAG: Multi-Agent Retrieval-Augmented Generation via Collaborative Chain-of-Thought Reasoning"
+    },
+    {
+      "paper_id": "arxiv:2307.13854",
+      "category": "evaluation",
+      "core": false,
+      "title": "WebArena: A Realistic Web Environment for Building Autonomous Agents"
+    },
+    {
+      "paper_id": "arxiv:2307.16789",
+      "category": "evaluation",
+      "core": false,
+      "title": "ToolLLM: Facilitating Large Language Models to Master 16000+ Real-world APIs"
+    },
+    {
+      "paper_id": "arxiv:2310.06770",
+      "category": "evaluation",
+      "core": false,
+      "title": "SWE-bench: Can Language Models Resolve Real-World GitHub Issues?"
+    },
+    {
+      "paper_id": "arxiv:2401.13178",
+      "category": "evaluation",
+      "core": false,
+      "title": "AgentBoard: An Analytical Evaluation Board of Multi-turn LLM Agents"
+    },
+    {
+      "paper_id": "arxiv:2402.13178",
+      "category": "evaluation",
+      "core": false,
+      "title": "Benchmarking Retrieval-Augmented Generation for Medicine"
+    },
+    {
+      "paper_id": "arxiv:2406.12045",
+      "category": "evaluation",
+      "core": false,
+      "title": "tau-bench: A Benchmark for Tool-Agent-User Interaction in Real-World Domains"
+    },
+    {
+      "paper_id": "arxiv:2410.20724",
+      "category": "evaluation",
+      "core": false,
+      "title": "Simple Is Effective: The Roles of Graphs and Large Language Models in Knowledge-Graph-Based Retrieval-Augmented Generation"
+    },
+    {
+      "paper_id": "arxiv:2411.02937",
+      "category": "evaluation",
+      "core": false,
+      "title": "Benchmarking Multimodal Retrieval Augmented Generation with Dynamic VQA Dataset and Self-adaptive Planning Agent"
+    },
+    {
+      "paper_id": "arxiv:2305.06983",
+      "category": "rag",
+      "core": false,
+      "title": "Active Retrieval Augmented Generation"
+    },
+    {
+      "paper_id": "arxiv:2310.11511",
+      "category": "rag",
+      "core": false,
+      "title": "Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection"
+    },
+    {
+      "paper_id": "arxiv:2312.07559",
+      "category": "rag",
+      "core": false,
+      "title": "PaperQA: Retrieval-Augmented Generative Agent for Scientific Research"
+    },
+    {
+      "paper_id": "arxiv:2401.15884",
+      "category": "rag",
+      "core": false,
+      "title": "Corrective Retrieval Augmented Generation"
+    },
+    {
+      "paper_id": "arxiv:2401.18059",
+      "category": "rag",
+      "core": false,
+      "title": "RAPTOR: Recursive Abstractive Processing for Tree-Organized Retrieval"
+    },
+    {
+      "paper_id": "arxiv:2402.03367",
+      "category": "rag",
+      "core": false,
+      "title": "Rag-Fusion: A New Take on Retrieval Augmented Generation"
+    },
+    {
+      "paper_id": "arxiv:2403.14403",
+      "category": "rag",
+      "core": false,
+      "title": "Adaptive-RAG: Learning to Adapt Retrieval-Augmented Large Language Models through Question Complexity"
+    },
+    {
+      "paper_id": "arxiv:2405.16506",
+      "category": "rag",
+      "core": false,
+      "title": "GRAG: Graph Retrieval-Augmented Generation"
+    },
+    {
+      "paper_id": "arxiv:2405.20139",
+      "category": "rag",
+      "core": false,
+      "title": "GNN-RAG: Graph Neural Retrieval for Large Language Model Reasoning"
+    },
+    {
+      "paper_id": "arxiv:2406.13629",
+      "category": "rag",
+      "core": false,
+      "title": "InstructRAG: Instructing Retrieval-Augmented Generation via Self-Synthesized Rationales"
+    },
+    {
+      "paper_id": "arxiv:2407.08223",
+      "category": "rag",
+      "core": false,
+      "title": "Speculative RAG: Enhancing Retrieval Augmented Generation through Drafting"
+    },
+    {
+      "paper_id": "arxiv:2407.10805",
+      "category": "rag",
+      "core": false,
+      "title": "Think-on-Graph 2.0: Deep and Faithful Large Language Model Reasoning with Knowledge-guided Retrieval Augmented Generation"
+    },
+    {
+      "paper_id": "arxiv:2408.04948",
+      "category": "rag",
+      "core": false,
+      "title": "HybridRAG: Integrating Knowledge Graphs and Vector Retrieval Augmented Generation for Efficient Information Extraction"
+    },
+    {
+      "paper_id": "arxiv:2408.07611",
+      "category": "rag",
+      "core": false,
+      "title": "WeKnow-RAG: An Adaptive Approach for Retrieval-Augmented Generation Integrating Web Search and Knowledge Graphs"
+    },
+    {
+      "paper_id": "arxiv:2309.07864",
+      "category": "survey",
+      "core": false,
+      "title": "The Rise and Potential of Large Language Model Based Agents: A Survey"
+    },
+    {
+      "paper_id": "arxiv:2312.10997",
+      "category": "survey",
+      "core": false,
+      "title": "Retrieval-Augmented Generation for Large Language Models: A Survey"
+    },
+    {
+      "paper_id": "arxiv:2408.08921",
+      "category": "survey",
+      "core": false,
+      "title": "Graph Retrieval-Augmented Generation: A Survey"
+    },
+    {
+      "paper_id": "arxiv:2409.10102",
+      "category": "survey",
+      "core": false,
+      "title": "Trustworthiness in Retrieval-Augmented Generation Systems: A Survey"
+    },
+    {
+      "paper_id": "arxiv:2501.09136",
+      "category": "survey",
+      "core": false,
+      "title": "Agentic Retrieval-Augmented Generation: A Survey on Agentic RAG"
+    }
+  ]
+}
