@@ -10,13 +10,18 @@ import pytest
 
 from kg_crag.indexing.processed import ProcessedPaper
 from kg_crag.knowledge.campaign import CampaignPaused, GraphCampaign
-from kg_crag.knowledge.models import KnowledgeConfig
+from kg_crag.knowledge.models import KnowledgeConfig, load_knowledge_config
 from kg_crag.knowledge.store import KnowledgeStore
 from kg_crag.knowledge.windows import select_windows
 from kg_crag.models import Chunk, Paper
 from kg_crag.providers.base import LLMGeneration
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_checked_in_knowledge_configuration_loads() -> None:
+    config = load_knowledge_config(ROOT / "configs/knowledge.yaml")
+    assert "on" in config.query_stop_words and config.campaign_limit == 2_000_000
 
 
 class FixedProvider:

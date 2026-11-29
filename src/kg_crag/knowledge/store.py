@@ -16,6 +16,7 @@ from kg_crag.knowledge.models import (
     normalized,
     stable_id,
 )
+from kg_crag.models import Author
 
 
 class KnowledgeStore:
@@ -118,6 +119,12 @@ class KnowledgeStore:
         windows: list[KnowledgeWindow],
         claims: list[PublishedClaim],
     ) -> None:
+        metadata = dict(metadata)
+        metadata["authors"] = [
+            Author.model_validate(author).model_dump(mode="json")
+            for author in metadata.get("authors", [])
+            if isinstance(author, dict)
+        ]
         indexed = {w.window_id: w for w in windows}
         if any(w.paper_id != paper_id or w.processing_version != version for w in windows):
             raise ValueError("window publication sources do not match")

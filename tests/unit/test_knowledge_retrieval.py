@@ -13,9 +13,10 @@ from kg_crag.models import Chunk, Paper
 
 def test_entity_and_passage_seeds_return_real_bounded_sources(tmp_path: Path) -> None:
     window, response = source()
+    window = window.model_copy(update={"text": window.text + " This is a scientific paper."})
     claims, _ = materialize(window, response, model="old-model", recipe="v2", min_confidence=0.75)
     store = KnowledgeStore(tmp_path / "graph.sqlite3")
-    store.publish("paper", "v1", "Alpha", {}, [window], claims)
+    store.publish("paper", "v1", "Alpha", {"authors": [{"name": "Alice"}]}, [window], claims)
     chunk = Chunk(
         chunk_id="c",
         paper_id="paper",
@@ -36,6 +37,9 @@ def test_entity_and_passage_seeds_return_real_bounded_sources(tmp_path: Path) ->
     assert found[0].metadata["support_quote"] == response.claims[0].quote
     assert tool.retrieve("unrelated", ("c",), top_k=1, max_hops=1)
     assert not tool.retrieve("Alpha-RAG", (), top_k=1, max_hops=2)
+    assert not tool.retrieve("What is Alpha-RAG?", (), top_k=1, max_hops=2)
+    assert tool.retrieve("介绍Alpha", (), top_k=1, max_hops=2)
+    assert tool.retrieve("Alice", (), top_k=1, max_hops=3)[0].content == window.text
     assert not tool.retrieve("unknown", (), top_k=1, max_hops=2)
     assert not ResearchGraphTool(store, [], KnowledgeConfig()).facts
     changed = paper.__class__(

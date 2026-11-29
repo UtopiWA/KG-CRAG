@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from collections import defaultdict, deque
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -20,6 +19,7 @@ from kg_crag.knowledge.models import (
     materialize,
     normalized,
     stable_id,
+    visible_name,
     words,
 )
 from kg_crag.knowledge.store import KnowledgeStore
@@ -73,6 +73,7 @@ class ResearchGraphTool(GraphTool):
                     "max_query_evidence",
                     "max_query_seeds",
                     "query_weights",
+                    "query_stop_words",
                 }
             ),
         )
@@ -131,6 +132,17 @@ class ResearchGraphTool(GraphTool):
             return []
         with self.store.connect() as db:
             merges = {r[0]: r[1] for r in db.execute("SELECT source,target FROM merges")}
+            papers = sorted({fact.paper_id for fact in self.facts})
+            placeholders = ",".join("?" for _ in papers)
+            metadata = list(
+                db.execute(
+                    "SELECT m.paper,m.subject,m.relation,m.target,s.name AS subject_name,"  # noqa: S608 — 仅拼固定占位符
+                    "t.name AS target_name FROM metadata_edges m "
+                    "LEFT JOIN entities s ON s.id=m.subject LEFT JOIN entities t ON t.id=m.target "
+                    "WHERE m.paper IN (" + placeholders + ") ORDER BY m.paper,m.relation LIMIT ?",
+                    (*papers, self.config.max_query_facts),
+                )
+            )
 
         def canonical(identifier: str) -> str:
             visited = set()
@@ -141,7 +153,7 @@ class ResearchGraphTool(GraphTool):
 
         adjacency: dict[str, dict[str, float]] = defaultdict(dict)
         names: dict[str, set[str]] = defaultdict(set)
-        query_words = words(query)
+        query_words = words(query) - {normalized(word) for word in self.config.query_stop_words}
         seeds: dict[str, float] = defaultdict(float)
         endpoints = {}
         selected_seeds = set(seed_chunks[: self.config.max_query_seeds])
@@ -168,12 +180,27 @@ class ResearchGraphTool(GraphTool):
             overlap = len(query_words & words(fact.candidate.quote))
             if overlap:
                 seeds[window] += overlap / max(1, len(query_words)) * weights.lexical_seed
+        valid_windows = {fact.window_id for fact in self.facts}
+        paper_nodes: dict[str, str] = {}
+        for row in metadata:
+            if row["relation"] == "CONTAINS" and row["target"] not in valid_windows:
+                continue
+            left = canonical(row["subject"])
+            right = canonical(row["target"]) if row["relation"] != "CONTAINS" else row["target"]
+            adjacency[left][right] = weights.metadata_edge
+            adjacency[right][left] = weights.metadata_edge
+            paper_nodes[row["paper"]] = left
+            if row["subject_name"]:
+                names[left].add(row["subject_name"])
+            if row["target_name"]:
+                names[right].add(row["target_name"])
+        seed_papers = {self.chunks[key].paper_id for key in selected_seeds if key in self.chunks}
+        for paper_id in seed_papers:
+            if paper_id in paper_nodes:
+                seeds[paper_nodes[paper_id]] += weights.passage_seed
         question = normalized(query)
         for identifier, aliases in names.items():
-            if any(
-                re.search(r"(?<![\w-])" + re.escape(normalized(alias)) + r"(?![\w-])", question)
-                for alias in aliases
-            ):
+            if any(visible_name(alias, question) for alias in aliases):
                 seeds[identifier] += weights.entity_seed
         if not seeds:
             return []

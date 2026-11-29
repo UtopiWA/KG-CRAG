@@ -16,6 +16,7 @@ min_confidence: 0.75
 review_fraction: 0.15
 ppr_iterations: 30
 ppr_restart: 0.2
+query_stop_words: [what, is, are, the, a, an, of, to, in, "on", for, and, or, how, does, do, this, that, which, with, from, about]
 query_weights:
   unverified: 0.8
   window_edge: 0.6

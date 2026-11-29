@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
 
 class StrictModel(BaseModel):
@@ -16,6 +16,14 @@ class StrictModel(BaseModel):
 class Author(StrictModel):
     author_id: str | None = None
     name: str = Field(min_length=1)
+
+    @field_validator("author_id")
+    @classmethod
+    def missing_identifier(cls, value: str | None) -> str | None:
+        # 兼容早期元数据将JSON null字符串化后的产物，不能把所有缺失ID的作者并成一人。
+        if value is None or value.strip().casefold() in {"", "none", "null", "unknown"}:
+            return None
+        return value.strip()
 
 
 class Paper(StrictModel):

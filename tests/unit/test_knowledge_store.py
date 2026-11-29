@@ -225,3 +225,27 @@ def test_support_page_tracks_the_chunk_containing_quote() -> None:
         }
     )
     assert window_page(window, second) == 2
+
+
+def test_null_author_identifiers_do_not_merge_different_people(tmp_path: Path) -> None:
+    from kg_crag.models import Author
+
+    assert Author(name="Alice", author_id="None").author_id is None
+    window, response = source()
+    claims, _ = materialize(window, response, model="m", recipe="r", min_confidence=0.75)
+    store = KnowledgeStore(tmp_path / "graph.sqlite3")
+    store.publish(
+        "paper",
+        "v1",
+        "Alpha",
+        {"authors": [{"name": "Alice", "author_id": "None"}, {"name": "Bob", "author_id": "None"}]},
+        [window],
+        claims,
+    )
+    with store.connect() as db:
+        assert (
+            db.execute(
+                "SELECT COUNT(DISTINCT target) FROM metadata_edges WHERE relation='AUTHORED_BY'"
+            ).fetchone()[0]
+            == 2
+        )

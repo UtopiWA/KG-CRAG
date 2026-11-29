@@ -57,7 +57,7 @@ class GraphCampaign:
         self.recipe = stable_id(
             "recipe",
             "section-first-v2-compact-profile-v1",
-            config.model_dump(exclude={"query_weights"}),
+            config.model_dump(exclude={"query_weights", "query_stop_words"}),
             model,
             [
                 (p.name, p.read_text(encoding="utf-8"))

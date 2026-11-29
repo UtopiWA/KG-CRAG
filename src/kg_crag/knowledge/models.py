@@ -54,7 +54,8 @@ def visible_name(name: str, source: str) -> bool:
 
     needle = folded(name)
     return bool(
-        needle and re.search(r"(?<![\w-])" + re.escape(needle) + r"(?![\w-])", folded(source))
+        needle
+        and re.search(r"(?<![a-z0-9_-])" + re.escape(needle) + r"(?![a-z0-9_-])", folded(source))
     )
 
 
@@ -69,6 +70,7 @@ class GraphQueryWeights(StrictModel):
     lexical_seed: float = Field(default=0.2, gt=0, le=10)
     entity_seed: float = Field(default=2, gt=0, le=10)
     passage_seed: float = Field(default=1, gt=0, le=10)
+    metadata_edge: float = Field(default=0.4, gt=0, le=1)
 
 
 class KnowledgeConfig(StrictModel):
@@ -102,6 +104,33 @@ class KnowledgeConfig(StrictModel):
     max_query_evidence: int = Field(default=12, ge=1, le=30)
     max_query_seeds: int = Field(default=20, ge=1, le=50)
     query_weights: GraphQueryWeights = Field(default_factory=GraphQueryWeights)
+    query_stop_words: list[str] = Field(
+        default_factory=lambda: [
+            "what",
+            "is",
+            "are",
+            "the",
+            "a",
+            "an",
+            "of",
+            "to",
+            "in",
+            "on",
+            "for",
+            "and",
+            "or",
+            "how",
+            "does",
+            "do",
+            "this",
+            "that",
+            "which",
+            "with",
+            "from",
+            "about",
+        ],
+        max_length=200,
+    )
 
     @field_validator("database", "prompt_root")
     @classmethod
