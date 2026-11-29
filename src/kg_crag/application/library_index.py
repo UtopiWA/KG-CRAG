@@ -18,11 +18,12 @@ from kg_crag.application.live import (
 from kg_crag.indexing.pipeline import DenseIndexPipeline
 from kg_crag.indexing.processed import ProcessedPaper, discover_processed
 from kg_crag.indexing.sparse import SparseIndexPipeline
+from kg_crag.ingestion.arxiv import atomic_write
 from kg_crag.ingestion.config import load_ingestion_config
 from kg_crag.ingestion.pdf import PyMuPDFParser
 from kg_crag.ingestion.pipeline import IngestionPipeline
 from kg_crag.ingestion.raw import RawPaperInput
-from kg_crag.ingestion.storage import ArtifactStore
+from kg_crag.ingestion.storage import ArtifactStore, stable_json_bytes
 from kg_crag.models.domain import StrictModel
 from kg_crag.models.library import BuildStage
 from kg_crag.retrieval import load_hybrid_retrieval_config
@@ -200,6 +201,18 @@ class LibraryIndexer:
             return base
         prefix = f"lib_{snapshot[:32]}"
         sparse_root = f"{self.settings.library_data_root}/sparse"
+        candidate = LibrarySnapshot(
+            snapshot_id=snapshot,
+            dense_prefix=prefix,
+            sparse_root=sparse_root,
+            sparse_version=identity.index_version,
+            versions={paper.paper_id: paper.processing_version for paper in papers},
+        )
+        # 写索引前登记归属，异常/超时留下的半成品也能在下次安全回收。
+        atomic_write(
+            self.workspace / self.settings.library_data_root / "snapshots" / f"{snapshot}.json",
+            stable_json_bytes(candidate),
+        )
         dense = config.dense.model_copy(
             update={"collection": config.dense.collection.model_copy(update={"prefix": prefix})}
         )
@@ -239,10 +252,4 @@ class LibraryIndexer:
                 await sparse.ensure_index(identity)
             finally:
                 await store.close()
-        return LibrarySnapshot(
-            snapshot_id=snapshot,
-            dense_prefix=prefix,
-            sparse_root=sparse_root,
-            sparse_version=identity.index_version,
-            versions={paper.paper_id: paper.processing_version for paper in papers},
-        )
+        return candidate

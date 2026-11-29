@@ -60,11 +60,13 @@ class QdrantVectorStore:
         api_key: str | None = None,
         allowed_filters: set[str] | None = None,
         timeout_seconds: int = 30,
+        default_segment_number: int = 2,
         client: object | None = None,
     ) -> None:
         self.identity = identity
         self.collection_version = identity.collection_version
         self.collection_name = identity.collection_name
+        self.default_segment_number = default_segment_number
         self.allowed_filters = allowed_filters or {"paper_id", "section", "processing_version"}
         self._client = cast(
             AsyncQdrantClient,
@@ -88,6 +90,9 @@ class QdrantVectorStore:
                     vectors_config=qm.VectorParams(
                         size=self.identity.dimensions,
                         distance=self._distance(),
+                    ),
+                    optimizers_config=qm.OptimizersConfigDiff(
+                        default_segment_number=self.default_segment_number
                     ),
                 )
                 for field in ("record_type", "paper_id", "section", "processing_version"):

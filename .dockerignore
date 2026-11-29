@@ -5,6 +5,7 @@ __pycache__
 *.pyc
 .pytest_cache
 .mypy_cache
+.cache
 .ruff_cache
 data/raw
 data/interim

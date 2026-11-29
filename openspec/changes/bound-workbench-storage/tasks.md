@@ -1,0 +1,5 @@
+- [x] 1. 核对存储、配置和失败路径，先写 guidebook 与 change。
+- [x] 2. 候选归属登记、保护计划、自动安全回收及维护 dry-run。
+- [x] 3. Qdrant 分段配置、Docker 依赖层及开发缓存规范。
+- [x] 4. 清理确认无用产物，检查 D 盘外部相关占用；容器均停止，已核对运行状态，未执行在线健康验收。
+- [x] 5. 完整回归（500 passed / 6 skipped，Ruff/Mypy/Schema/Compose/OpenSpec）、文档/学习更新与本地提交；不 push、不归档。

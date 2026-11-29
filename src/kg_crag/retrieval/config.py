@@ -46,6 +46,7 @@ class VectorCollectionConfig(StrictModel):
     prefix: str = Field(pattern=r"^[a-z][a-z0-9_]{1,47}$")
     schema_version: str = Field(min_length=1)
     distance: Literal["cosine", "dot", "euclid"] = "cosine"
+    default_segment_number: int = Field(default=2, ge=1, le=16)
     allowed_filters: list[Literal["paper_id", "section", "processing_version"]] = Field(
         default_factory=_default_allowed_filters
     )

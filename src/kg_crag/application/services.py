@@ -745,6 +745,7 @@ class DefaultApplicationService:
         self.ingestion = ingestion
         self.live_query = live_query
         self._previous_live_query: LiveQueryService | None = None
+        self.active_queries = 0
 
     def replace_live_query(self, prepared: LiveQueryService) -> None:
         """让新请求进入已验证运行时，保留旧适配器的 Trace。"""
@@ -774,7 +775,11 @@ class DefaultApplicationService:
                 status_code=503,
                 retryable=True,
             )
-        result = await self.live_query.query(request, request_id=request_id)
+        self.active_queries += 1
+        try:
+            result = await self.live_query.query(request, request_id=request_id)
+        finally:
+            self.active_queries -= 1
         titles: dict[str, str] = {}
         unresolved = {
             citation.paper_id

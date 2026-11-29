@@ -12,6 +12,7 @@ from pydantic import Field
 
 from kg_crag.api.origin import require_same_origin
 from kg_crag.application.library import LibraryService
+from kg_crag.application.library_cleanup import CleanupReport
 from kg_crag.application.services import ApplicationServiceError
 from kg_crag.application.tables import locate_pdf_quote, read_page_tables
 from kg_crag.ingestion.pdf_layout import table_text
@@ -39,6 +40,11 @@ class QuoteLocation(StrictModel):
 def create_library_router(library: LibraryService) -> APIRouter:
     router = APIRouter(prefix="/v1/library", tags=["PDF 文献库"])
     table_lock = asyncio.Lock()
+
+    @router.post("/maintenance/cleanup")
+    async def cleanup(request: Request, apply: bool = False) -> CleanupReport:
+        require_same_origin(request)
+        return await library.cleanup_snapshots(apply=apply)
 
     @router.get("/documents")
     async def documents(

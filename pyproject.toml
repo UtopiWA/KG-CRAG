@@ -41,6 +41,9 @@ kg-crag-api = "kg_crag.api.app:run"
 packages = ["src/kg_crag"]
 
 [tool.pytest.ini_options]
+cache_dir = ".cache/pytest"
+tmp_path_retention_count = 1
+tmp_path_retention_policy = "failed"
 addopts = "-q --strict-markers --disable-warnings"
 testpaths = ["tests"]
 asyncio_mode = "auto"
@@ -50,6 +53,7 @@ markers = [
 ]
 
 [tool.ruff]
+cache-dir = ".cache/ruff"
 target-version = "py311"
 line-length = 100
 src = ["src", "scripts", "tests"]
@@ -63,6 +67,7 @@ allowed-confusables = ["，", "；"]
 "scripts/*.py" = ["T201"]
 
 [tool.mypy]
+cache_dir = ".cache/mypy"
 python_version = "3.11"
 strict = true
 files = ["src", "scripts"]

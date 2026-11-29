@@ -15,6 +15,7 @@ vector_collection:
   prefix: kg_crag_dense
   schema_version: v1
   distance: cosine
+  default_segment_number: 2
   allowed_filters:
     - paper_id
     - section

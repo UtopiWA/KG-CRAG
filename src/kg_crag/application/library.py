@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -19,7 +20,9 @@ from threading import Lock
 
 import pymupdf
 from pydantic import Field
+from qdrant_client import AsyncQdrantClient
 
+from kg_crag.application.library_cleanup import CleanupReport, collect_snapshots
 from kg_crag.application.library_index import LibraryIndexer, LibrarySnapshot
 from kg_crag.application.live import build_live_query_service
 from kg_crag.application.search import search_terms, search_text
@@ -45,6 +48,7 @@ from kg_crag.settings import Settings
 _TERMINAL = frozenset({"ready", "failed", "interrupted", "cancelled"})
 _PDF_LIMIT = 50 * 1024 * 1024
 _PAGE_LIMIT = 500
+_LOGGER = logging.getLogger(__name__)
 
 
 class UploadRecord(StrictModel):
@@ -101,6 +105,79 @@ class LibraryService:
         self._catalog_generation = 0
         self._deleted_lock = Lock()
         self._raw_path_cache: tuple[tuple[str, int, int], Path] | None = None
+        self._cleanup_task: asyncio.Task[None] | None = None
+        self._cleanup_wakeup = asyncio.Event()
+
+    async def cleanup_snapshots(self, *, apply: bool = False) -> CleanupReport:
+        try:
+            return await self._collect_snapshots(apply=apply)
+        except Exception:
+            return CleanupReport(errors=["index cleanup unavailable; retry later"])
+
+    async def _collect_snapshots(self, *, apply: bool) -> CleanupReport:
+        async with self._changes:
+            jobs = self._jobs()
+            # 整体延后，避免回收旧运行时和未登记完毕的构建产物。
+            if self.application.active_queries or any(
+                job.stage not in _TERMINAL and job.stage != "queued" for job in jobs
+            ):
+                return CleanupReport(deferred=True)
+            active = self._active()
+            current = active.current if active else self.indexer.baseline()
+            protected = [item for item in (current, active.previous if active else None) if item]
+            protected_ids = {item.snapshot_id for item in protected}
+            config_hash = self.indexer.configuration_hash()
+            for job in jobs:
+                eligible = (
+                    job.stage == "ready"
+                    and job.base_snapshot == (current.snapshot_id if current else None)
+                    and job.configuration_hash == config_hash
+                )
+                if job.stage not in _TERMINAL or eligible:
+                    protected_ids.update(
+                        item for item in (job.base_snapshot, job.candidate_snapshot) if item
+                    )
+            for key in protected_ids - {item.snapshot_id for item in protected}:
+                path = self.root / "snapshots" / f"{key}.json"
+                if path.is_file():
+                    protected.append(LibrarySnapshot.model_validate_json(path.read_bytes()))
+            try:
+                async with asyncio.timeout(45):
+                    client = AsyncQdrantClient(
+                        url=self.settings.qdrant_url,
+                        api_key=self.settings.qdrant_api_key,
+                        timeout=10,
+                    )
+                    try:
+                        return await collect_snapshots(
+                            self.workspace,
+                            self.root,
+                            protected,
+                            client=client,
+                            apply=apply,
+                            limit=self.settings.library_snapshot_gc_batch_size,
+                        )
+                    finally:
+                        await client.close()
+            except Exception:
+                return CleanupReport(errors=["index cleanup unavailable; retry later"])
+
+    async def _cleanup_loop(self) -> None:
+        while not self._closing:
+            self._cleanup_wakeup.clear()
+            try:
+                report = await self.cleanup_snapshots(apply=True)
+                if report.errors:
+                    _LOGGER.warning("Index cleanup deferred after %s errors", len(report.errors))
+            except (OSError, ValueError, KGCRAGError):
+                _LOGGER.warning("Index cleanup metadata unavailable; retry later")
+            try:
+                await asyncio.wait_for(
+                    self._cleanup_wakeup.wait(),
+                    timeout=self.settings.library_snapshot_gc_interval_seconds,
+                )
+            except TimeoutError:
+                pass
 
     def _invalidate_catalog(self) -> None:
         self._catalog_generation += 1
@@ -486,6 +563,8 @@ class LibraryService:
             await self._catalog_overview()
         await self._restore_active()
         self._ensure_worker()
+        if self.settings.library_snapshot_gc_enabled and self.settings.enable_live_query:
+            self._cleanup_task = asyncio.create_task(self._cleanup_loop())
 
     async def _restore_active(self) -> None:
         active = self._active()
@@ -509,6 +588,10 @@ class LibraryService:
 
     async def shutdown(self) -> None:
         self._closing = True
+        if self._cleanup_task is not None:
+            self._cleanup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._cleanup_task
         if self._build is not None and not self._build.done():
             self._build.cancel()
             with suppress(asyncio.CancelledError):
@@ -671,6 +754,9 @@ class LibraryService:
                         )
                         continue
                 await self._run_job(current, raw, base)
+                # 队列长时也在两篇之间回收，避免整条队列结束前累积所有副本。
+                if self.settings.library_snapshot_gc_enabled:
+                    await self.cleanup_snapshots(apply=True)
         except asyncio.CancelledError:
             if current and self.build_details(current.build_id).stage not in _TERMINAL:
                 self._write_job(
@@ -783,6 +869,8 @@ class LibraryService:
                     }
                 )
             )
+        finally:
+            self._cleanup_wakeup.set()
 
     async def _run_job(
         self,
@@ -882,6 +970,7 @@ class LibraryService:
         finally:
             with progress_lock:
                 active = False
+            self._cleanup_wakeup.set()
 
     async def _load_active(self, active: ActiveIndex, *, persist: bool = False) -> None:
         if set(active.current.versions) & self._deleted():
@@ -893,6 +982,7 @@ class LibraryService:
         if persist:
             atomic_write(self.root / "active.json", stable_json_bytes(active))
             self._invalidate_catalog()
+            self._cleanup_wakeup.set()
         self.application.replace_live_query(candidate)
 
     async def resolve_existing_papers(self, paper_ids: Sequence[str]) -> tuple[RawPaperInput, ...]:

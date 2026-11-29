@@ -63,6 +63,7 @@ def _library(tmp_path: Path, *, live_enabled: bool = False) -> LibraryService:
         enable_live_query=live_enabled,
         live_enable_reranker=False,
         llm_provider="mock",
+        library_snapshot_gc_enabled=False,
         replay_fixture_path="src/kg_crag/application/replay_cases.json",
     )
     application = build_default_application_service(settings)

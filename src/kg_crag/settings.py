@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     library_storage_limit_bytes: int = Field(default=4_294_967_296, gt=0, le=4_294_967_296)
     library_build_timeout_seconds: int = Field(default=1800, gt=0, le=3600)
     library_build_queue_limit: int = Field(default=200, ge=1, le=200)
+    library_snapshot_gc_enabled: bool = True
+    library_snapshot_gc_interval_seconds: int = Field(default=300, ge=10, le=3600)
+    library_snapshot_gc_batch_size: int = Field(default=4, ge=1, le=20)
     conversation_max_sessions: int = Field(default=30, ge=1, le=50)
     conversation_max_turns: int = Field(default=200, ge=1, le=300)
     conversation_context_turns: int = Field(default=3, ge=1, le=5)

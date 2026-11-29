@@ -8,10 +8,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY pyproject.toml README.md ./
+RUN python -c "import subprocess, sys, tomllib; p = tomllib.load(open('pyproject.toml', 'rb')); subprocess.check_call([sys.executable, '-m', 'pip', 'install', *p['project']['dependencies']])"
 COPY src ./src
 COPY configs ./configs
 COPY prompts ./prompts
-RUN python -m pip install .
+RUN python -m pip install --no-deps .
 
 RUN useradd --create-home --uid 10001 appuser
 USER appuser

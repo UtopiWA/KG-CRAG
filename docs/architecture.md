@@ -34,6 +34,9 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 | `data/workbench/` | 上传原文、任务、活动与候选快照、本地会话数据库 |
 | `data/evaluation/` | 冻结标注与最小 fixture；`results/` 保存本地报告和正式运行锁 |
 | `.docker-data/` | 默认数据库卷与日志 |
+| `.cache/` | 固定位置的开发检查缓存，可在检查结束后删除 |
+
+`application/library_cleanup.py` 只回收有归属清单的过期工作台索引；`LibraryService` 复用索引变更锁并保护当前、回退、候选及在途问答。`LibraryIndexer` 在构建前登记归属，后台周期与队列间隙处理失败残留。`scripts/cleanup_library_storage.py` 经维护 API 预览/执行同一回收，详见[存储保留](storage_lifecycle.md)。
 
 新增重要入口或变更模块职责时，同步更新此索引。
 
