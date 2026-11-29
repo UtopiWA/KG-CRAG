@@ -291,11 +291,11 @@ onBeforeUnmount(() => {
       <p v-if="!processing" class="muted">当前没有待处理的索引任务。</p>
       <div v-if="inProgress && build?.stage !== 'queued'" class="queue-active">
         <div class="queue-active-heading"><strong>{{ build?.title || '当前文献' }}</strong><button v-if="!build?.operation || build.operation === 'build'" type="button" class="danger-button" :disabled="busy || build?.stop_requested || build?.stage === 'activating'" @click="cancelWaiting(build!)">{{ build?.stop_requested ? '正在停止…' : '停止处理' }}</button></div>
-        <p>{{ build?.stop_requested ? '等待当前解析或模型批次完成后停止' : stageLabel[build!.stage] }} · 估算 {{ Math.round(build?.progress_percent ?? 0) }}%</p>
+        <p>{{ build?.stop_requested ? '等待当前解析或模型批次完成后停止' : stageLabel[build!.stage] }} · {{ Math.round(build?.progress_percent ?? 0) }}%</p>
         <progress :value="build?.progress_percent ?? 0" max="100" aria-label="文献处理进度"></progress>
       </div>
       <ol v-if="queued.length">
-        <li v-for="(task, index) in queued" :key="task.build_id"><span>{{ index + 1 }}. {{ task.title || '文献' }} · 等待处理</span><button type="button" class="secondary-button" :disabled="busy" @click="cancelWaiting(task)">取消排队</button></li>
+        <li v-for="(task, index) in queued" :key="task.build_id"><span>{{ index + 1 }}. {{ task.title || '文献' }}</span><button type="button" class="secondary-button" :disabled="busy" @click="cancelWaiting(task)">取消排队</button></li>
       </ol>
       <span v-if="progressError">{{ progressError }}</span>
       </div>
@@ -333,13 +333,14 @@ onBeforeUnmount(() => {
           <h3>{{ selected.title }}</h3>
           <p class="muted">{{ selected.page_count ? `${selected.page_count} 页 · ` : '' }}{{ membership(selected) }}</p>
           <div class="document-actions">
+            <div class="document-primary-actions">
             <a v-if="selected.pdf_available" class="secondary-button" :href="readerHref({ paperId: selected.paper_id })"
-              target="_blank" rel="noopener noreferrer"><BookOpenText :size="16" /> 在新标签页打开 PDF</a>
+              target="_blank" rel="noopener noreferrer"><BookOpenText :size="16" /> 打开PDF</a>
             <button v-if="page?.build_enabled" type="button" class="primary-button" :disabled="busy || !!selectedPending || !selected.pdf_available || build?.operation === 'delete' && !!inProgress"
-              @click="startBuild">{{ selectedPending ? '已加入处理队列' : processing ? '加入索引队列' : selected.indexed ? '重新构建索引' : '构建索引' }}</button>
-            <button type="button" class="danger-button" :disabled="busy || !selected.indexed" :title="selected.indexed ? '仅移除索引，保留 PDF' : '该文献尚无索引'" @click="removeSelected(true)"><Trash2 :size="16" /> 删除索引</button>
+              @click="startBuild">{{ selectedPending ? '已在队列' : processing ? '加入索引队列' : selected.indexed ? '重新构建索引' : '构建索引' }}</button>
+            </div>
+            <button v-if="selected.indexed" type="button" class="danger-button" :disabled="busy" title="仅移除索引，保留 PDF" @click="removeSelected(true)"><Trash2 :size="16" /> 删除索引</button>
             <button type="button" class="danger-button" :disabled="busy" @click="removeSelected(false)"><Trash2 :size="16" /> 删除文献</button>
-            <p v-if="!selected.indexed" class="muted">未入索引，无需删除索引。</p>
           </div>
           <p v-if="!selected.pdf_available" class="muted">此文献没有可读取的本地原文。</p>
           <div v-if="build && !inProgress && build.paper_id === selected.paper_id" class="build-state" role="status">
