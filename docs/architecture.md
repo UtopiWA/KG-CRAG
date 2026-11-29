@@ -18,6 +18,7 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 | 公共契约 | `models/` 定义严格模型，`docs/schemas/` 保存 JSON Schema。 |
 | 摄取与索引 | `ingestion/` 获取、解析、清洗和切分论文，`pdf_layout.py` 处理表格与图注；`indexing/` 校验已发布 Chunk，规划和构建索引。工作台支持持久化队列逐篇构建及本地批处理。 |
 | 检索与存储 | `retrieval/` 实现 Dense、BM25、融合、重排及图检索；`vector_store/`、`sparse_store/`、`graph_store/` 隔离后端。 |
+| 科研图 V2 | `knowledge/` 持久化带限定论断、原文窗口、来源版本与调用账本；独立 SQLite 配置见 `configs/knowledge.yaml`。按四阶段接续旧图，进度和运行边界见 [V2 说明](knowledge_graph_v2.md)。 |
 | 证据充分性与 Agent | `correction/` 定义 facet、覆盖、动作和预算；`workflow/` 使用固定状态图及结构化条件边。 |
 | 回答、图和外部证据 | `generation/`、`answering/` 管理上下文、回答与引用；`graph/` 管理事实及来源；`web/` 管理受控 Web Evidence。 |
 | 模型与配置 | `providers/` 隔离真实模型与替身；`configs/`、`prompts/` 保存版本化配置与模板；`settings.py` 读取本地环境。 |

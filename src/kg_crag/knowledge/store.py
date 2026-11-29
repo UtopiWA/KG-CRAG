@@ -1,0 +1,307 @@
+"""SQLite 科研图和有界、可恢复的调用账本。"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from kg_crag.knowledge.models import KnowledgeWindow, PublishedClaim, normalized
+
+
+class KnowledgeStore:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connect() as db:
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS papers(id TEXT PRIMARY KEY,
+                version TEXT NOT NULL,
+                title TEXT NOT NULL,
+                metadata TEXT NOT NULL,
+                profile TEXT NOT NULL DEFAULT '{}');
+            CREATE TABLE IF NOT EXISTS windows(id TEXT PRIMARY KEY,
+                paper TEXT NOT NULL,
+                payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS entities(id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                aliases TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS claims(id TEXT PRIMARY KEY,
+                paper TEXT NOT NULL,
+                version TEXT NOT NULL,
+                window TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                object TEXT NOT NULL,
+                payload TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS claim_paper ON claims(paper,version);
+            CREATE INDEX IF NOT EXISTS claim_subject ON claims(subject);
+            CREATE INDEX IF NOT EXISTS claim_object ON claims(object);
+            CREATE TABLE IF NOT EXISTS merges(source TEXT PRIMARY KEY,
+                target TEXT NOT NULL,
+                basis TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS campaigns(id TEXT PRIMARY KEY,
+                manifest TEXT NOT NULL,
+                limit_tokens INTEGER NOT NULL,
+                stop INTEGER NOT NULL DEFAULT 0,
+                created REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS tasks(campaign TEXT NOT NULL,
+                key TEXT NOT NULL,
+                phase TEXT NOT NULL,
+                paper TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                result TEXT,
+                error TEXT,
+                PRIMARY KEY(campaign,
+                key));
+            CREATE TABLE IF NOT EXISTS calls(id INTEGER PRIMARY KEY,
+                campaign TEXT NOT NULL,
+                task TEXT NOT NULL,
+                phase TEXT NOT NULL,
+                reserved INTEGER NOT NULL,
+                input INTEGER NOT NULL DEFAULT 0,
+                output INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'reserved',
+                created REAL NOT NULL);
+            """)
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        db = sqlite3.connect(self.path, timeout=15)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def publish(
+        self,
+        paper_id: str,
+        version: str,
+        title: str,
+        metadata: dict[str, Any],
+        windows: list[KnowledgeWindow],
+        claims: list[PublishedClaim],
+    ) -> None:
+        indexed = {w.window_id: w for w in windows}
+        if any(w.paper_id != paper_id or w.processing_version != version for w in windows):
+            raise ValueError("window publication sources do not match")
+        if any(
+            c.paper_id != paper_id or c.processing_version != version or c.window_id not in indexed
+            for c in claims
+        ):
+            raise ValueError("publication sources do not match")
+        if any(
+            normalized(c.candidate.quote) not in normalized(indexed[c.window_id].text)
+            or not set(c.chunk_ids).issubset(indexed[c.window_id].chunk_ids)
+            for c in claims
+        ):
+            raise ValueError("claim support does not match its source window")
+        with self.connect() as db:
+            db.execute("DELETE FROM claims WHERE paper=?", (paper_id,))
+            db.execute("DELETE FROM windows WHERE paper=?", (paper_id,))
+            db.execute(
+                "INSERT OR REPLACE INTO papers(id,version,title,metadata) VALUES(?,?,?,?)",
+                (paper_id, version, title, json.dumps(metadata, ensure_ascii=False)),
+            )
+            for window in windows:
+                db.execute(
+                    "INSERT INTO windows VALUES(?,?,?)",
+                    (window.window_id, paper_id, window.model_dump_json()),
+                )
+            for claim in claims:
+                for identifier, entity in (
+                    (claim.subject_id, claim.candidate.subject),
+                    (claim.object_id, claim.candidate.object),
+                ):
+                    db.execute(
+                        "INSERT OR IGNORE INTO entities VALUES(?,?,?,?)",
+                        (
+                            identifier,
+                            entity.kind,
+                            entity.name,
+                            json.dumps(entity.aliases, ensure_ascii=False),
+                        ),
+                    )
+                db.execute(
+                    "INSERT OR REPLACE INTO claims VALUES(?,?,?,?,?,?,?)",
+                    (
+                        claim.claim_id,
+                        paper_id,
+                        version,
+                        claim.window_id,
+                        claim.subject_id,
+                        claim.object_id,
+                        claim.model_dump_json(),
+                    ),
+                )
+
+    def claims(self, versions: dict[str, str], *, limit: int = 5000) -> list[PublishedClaim]:
+        if not 1 <= limit <= 20_000:
+            raise ValueError("fact candidate limit outside bounds")
+        if not versions:
+            return []
+        with self.connect() as db:
+            conditions = " OR ".join("(paper=? AND version=?)" for _ in versions)
+            parameters = [value for pair in versions.items() for value in pair]
+            rows = db.execute(
+                "SELECT payload FROM claims WHERE " + conditions + " ORDER BY id LIMIT ?",  # noqa: S608 — 固定占位符，数据参数化
+                (*parameters, limit),
+            ).fetchall()
+        return [
+            c
+            for row in rows
+            if versions.get((c := PublishedClaim.model_validate_json(row[0])).paper_id)
+            == c.processing_version
+        ]
+
+    def window(self, window_id: str) -> KnowledgeWindow | None:
+        with self.connect() as db:
+            row = db.execute("SELECT payload FROM windows WHERE id=?", (window_id,)).fetchone()
+        return KnowledgeWindow.model_validate_json(row[0]) if row else None
+
+    def create_campaign(self, identifier: str, manifest: dict[str, Any], limit: int) -> None:
+        if not 1000 <= limit <= 2_000_000:
+            raise ValueError("campaign budget outside approved bounds")
+        data = json.dumps(manifest, ensure_ascii=False, sort_keys=True)
+        with self.connect() as db:
+            existing = db.execute(
+                "SELECT manifest,limit_tokens FROM campaigns WHERE id=?", (identifier,)
+            ).fetchone()
+            if existing and (existing[0] != data or existing[1] != limit):
+                raise ValueError("campaign manifest is immutable")
+            db.execute(
+                "INSERT OR IGNORE INTO campaigns(id,manifest,limit_tokens,created) VALUES(?,?,?,?)",
+                (identifier, data, limit, time.time()),
+            )
+
+    def add_task(self, campaign: str, key: str, phase: str, paper: str) -> None:
+        with self.connect() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO tasks(campaign,key,phase,paper) VALUES(?,?,?,?)",
+                (campaign, key, phase, paper),
+            )
+
+    def task(self, campaign: str, key: str) -> dict[str, Any] | None:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT * FROM tasks WHERE campaign=? AND key=?", (campaign, key)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def finish_task(
+        self,
+        campaign: str,
+        key: str,
+        *,
+        result: dict[str, Any] | None = None,
+        error: str | None = None,
+    ) -> None:
+        with self.connect() as db:
+            db.execute(
+                "UPDATE tasks SET status=?,result=?,error=? WHERE campaign=? AND key=?",
+                (
+                    "failed" if error else "done",
+                    json.dumps(result, ensure_ascii=False),
+                    error,
+                    campaign,
+                    key,
+                ),
+            )
+
+    def reserve(self, campaign: str, key: str, phase: str, tokens: int) -> int:
+        if tokens <= 0:
+            raise ValueError("reservation must be positive")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            job = db.execute(
+                "SELECT limit_tokens,stop FROM campaigns WHERE id=?", (campaign,)
+            ).fetchone()
+            if job is None or job[1]:
+                raise ValueError("campaign missing or stopped")
+            used = db.execute(
+                "SELECT COALESCE(SUM(CASE WHEN status='actual' "
+                "THEN input+output ELSE reserved END),0) "
+                "FROM calls WHERE campaign=?",
+                (campaign,),
+            ).fetchone()[0]
+            if used + tokens > job[0]:
+                raise ValueError("campaign token budget exhausted")
+            cursor = db.execute(
+                "INSERT INTO calls(campaign,task,phase,reserved,created) VALUES(?,?,?,?,?)",
+                (campaign, key, phase, tokens, time.time()),
+            )
+            if cursor.lastrowid is None:
+                raise ValueError("reservation unavailable")
+            return cursor.lastrowid
+
+    def settle(self, call: int, input_tokens: int | None, output_tokens: int | None) -> None:
+        if (
+            input_tokens is not None
+            and output_tokens is not None
+            and min(input_tokens, output_tokens) < 0
+        ):
+            raise ValueError("negative usage")
+        with self.connect() as db:
+            db.execute(
+                "UPDATE calls SET input=?,output=?,status=? WHERE id=? AND status='reserved'",
+                (
+                    input_tokens or 0,
+                    output_tokens or 0,
+                    "actual"
+                    if input_tokens is not None and output_tokens is not None
+                    else "uncertain",
+                    call,
+                ),
+            )
+
+    def stop(self, campaign: str, stopped: bool = True) -> None:
+        with self.connect() as db:
+            db.execute("UPDATE campaigns SET stop=? WHERE id=?", (int(stopped), campaign))
+
+    def status(self, campaign: str) -> dict[str, Any]:
+        with self.connect() as db:
+            job = db.execute("SELECT * FROM campaigns WHERE id=?", (campaign,)).fetchone()
+            if job is None:
+                raise ValueError("campaign not found")
+            counts = {
+                r[0]: r[1]
+                for r in db.execute(
+                    "SELECT status,COUNT(*) FROM tasks WHERE campaign=? GROUP BY status",
+                    (campaign,),
+                )
+            }
+            totals = db.execute(
+                "SELECT COUNT(*),COALESCE(SUM(input),0),COALESCE(SUM(output),0),"
+                "COALESCE(SUM(CASE WHEN status='actual' THEN input+output "
+                "ELSE reserved END),0) "
+                "FROM calls WHERE campaign=?",
+                (campaign,),
+            ).fetchone()
+            phases = [
+                dict(r)
+                for r in db.execute(
+                    "SELECT phase,COUNT(*) AS calls,SUM(CASE WHEN status='actual' "
+                    "THEN input+output ELSE reserved END) AS tokens "
+                    "FROM calls WHERE campaign=? GROUP BY phase",
+                    (campaign,),
+                )
+            ]
+        return {
+            "campaign_id": campaign,
+            "limit_tokens": job["limit_tokens"],
+            "stop_requested": bool(job["stop"]),
+            "tasks": counts,
+            "calls": totals[0],
+            "input_tokens": totals[1],
+            "output_tokens": totals[2],
+            "accounted_tokens": totals[3],
+            "remaining_tokens": max(0, job["limit_tokens"] - totals[3]),
+            "phases": phases,
+        }

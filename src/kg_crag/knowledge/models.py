@@ -1,0 +1,190 @@
+"""独立于问答模型的科研图契约与来源验证。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import unicodedata
+from pathlib import Path
+from typing import Literal
+
+import yaml  # type: ignore[import-untyped]
+from pydantic import Field, field_validator
+
+from kg_crag.models.domain import StrictModel
+
+Kind = Literal[
+    "Paper", "Author", "Method", "Model", "Dataset", "Task", "Metric", "Component", "Benchmark"
+]
+Relation = Literal[
+    "PROPOSES",
+    "USES_MODEL",
+    "USES_COMPONENT",
+    "EVALUATED_ON",
+    "ADDRESSES_TASK",
+    "REPORTS_RESULT",
+    "HAS_LIMITATION",
+    "HAS_PROPERTY",
+    "EXTENDS",
+    "COMPARES_WITH",
+    "CITES",
+]
+
+
+def normalized(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def stable_id(prefix: str, *parts: object) -> str:
+    value = json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str).encode()
+    return prefix + ":" + hashlib.sha256(value).hexdigest()
+
+
+class KnowledgeConfig(StrictModel):
+    schema_version: str = "research-graph-v2"
+    database: str = "data/workbench/knowledge-v2.sqlite3"
+    prompt_root: str = "prompts"
+    campaign_limit: int = Field(default=2_000_000, ge=1000, le=2_000_000)
+    target_tokens: int = Field(default=1_800_000, ge=1000, le=2_000_000)
+    max_papers: int = Field(default=50, ge=1, le=50)
+    core_papers: int = Field(default=10, ge=0, le=10)
+    regular_windows: int = Field(default=16, ge=1, le=26)
+    core_windows: int = Field(default=26, ge=1, le=32)
+    max_windows: int = Field(default=1000, ge=1, le=1200)
+    window_chars: int = Field(default=3400, ge=500, le=8000)
+    max_window_chunks: int = Field(default=3, ge=1, le=5)
+    min_chunk_chars: int = Field(default=150, ge=1, le=1000)
+    max_output_tokens: int = Field(default=1800, ge=256, le=4000)
+    max_attempts: int = Field(default=2, ge=1, le=3)
+    timeout_seconds: float = Field(default=90, gt=0, le=120)
+    batch_calls: int = Field(default=50, ge=1, le=100)
+    chars_per_token: float = Field(default=2.5, ge=1, le=4)
+    review_fraction: float = Field(default=0.15, ge=0, le=1)
+    min_confidence: float = Field(default=0.75, ge=0, le=1)
+    max_facts_per_window: int = Field(default=12, ge=1, le=24)
+    max_alias_candidates: int = Field(default=30, ge=1, le=100)
+    ppr_iterations: int = Field(default=30, ge=1, le=100)
+    ppr_restart: float = Field(default=0.2, gt=0, lt=1)
+    max_query_facts: int = Field(default=5000, ge=1, le=20000)
+    max_query_evidence: int = Field(default=12, ge=1, le=30)
+    max_query_seeds: int = Field(default=20, ge=1, le=50)
+
+    @field_validator("database", "prompt_root")
+    @classmethod
+    def contained(cls, value: str) -> str:
+        if Path(value).is_absolute() or ".." in Path(value).parts:
+            raise ValueError("knowledge paths must be contained")
+        return value
+
+
+def load_knowledge_config(path: Path) -> KnowledgeConfig:
+    return KnowledgeConfig.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+
+
+class EntityMention(StrictModel):
+    name: str = Field(min_length=1, max_length=300)
+    kind: Kind
+    aliases: list[str] = Field(default_factory=list, max_length=12)
+    external_id: str | None = Field(default=None, max_length=300)
+
+
+class CandidateClaim(StrictModel):
+    subject: EntityMention
+    relation: Relation
+    object: EntityMention
+    quote: str = Field(min_length=12, max_length=1600)
+    qualifiers: dict[str, str] = Field(default_factory=dict, max_length=16)
+    confidence: float = Field(ge=0, le=1)
+
+
+class ClaimResponse(StrictModel):
+    claims: list[CandidateClaim] = Field(default_factory=list, max_length=24)
+
+
+class KnowledgeWindow(StrictModel):
+    window_id: str
+    paper_id: str
+    processing_version: str
+    title: str
+    section: str
+    chunk_ids: list[str]
+    chunk_hashes: list[str]
+    pages: list[int]
+    text: str
+
+
+class PublishedClaim(StrictModel):
+    claim_id: str
+    paper_id: str
+    processing_version: str
+    window_id: str
+    subject_id: str
+    object_id: str
+    candidate: CandidateClaim
+    chunk_ids: list[str]
+    model: str
+    recipe: str
+    verified: bool = False
+
+
+def entity_identity(entity: EntityMention, paper_id: str) -> str:
+    # 方法/组件先按论文隔离，跨论文合并必须另有可审计依据。
+    scope = paper_id if entity.kind in {"Method", "Component"} else ""
+    return stable_id("entity", entity.kind, normalized(entity.external_id or entity.name), scope)
+
+
+def materialize(
+    window: KnowledgeWindow,
+    response: ClaimResponse,
+    *,
+    model: str,
+    recipe: str,
+    min_confidence: float,
+) -> tuple[list[PublishedClaim], int]:
+    accepted = []
+    rejected = 0
+    text = normalized(window.text)
+    for item in response.claims:
+        if normalized(item.quote) not in text or item.confidence < min_confidence:
+            rejected += 1
+            continue
+        if any(
+            not any(
+                normalized(name) in text + " " + normalized(window.title)
+                for name in [e.name, *e.aliases]
+            )
+            for e in [item.subject, item.object]
+        ):
+            rejected += 1
+            continue
+        subject = entity_identity(item.subject, window.paper_id)
+        target = entity_identity(item.object, window.paper_id)
+        identifier = stable_id(
+            "claim",
+            window.window_id,
+            subject,
+            item.relation,
+            target,
+            item.qualifiers,
+            normalized(item.quote),
+        )
+        accepted.append(
+            PublishedClaim(
+                claim_id=identifier,
+                paper_id=window.paper_id,
+                processing_version=window.processing_version,
+                window_id=window.window_id,
+                subject_id=subject,
+                object_id=target,
+                candidate=item,
+                chunk_ids=window.chunk_ids,
+                model=model,
+                recipe=recipe,
+            )
+        )
+    return accepted, rejected
+
+
+def words(text: str) -> set[str]:
+    return set(re.findall(r"[\w-]{2,}", normalized(text)))
