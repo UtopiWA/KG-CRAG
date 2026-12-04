@@ -952,6 +952,9 @@ async def build_live_query_runtime(
             paths = list(root.glob("*/*.json"))
             if knowledge_path.is_file():
                 paths.append(knowledge_path)
+            ranking_path = workspace_root / "configs/knowledge-ranking.yaml"
+            if ranking_path.is_file():
+                paths.append(ranking_path)
             fingerprint = tuple(
                 sorted(
                     (str(path), path.stat().st_mtime_ns, path.stat().st_size)
@@ -1090,6 +1093,7 @@ async def _build_graph_tool(
         ),
     )
     from kg_crag.knowledge.models import KnowledgeConfig, load_knowledge_config
+    from kg_crag.knowledge.ranking import load_ranking_config
     from kg_crag.knowledge.retrieval import ResearchGraphTool
     from kg_crag.knowledge.store import KnowledgeStore
 
@@ -1101,7 +1105,12 @@ async def _build_graph_tool(
     if database.is_file():
         # 新图按来源版本而非当前回答模型筛选，避免切换模型后图谱失效。
         research = await asyncio.to_thread(
-            ResearchGraphTool, KnowledgeStore(database), papers, knowledge_config, fallback
+            ResearchGraphTool,
+            KnowledgeStore(database),
+            papers,
+            knowledge_config,
+            fallback,
+            load_ranking_config(workspace_root / "configs/knowledge-ranking.yaml"),
         )
         if research.facts:
             return research, research.version

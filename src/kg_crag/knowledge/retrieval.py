@@ -22,6 +22,7 @@ from kg_crag.knowledge.models import (
     visible_name,
     words,
 )
+from kg_crag.knowledge.ranking import GraphRankingConfig, QueryAlignment
 from kg_crag.knowledge.store import KnowledgeStore
 from kg_crag.models import (
     ActionEstimate,
@@ -56,15 +57,19 @@ class ResearchGraphTool(GraphTool):
         papers: list[ProcessedPaper],
         config: KnowledgeConfig,
         fallback: GraphTool | None = None,
+        ranking: GraphRankingConfig | None = None,
     ) -> None:
         self.store, self.config, self.fallback = store, config, fallback
         self.papers = {p.paper_id: p for p in papers}
         self.chunks = {c.chunk_id: c for p in papers for c in p.chunks}
         self.facts = self._valid_claims()
+        self.ranking = ranking or GraphRankingConfig()
+        self.alignment = QueryAlignment(self.facts, config.query_stop_words)
         self.version = stable_id(
             "research-graph",
             store.revision(),
             [c.claim_id for c in self.facts],
+            self.ranking.model_dump(),
             config.model_dump(
                 include={
                     "ppr_iterations",
@@ -157,6 +162,9 @@ class ResearchGraphTool(GraphTool):
         seeds: dict[str, float] = defaultdict(float)
         endpoints = {}
         selected_seeds = set(seed_chunks[: self.config.max_query_seeds])
+        relevance = self.alignment.scores(
+            query, [self.chunks[i].text for i in selected_seeds if i in self.chunks], self.ranking
+        )
         weights = self.config.query_weights
         for fact in self.facts:
             subject, target = canonical(fact.subject_id), canonical(fact.object_id)
@@ -168,6 +176,7 @@ class ResearchGraphTool(GraphTool):
             ):
                 names[identifier].update([entity.name, *entity.aliases])
             weight = fact.candidate.confidence * (1.0 if fact.verified else weights.unverified)
+            weight *= 1 + self.ranking.edge_boost * relevance.get(fact.claim_id, 0)
             for left, right, scale in (
                 (subject, target, 1.0),
                 (subject, window, weights.window_edge),
@@ -246,6 +255,7 @@ class ResearchGraphTool(GraphTool):
         for fact in self.facts:
             nodes = endpoints[fact.claim_id]
             score = sum(rank.get(node, 0) for node in nodes) * fact.candidate.confidence
+            score *= 1 + self.ranking.rerank_boost * relevance.get(fact.claim_id, 0)
             if score > 0:
                 scored.append((score, fact))
         scored.sort(key=lambda row: (-row[0], row[1].claim_id))

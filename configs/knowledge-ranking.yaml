@@ -1,0 +1,5 @@
+enabled: true
+edge_boost: 0.6
+rerank_boost: 0.35
+context_weight: 0.2
+max_context_terms: 32
