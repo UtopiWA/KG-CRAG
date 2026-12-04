@@ -20,7 +20,7 @@ const rows = ref<GraphRelation[]>([]), total = ref(0), page = ref(1), jump = ref
 const pages = computed(() => libraryPageCount(total.value))
 const selected = ref<GraphRelation>(), selectedNode = ref<GraphNode>()
 const selectedRows = computed(() => selected.value ? graph.value.relations.filter(r => r.subject_id === selected.value?.subject_id && r.object_id === selected.value?.object_id && r.relation === selected.value?.relation) : selectedNode.value ? graph.value.relations.filter(r => [r.subject_id, r.object_id].includes(selectedNode.value!.id)) : [])
-const error = ref(''), loading = ref(true), busy = ref(false), visible = ref(false)
+const error = ref(''), loading = ref(true), loaded = ref(false), busy = ref(false), visible = ref(false)
 const buildDialog = ref<HTMLDialogElement>(), historyDialog = ref<HTMLDialogElement>(), reportDialog = ref<HTMLDialogElement>()
 const depth = ref('standard'), budget = ref(50), preview = ref<BuildPreview>(), report = ref<BuildReport>(), latest = ref<BuildReport>()
 const historyRows = ref<BuildReport[]>([]), historyTotal = ref(0), historyPage = ref(1)
@@ -29,7 +29,16 @@ const budgetTouched = ref(false), buildPhase = ref<'idle' | 'preview' | 'startin
 const budgetError = computed(() => graphBudgetError(budget.value, minBudget.value, maxBudget.value))
 let previewVersion = 0
 let timer: ReturnType<typeof setTimeout> | undefined, debounce: ReturnType<typeof setTimeout> | undefined, controller: AbortController | undefined
-let generation = 0
+let generation = 0, refreshVersion = 0
+
+function invalidateView() {
+  clearTimeout(debounce); controller?.abort(); generation++
+  loading.value = true; loaded.value = false; error.value = ''
+  baseGraph.value = { nodes: [], relations: [], truncated: false }; expansions.value = {}
+  rows.value = []; total.value = 0; selected.value = undefined; selectedNode.value = undefined
+  return generation
+}
+function scheduleSearch(delay: number) { invalidateView(); debounce = setTimeout(search, delay) }
 
 function choosePaper(value?: { paper_id: string; title: string }) { paper.value = value?.paper_id ?? ''; paperInput.value = value?.title ?? ''; paperOpen.value = false }
 function paperKeys(event: KeyboardEvent) {
@@ -38,26 +47,31 @@ function paperKeys(event: KeyboardEvent) {
   if (event.key === 'Enter' && paperOpen.value && papers.value[paperCursor.value]) { event.preventDefault(); choosePaper(papers.value[paperCursor.value]) }
 }
 async function search() {
-  controller?.abort(); const current = new AbortController(); controller = current
-  const id = ++generation; loading.value = true
+  const id = invalidateView(), current = new AbortController(); controller = current
   try {
     if (mode.value === 'list') { const result = await listGraphRelations(query.value, paper.value, page.value, relation.value, current.signal); if (id !== generation) return; rows.value = result.relations; total.value = result.total; if (page.value > pages.value) page.value = pages.value }
     else { const result = await graphNeighborhood(query.value, paper.value, relation.value, '', current.signal); if (id !== generation) return; baseGraph.value = result; expansions.value = {}; layoutKey.value++; selected.value = undefined; selectedNode.value = undefined }
     error.value = ''
+    loaded.value = true
   } catch (e) { if (!current.signal.aborted) error.value = e instanceof Error ? e.message : '关系加载失败。' }
   finally { if (id === generation) loading.value = false }
 }
-async function refresh() {
+async function refresh(force = false) {
   clearTimeout(timer)
+  if (force) invalidateView()
+  const version = ++refreshVersion, queryVersion = generation
   try {
     const previous = overview.value?.revision
-    overview.value = await loadGraphOverview()
+    const result = await loadGraphOverview()
+    if (version !== refreshVersion || !visible.value) return
+    overview.value = result
     const history = await graphBuildHistory(); latest.value = history.items[0]
     if (historyDialog.value?.open) await loadHistory()
     if (report.value && reportDialog.value?.open) report.value = await graphBuildDetail(report.value.id)
-    if (previous !== overview.value.revision || (!graph.value.nodes.length && !rows.value.length)) await search()
-  } catch (e) { error.value = e instanceof Error ? e.message : '图谱加载失败。' }
-  finally { loading.value = false; if (visible.value) timer = setTimeout(refresh, latest.value?.budget.running ? 2500 : 12000) }
+    if (version !== refreshVersion || queryVersion !== generation || !visible.value) return
+    if (force || previous !== overview.value.revision || (!loaded.value && !loading.value)) await search()
+  } catch (e) { if (version === refreshVersion && queryVersion === generation) { error.value = e instanceof Error ? e.message : '图谱加载失败。'; if (force) loading.value = false } }
+  finally { if (visible.value && version === refreshVersion) timer = setTimeout(() => refresh(), latest.value?.budget.running ? 2500 : 12000) }
 }
 async function expand() {
   if (!selectedNode.value) return
@@ -72,11 +86,11 @@ async function expand() {
     expansions.value = { ...expansions.value, [nodeId]: result }
   } catch (e) { error.value = e instanceof Error ? e.message : '展开失败。' } finally { busy.value = false }
 }
-function leave() { visible.value = false; clearTimeout(timer); clearTimeout(debounce); controller?.abort() }
-onActivated(() => { visible.value = true; void refresh() })
+function leave() { visible.value = false; clearTimeout(timer); invalidateView(); refreshVersion++ }
+onActivated(() => { visible.value = true; void refresh(true) })
 onDeactivated(leave); onBeforeUnmount(leave)
-watch([query, paper, relation, mode], () => { page.value = 1; clearTimeout(debounce); debounce = setTimeout(search, 250) })
-watch(page, () => { if (mode.value === 'list') void search() })
+watch([query, paper, relation, mode], () => { page.value = 1; scheduleSearch(250) })
+watch(page, () => { if (mode.value === 'list') scheduleSearch(0) })
 watch([depth, budget], () => { previewVersion++; preview.value = undefined; info.value = '' })
 watch(paperInput, () => { paperCursor.value = 0 })
 function goPage() { const target = parseLibraryPage(jump.value, pages.value); if (target) page.value = target }
@@ -117,7 +131,7 @@ const completed = computed(() => report.value?.report.reduce((sum, p) => sum + p
 
 <template>
   <section class="knowledge-view" aria-label="科研图谱">
-    <header class="graph-heading"><div><h2>科研图谱</h2><span v-if="overview" class="graph-summary">{{ overview.covered_papers }} 篇论文 · {{ overview.claims.toLocaleString() }} 条关系</span></div><div class="graph-actions"><button class="secondary-button" @click="openHistory"><History :size="16" /> 构建记录</button><button class="primary-button" @click="openBuild"><Hammer :size="16" /> 更新图谱</button><button class="icon-button" aria-label="刷新图谱" @click="refresh(); search()"><RefreshCw :size="17" /></button></div></header>
+    <header class="graph-heading"><h2>科研图谱</h2><div class="graph-actions"><button class="secondary-button" @click="openHistory"><History :size="16" /> 构建记录</button><button class="primary-button" @click="openBuild"><Hammer :size="16" /> 更新图谱</button><button class="icon-button" aria-label="刷新图谱" @click="refresh(true)"><RefreshCw :size="17" /></button></div></header>
     <p v-if="error" class="error-message" role="alert">{{ error }}</p>
     <button v-if="latest?.budget.running || latest?.state === 'paused' || latest?.state === 'completed_with_errors'" class="graph-job-status" @click="openReport(latest!)"><span>{{ buildStateLabels[latest!.state] }} · {{ latest!.report.filter(p => ['completed', 'empty', 'skipped'].includes(p.status)).length }} / {{ latest!.planned_papers }} 篇</span><span>查看进度 →</span></button>
     <div class="graph-filters">
@@ -130,13 +144,13 @@ const completed = computed(() => report.value?.report.reduce((sum, p) => sum + p
       <div class="graph-mode"><button :class="{ active: mode === 'graph' }" aria-label="图视图" :aria-pressed="mode === 'graph'" @click="mode = 'graph'"><Network :size="17" /></button><button :class="{ active: mode === 'list' }" aria-label="列表视图" :aria-pressed="mode === 'list'" @click="mode = 'list'"><List :size="17" /></button></div>
       <button v-if="mode === 'graph' && Object.keys(expansions).length" class="secondary-button" :disabled="busy || loading" @click="expansions = {}">收起全部</button>
     </div>
-    <p v-if="loading" class="muted" role="status">正在加载…</p>
-    <template v-if="mode === 'graph'">
+    <div v-if="loading" class="graph-loading" role="status"><LoaderCircle :size="22" class="running-spinner" />正在加载…</div>
+    <template v-else-if="loaded && mode === 'graph'">
       <div v-if="graph.nodes.length" class="graph-explorer"><GraphCanvas :graph="graph" :layout-key="layoutKey" :selected="selected?.claim_id" :active-node="selectedNode?.id" @node="n => { selectedNode = n; selected = undefined }" @relation="r => { selected = r; selectedNode = undefined }" /><aside class="graph-detail"><template v-if="selectedNode"><div class="graph-heading"><h3>{{ selectedNode.name }}</h3><button class="secondary-button" :disabled="busy || loading" :aria-expanded="!!expansions[selectedNode.id]" @click="expand">{{ expansions[selectedNode.id] ? '收起邻居' : '展开邻居' }}</button></div></template><h3 v-else>{{ selected ? '关系来源' : '选择节点或关系' }}</h3><GraphRelationCard v-for="r in selectedRows" :key="r.claim_id" :relation="r" /></aside></div>
       <div v-else-if="!loading" class="graph-empty"><Network :size="35" /><p>暂无匹配关系</p></div>
       <div v-if="graph.truncated && graph.nodes.length" class="graph-truncated">局部图 · {{ graph.nodes.length }} 个实体</div>
     </template>
-    <template v-else><div class="graph-relations"><GraphRelationCard v-for="r in rows" :key="r.claim_id" :relation="r" /></div><p v-if="!rows.length && !loading" class="muted">暂无匹配关系</p><div class="pagination"><span class="page-count">共 {{ total }} 条 · {{ page }} / {{ pages }} 页</span><button class="icon-button" aria-label="上一页关系" :disabled="page <= 1" @click="page--"><ChevronLeft :size="17" /></button><button class="icon-button" aria-label="下一页关系" :disabled="page >= pages" @click="page++"><ChevronRight :size="17" /></button><form class="pagination-jump" @submit.prevent="goPage"><input v-model="jump" inputmode="numeric" aria-label="跳转关系页码" /><button class="secondary-button">跳转</button></form></div></template>
+    <template v-else-if="loaded"><div class="graph-relations"><GraphRelationCard v-for="r in rows" :key="r.claim_id" :relation="r" /></div><p v-if="!rows.length" class="muted">暂无匹配关系</p><div class="pagination"><span class="page-count">共 {{ total }} 条 · {{ page }} / {{ pages }} 页</span><button class="icon-button" aria-label="上一页关系" :disabled="page <= 1" @click="page--"><ChevronLeft :size="17" /></button><button class="icon-button" aria-label="下一页关系" :disabled="page >= pages" @click="page++"><ChevronRight :size="17" /></button><form class="pagination-jump" @submit.prevent="goPage"><input v-model="jump" inputmode="numeric" aria-label="跳转关系页码" /><button class="secondary-button">跳转</button></form></div></template>
     <dialog ref="buildDialog" class="graph-dialog" aria-labelledby="graph-build-heading">
       <header class="graph-heading"><h3 id="graph-build-heading">更新图谱</h3><button class="icon-button" aria-label="关闭构建设置" @click="buildDialog?.close()"><X :size="18" /></button></header>
       <p v-if="buildError" class="error-message" role="alert">{{ buildError }}</p>
@@ -144,7 +158,7 @@ const completed = computed(() => report.value?.report.reduce((sum, p) => sum + p
       <label class="graph-field">本次 Token 上限（万）<input v-model.number="budget" type="number" :min="minBudget" :max="maxBudget" step="any" :disabled="buildPhase === 'starting'" :aria-invalid="budgetTouched && !!budgetError" :aria-describedby="budgetTouched && budgetError ? 'graph-budget-error' : undefined" @blur="budgetTouched = true" /></label>
       <p v-if="budgetTouched && budgetError" id="graph-budget-error" class="error-message" role="alert">{{ budgetError }}</p>
       <div v-if="buildPhase !== 'idle'" class="graph-preview-pending" role="status"><LoaderCircle :size="17" class="running-spinner" />{{ buildPhase === 'preview' ? '正在分析文献与可复用内容…' : '正在创建构建任务…' }}</div>
-      <div v-if="preview" class="graph-preview"><span>{{ preview.papers }} 篇 · {{ preview.windows }} 个窗口</span><span>复用 {{ preview.reused_windows }} · 新增 {{ preview.new_windows }}</span><strong>预计 {{ preview.estimated_tokens.toLocaleString() }} Token</strong></div>
+      <div v-if="preview" class="graph-preview"><span>{{ preview.papers }} 篇 · {{ preview.windows }} 个窗口</span><span>复用 {{ preview.reused_windows }} · 新增 {{ preview.new_windows }}</span><strong>全部新增预计 {{ preview.estimated_tokens.toLocaleString() }} Token</strong><span>本次上限 {{ preview.budget_tokens.toLocaleString() }} Token</span></div>
       <p v-if="info" role="status">{{ info }}</p>
       <footer class="graph-dialog-actions"><button class="secondary-button" :disabled="busy || !!budgetError" :aria-busy="buildPhase === 'preview'" @click="previewBuild">{{ buildPhase === 'preview' ? '预览中…' : '预览' }}</button><button class="primary-button" :disabled="busy || !!budgetError || !preview?.new_windows || latest?.budget.running" :aria-busy="buildPhase === 'starting'" @click="startBuild">{{ buildPhase === 'starting' ? '正在创建…' : '开始构建' }}</button></footer>
     </dialog>
