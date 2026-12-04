@@ -309,7 +309,8 @@ textarea:disabled { opacity: .5; cursor: not-allowed; }
 .graph-source { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; font-size: .77rem; color: var(--muted); }
 .graph-source a { color: var(--blue); }
 @media (max-width: 700px) { .graph-stats { gap: 8px; } .graph-stats > div { padding: 12px; } .graph-stats strong { font-size: 1.2rem; } .graph-source { flex-direction: column; gap: 8px; } }
-.graph-summary { display: block; margin-top: 9px; color: var(--muted); font-size: .85rem; }
+.knowledge-view > .graph-heading { flex-wrap: wrap; }
+.graph-summary { display: block; margin-top: 9px; color: var(--muted); font-size: .85rem; white-space: nowrap; }
 .graph-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
 .graph-job-status { display: flex; width: 100%; justify-content: space-between; gap: 12px; padding: 12px 16px; margin-top: 22px; border: 1px solid #d7e6fc; border-radius: 10px; background: #f3f8ff; color: var(--blue-strong); text-align: left; }
 .graph-paper-picker { position: relative; flex: 1; min-width: 230px; max-width: 360px; }
@@ -329,9 +330,11 @@ textarea:disabled { opacity: .5; cursor: not-allowed; }
 .graph-node circle { stroke: #fff; stroke-width: 4; filter: drop-shadow(0 2px 4px #244f8e22); }
 .graph-node:hover circle, .graph-node:focus circle { stroke: #bdd5ff; stroke-width: 6; }
 .graph-node text { font-size: 13px; text-anchor: middle; fill: #263f63; paint-order: stroke; stroke: #fcfdff; stroke-width: 4; }
-.graph-edge line { stroke: #afc0d9; stroke-width: 2; }
+.graph-edge-line { fill: none; stroke: #afc0d9; stroke-width: 2; }
+.graph-edge-hit { fill: none; stroke: transparent; stroke-width: 12; }
+.graph-edge.dimmed { opacity: .2; }
 .graph-edge text { font-size: 11px; text-anchor: middle; fill: #7185a4; paint-order: stroke; stroke: #fcfdff; stroke-width: 4; }
-.graph-edge:hover line, .graph-edge.selected line, .graph-edge:focus line { stroke: #3475dc; stroke-width: 4; }
+.graph-edge:hover .graph-edge-line, .graph-edge.selected .graph-edge-line, .graph-edge:focus .graph-edge-line { stroke: #3475dc; stroke-width: 4; }
 .graph-edge:hover text, .graph-edge.selected text { fill: #245eb4; }
 .graph-legend { position: absolute; bottom: 13px; left: 14px; display: flex; flex-wrap: wrap; gap: 10px; color: #6c7c93; font-size: .72rem; pointer-events: none; }
 .graph-legend span { display: flex; align-items: center; gap: 5px; }
@@ -349,6 +352,8 @@ textarea:disabled { opacity: .5; cursor: not-allowed; }
 .graph-dialog h3 { margin: 0; font-size: 1.05rem; }
 .graph-field { display: grid; gap: 10px; margin-top: 24px; font-size: .88rem; }
 .graph-field input { width: 100%; padding: 10px 12px; border: 1px solid #d2deee; border-radius: 8px; color: inherit; background: white; }
+.graph-field input[aria-invalid="true"] { border-color: #b44a53; }
+.graph-preview-pending { display: flex; gap: 9px; align-items: center; margin-top: 20px; padding: 14px; border-radius: 9px; background: #f3f8ff; color: var(--blue-strong); font-size: .88rem; }
 .graph-depth button { flex: 1; }
 .graph-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 23px; }
 .graph-preview { display: grid; gap: 8px; margin-top: 22px; padding: 16px; background: #f3f8ff; border-radius: 10px; font-size: .87rem; color: #46638c; }

@@ -80,12 +80,4 @@ export function matchPapers<T extends { title: string }>(papers: T[], input: str
   const terms = input.normalize('NFKC').toLocaleLowerCase().trim().split(/\s+/).filter(Boolean)
   return papers.filter(p => terms.every(term => p.title.normalize('NFKC').toLocaleLowerCase().includes(term)))
 }
-export function graphPositions(nodes: GraphNode[], relations: GraphRelation[], focus = '') {
-  const degrees = new Map<string, number>()
-  for (const r of relations) for (const id of [r.subject_id, r.object_id]) degrees.set(id, (degrees.get(id) ?? 0) + 1)
-  const ordered = [...nodes].sort((a, b) => Number(b.id === focus) - Number(a.id === focus) || (degrees.get(b.id) ?? 0) - (degrees.get(a.id) ?? 0) || a.id.localeCompare(b.id))
-  return ordered.map((node, i) => {
-    const ring = Math.ceil(i / 12), angle = ((i - 1) % 12) * Math.PI / 6 - Math.PI / 2
-    return { ...node, x: i ? Math.cos(angle) * ring * 210 : 0, y: i ? Math.sin(angle) * ring * 210 : 0 }
-  })
-}
+export { graphPositions } from './graph-exploration.ts'

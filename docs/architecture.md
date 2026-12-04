@@ -28,6 +28,8 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 用户图谱构建见[构建与探索](user_graph_builds.md)：`knowledge/builds.py`从活动文本索引冻结增量计划，复用`campaign.py`语义模块，持久化窗口缓存和报告；`configs/knowledge-builds.yaml`规定深度与预算。`knowledge/ranking.py`通过问题/Hybrid原文的稀疏相关性温和调整传播和截取前排序，独立配置`knowledge-ranking.yaml`参与运行图刷新，不改变抽取配方。`GraphCanvas.vue`呈现有界局部图，`GraphRelationCard.vue`共用来源详情，列表由后端过滤分页；对话历史标题位于条目滚动容器外。
 
+`ui/graph-exploration.ts`集中实现展开层的可达性/递归收起、连接布局与坐标保留、相机锚点和标签防碰撞；`GraphCanvas.vue`持有稳定视角及滚轮交互。`KnowledgeView.vue`维护初始图与展开层，预算校验、预览/创建状态和异步版本隔离均在前端完成。
+
 ## 数据与产物
 
 | 路径 | 内容 |
