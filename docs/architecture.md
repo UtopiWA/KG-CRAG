@@ -26,6 +26,8 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 操作入口见[仓库首页](../README.md)，公共行为见 [OpenSpec 规格](../openspec/specs/)和[进行中变更](../openspec/changes/)。默认测试使用内存后端或替身。
 
+用户图谱构建见[构建与探索](user_graph_builds.md)：`knowledge/builds.py`从活动文本索引冻结增量计划，复用`campaign.py`语义模块，持久化窗口缓存和报告；`configs/knowledge-builds.yaml`规定深度与预算。`knowledge/ranking.py`通过问题/Hybrid原文的稀疏相关性温和调整传播和截取前排序，独立配置`knowledge-ranking.yaml`参与运行图刷新，不改变抽取配方。`GraphCanvas.vue`呈现有界局部图，`GraphRelationCard.vue`共用来源详情，列表由后端过滤分页；对话历史标题位于条目滚动容器外。
+
 ## 数据与产物
 
 | 路径 | 内容 |

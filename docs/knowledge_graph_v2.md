@@ -25,11 +25,11 @@ python scripts/run_graph_campaign.py --resume --run --online --confirm-budget --
 
 离线测试覆盖事务发布、来源失效、无来源摘录、并发预算、未知用量、清单修订、租约、断点续跑和正文优先。含试点、失败及问答验收累计核算1,825,926 Token，未超过200万硬上限；这些问答是功能验收，不是正式准确率评测。
 
-工作台“科研图谱”显示活动文本索引中的覆盖、已发布窗口和关系，可按论文或原文实体搜索，关系保留条件及支持摘录并可打开PDF。停止/继续只操作已创建的冻结活动；上传或构建普通文本索引不会自动发起付费抽取。停止后可重启恢复，当前调用无可信用量时保守扣除预留。
+工作台现支持对全部已索引PDF免费预览增量、选择深度和预算并开始构建，保留任务报告及停止/恢复；关系可用局部图和分页列表浏览。普通文本索引不会自动发起付费抽取。具体流程、缓存兼容与配置见[用户构建与探索](user_graph_builds.md)，上面的脚本仍用于旧冻结研究活动。
 
 启用图检索仍使用现有 `KG_CRAG_LIVE_ENABLE_GRAPH=true`。有效V2事实优先，旧元数据图为无新事实时的后备。实体别名和Hybrid召回Chunk共同播种，带置信/复核权重的有界个性化PageRank回到真实Chunk；路径只帮助找来源，不替代现有LLM语义充分性与回答核查。活动论文移出文本索引或来源版本/哈希不匹配后不再返回图证据。图节点、跳数、候选、PPR次数和最终Evidence数量均有上限。
 
-API：`GET /v1/knowledge/overview`、`GET /v1/knowledge/relations?q=&paper_id=&limit=30`、`POST /v1/knowledge/campaigns/{id}/stop|resume`。响应不包含数据库路径、原缓存目录或凭据。关系查询最多50条，页面默认显示30条。浏览覆盖不会调用模型。
+API保留`overview`、`relations`及旧活动控制，新增`neighborhood`、`build-options`、`POST builds/preview`、`POST builds`和构建历史/详情/恢复。`relations`支持offset及关系类型过滤，兼容旧limit（最多50），页面固定每页10条。响应不包含路径或凭据；浏览和预览不调用模型。
 
 图查询权重位于 `query_weights`，不参与抽取生产配方；调整图检索权重不必重抽事实。V2装配后单次图查询为空会交给Hybrid补足，避免旧图绕过实体边界。引用页码来自支持摘录所在Chunk，跨页窗口不统一指向第一页。
 
