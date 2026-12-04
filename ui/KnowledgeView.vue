@@ -1,84 +1,132 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
-import { ArrowRight, ExternalLink, RefreshCw, Search } from 'lucide-vue-next'
-import { controlGraph, graphProgress, listGraphRelations, loadGraphOverview, relationLabels } from './knowledge'
-import type { GraphOverview, GraphRelation } from './knowledge'
+import { Search, RefreshCw, X, Network, List, History, Hammer, ChevronLeft, ChevronRight } from 'lucide-vue-next'
+import GraphCanvas from './GraphCanvas.vue'
+import GraphRelationCard from './GraphRelationCard.vue'
+import { buildStateLabels, controlGraph, graphBuildDetail, graphBuildHistory, graphNeighborhood, listGraphRelations, loadGraphOverview, matchPapers, previewGraphBuild, relationLabels, resumeGraphBuild, startGraphBuild } from './knowledge'
+import type { BuildPreview, BuildReport, GraphNode, GraphOverview, GraphRelation, Neighborhood } from './knowledge'
+import { libraryPageCount, parseLibraryPage } from './pagination'
+import { apiRequest } from './api'
 
-const overview = ref<GraphOverview>()
-const relations = ref<GraphRelation[]>([])
-const query = ref('')
-const paper = ref('')
-const error = ref('')
-const loading = ref(true)
-const busy = ref(false)
-const campaign = computed(() => overview.value?.campaigns[0])
-const qualifierLabels: Record<string, string> = { dataset: '数据集', split: '划分', value: '数值', metric: '指标', unit: '单位', conditions: '条件', version: '版本', scope: '范围', polarity: '结论方向' }
-const qualifierValues: Record<string, string> = { authors_claim: '论文陈述', experiment: '实验结果', cited_work: '引用工作', positive: '正向', negative: '否定' }
-let polling: ReturnType<typeof setTimeout> | undefined
-let debounce: ReturnType<typeof setTimeout> | undefined
-let controller: AbortController | undefined
-let visible = false
+const overview = ref<GraphOverview>(), query = ref(''), paper = ref(''), relation = ref('')
+const paperInput = ref(''), paperOpen = ref(false), paperCursor = ref(0)
+const papers = computed(() => matchPapers(overview.value?.papers.filter(p => p.active) ?? [], paperInput.value).slice(0, 30))
+const mode = ref<'graph' | 'list'>('graph'), graph = ref<Neighborhood>({ nodes: [], relations: [], truncated: false })
+const rows = ref<GraphRelation[]>([]), total = ref(0), page = ref(1), jump = ref('')
+const pages = computed(() => libraryPageCount(total.value))
+const selected = ref<GraphRelation>(), selectedNode = ref<GraphNode>()
+const selectedRows = computed(() => selected.value ? graph.value.relations.filter(r => r.subject_id === selected.value?.subject_id && r.object_id === selected.value?.object_id && r.relation === selected.value?.relation) : selectedNode.value ? graph.value.relations.filter(r => [r.subject_id, r.object_id].includes(selectedNode.value!.id)) : [])
+const error = ref(''), loading = ref(true), busy = ref(false), visible = ref(false)
+const buildDialog = ref<HTMLDialogElement>(), historyDialog = ref<HTMLDialogElement>(), reportDialog = ref<HTMLDialogElement>()
+const depth = ref('standard'), budget = ref(50), preview = ref<BuildPreview>(), report = ref<BuildReport>(), latest = ref<BuildReport>()
+const historyRows = ref<BuildReport[]>([]), historyTotal = ref(0), historyPage = ref(1)
+const info = ref(''), buildError = ref(''), minBudget = ref(1), maxBudget = ref(200)
+let timer: ReturnType<typeof setTimeout> | undefined, debounce: ReturnType<typeof setTimeout> | undefined, controller: AbortController | undefined
+let generation = 0
 
+function choosePaper(value?: { paper_id: string; title: string }) { paper.value = value?.paper_id ?? ''; paperInput.value = value?.title ?? ''; paperOpen.value = false }
+function paperKeys(event: KeyboardEvent) {
+  if (event.key === 'Escape') paperOpen.value = false
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); paperOpen.value = true; paperCursor.value = Math.max(0, Math.min(papers.value.length - 1, paperCursor.value + (event.key === 'ArrowDown' ? 1 : -1))) }
+  if (event.key === 'Enter' && paperOpen.value && papers.value[paperCursor.value]) { event.preventDefault(); choosePaper(papers.value[paperCursor.value]) }
+}
 async function search() {
-  controller?.abort()
-  const current = new AbortController()
-  controller = current
+  controller?.abort(); const current = new AbortController(); controller = current
+  const id = ++generation; loading.value = true
   try {
-    const result = await listGraphRelations(query.value, paper.value, current.signal)
-    if (!current.signal.aborted) relations.value = result.relations
+    if (mode.value === 'list') { const result = await listGraphRelations(query.value, paper.value, page.value, relation.value, current.signal); if (id !== generation) return; rows.value = result.relations; total.value = result.total; if (page.value > pages.value) page.value = pages.value }
+    else { const result = await graphNeighborhood(query.value, paper.value, relation.value, '', current.signal); if (id !== generation) return; graph.value = result; selected.value = undefined; selectedNode.value = undefined }
+    error.value = ''
   } catch (e) { if (!current.signal.aborted) error.value = e instanceof Error ? e.message : '关系加载失败。' }
+  finally { if (id === generation) loading.value = false }
 }
 async function refresh() {
-  clearTimeout(polling)
+  clearTimeout(timer)
   try {
+    const previous = overview.value?.revision
     overview.value = await loadGraphOverview()
-    error.value = ''
-    await search()
+    const history = await graphBuildHistory(); latest.value = history.items[0]
+    if (historyDialog.value?.open) await loadHistory()
+    if (report.value && reportDialog.value?.open) report.value = await graphBuildDetail(report.value.id)
+    if (previous !== overview.value.revision || (!graph.value.nodes.length && !rows.value.length)) await search()
   } catch (e) { error.value = e instanceof Error ? e.message : '图谱加载失败。' }
-  finally {
-    loading.value = false
-    if (visible) polling = setTimeout(refresh, campaign.value?.running ? 4000 : 12000)
-  }
+  finally { loading.value = false; if (visible.value) timer = setTimeout(refresh, latest.value?.budget.running ? 2500 : 12000) }
 }
-async function control(action: 'stop' | 'resume') {
-  if (!campaign.value) return
+async function expand() {
+  if (!selectedNode.value) return
+  const scope = `${query.value}|${paper.value}|${relation.value}`
   busy.value = true
-  try { await controlGraph(campaign.value.campaign_id, action); await refresh() }
-  catch (e) { error.value = e instanceof Error ? e.message : '操作未完成。' }
-  finally { busy.value = false }
+  try {
+    const result = await graphNeighborhood('', paper.value, relation.value, selectedNode.value.id)
+    if (!visible.value || scope !== `${query.value}|${paper.value}|${relation.value}`) return
+    const nodes = new Map(graph.value.nodes.map(n => [n.id, n])); for (const n of result.nodes) if (nodes.has(n.id) || nodes.size < 60) nodes.set(n.id, n)
+    const edges = new Map(graph.value.relations.map(r => [r.claim_id, r])); for (const r of result.relations) if (nodes.has(r.subject_id) && nodes.has(r.object_id) && edges.size < 150) edges.set(r.claim_id, r)
+    graph.value = { nodes: [...nodes.values()], relations: [...edges.values()], truncated: result.truncated || nodes.size >= 60 }
+  } catch (e) { error.value = e instanceof Error ? e.message : '展开失败。' } finally { busy.value = false }
 }
-function leave() { visible = false; clearTimeout(polling); clearTimeout(debounce); controller?.abort() }
-onActivated(() => { visible = true; void refresh() })
-onDeactivated(leave)
-onBeforeUnmount(leave)
-watch([query, paper], () => { clearTimeout(debounce); debounce = setTimeout(search, 250) })
+function leave() { visible.value = false; clearTimeout(timer); clearTimeout(debounce); controller?.abort() }
+onActivated(() => { visible.value = true; void refresh() })
+onDeactivated(leave); onBeforeUnmount(leave)
+watch([query, paper, relation, mode], () => { page.value = 1; clearTimeout(debounce); debounce = setTimeout(search, 250) })
+watch(page, () => { if (mode.value === 'list') void search() })
+watch([depth, budget], () => { preview.value = undefined; info.value = '' })
+watch(paperInput, () => { paperCursor.value = 0 })
+function goPage() { const target = parseLibraryPage(jump.value, pages.value); if (target) page.value = target }
+async function openBuild() {
+  buildError.value = ''; info.value = ''; preview.value = undefined; buildDialog.value?.showModal()
+  try { const options = await apiRequest<{ default_budget: number; min_budget: number; max_budget: number }>('/v1/knowledge/build-options'); budget.value = options.default_budget / 10000; minBudget.value = options.min_budget / 10000; maxBudget.value = options.max_budget / 10000 }
+  catch (e) { buildError.value = e instanceof Error ? e.message : '设置加载失败。' }
+}
+async function previewBuild() {
+  busy.value = true; buildError.value = ''; info.value = ''
+  try { preview.value = await previewGraphBuild(depth.value, Math.round(budget.value * 10000)); if (!preview.value.new_windows) info.value = preview.value.windows ? '当前深度已是最新。' : '没有可抽取的文本。' }
+  catch (e) { buildError.value = e instanceof Error ? e.message : '预览失败。' } finally { busy.value = false }
+}
+async function startBuild() {
+  if (!preview.value) return
+  busy.value = true; buildError.value = ''
+  try {
+    const result = await startGraphBuild(depth.value, Math.round(budget.value * 10000), preview.value.preview_id)
+    if ('no_work' in result) { info.value = '当前深度已是最新。'; return }
+    buildDialog.value?.close(); report.value = result; reportDialog.value?.showModal(); await refresh()
+  } catch (e) { buildError.value = e instanceof Error ? e.message : '构建未开始。'; preview.value = undefined } finally { busy.value = false }
+}
+async function openReport(value: BuildReport) { report.value = value; buildError.value = ''; reportDialog.value?.showModal(); try { const result = await graphBuildDetail(value.id); if (report.value?.id === value.id) report.value = result } catch (e) { buildError.value = e instanceof Error ? e.message : '详情加载失败。' } }
+async function loadHistory() { const current = historyPage.value; try { const result = await graphBuildHistory(current); if (current !== historyPage.value) return; historyRows.value = result.items; historyTotal.value = result.total } catch (e) { error.value = e instanceof Error ? e.message : '记录加载失败。' } }
+async function openHistory() { historyPage.value = 1; await loadHistory(); historyDialog.value?.showModal() }
+watch(historyPage, loadHistory)
+async function control(action: 'stop' | 'resume') {
+  if (!report.value) return
+  busy.value = true
+  try { if (action === 'stop') await controlGraph(report.value.id, 'stop'); else await resumeGraphBuild(report.value.id); report.value = await graphBuildDetail(report.value.id); await refresh() }
+  catch (e) { buildError.value = e instanceof Error ? e.message : '操作失败。' } finally { busy.value = false }
+}
+const completed = computed(() => report.value?.report.reduce((sum, p) => sum + p.completed_windows, 0) ?? 0)
 </script>
 
 <template>
   <section class="knowledge-view" aria-label="科研图谱">
-    <div class="graph-heading"><div><h2>科研图谱</h2><p class="muted">从论文原文建立关系，帮助发现相关证据。</p></div><button class="secondary-button" :disabled="busy" @click="refresh"><RefreshCw :size="16" /> 刷新</button></div>
+    <header class="graph-heading"><div><h2>科研图谱</h2><span v-if="overview" class="graph-summary">{{ overview.covered_papers }} 篇论文 · {{ overview.claims.toLocaleString() }} 条关系</span></div><div class="graph-actions"><button class="secondary-button" @click="openHistory"><History :size="16" /> 构建记录</button><button class="primary-button" @click="openBuild"><Hammer :size="16" /> 更新图谱</button><button class="icon-button" aria-label="刷新图谱" @click="refresh(); search()"><RefreshCw :size="17" /></button></div></header>
     <p v-if="error" class="error-message" role="alert">{{ error }}</p>
-    <p v-if="loading" class="muted" role="status">正在读取图谱…</p>
-    <template v-if="overview">
-      <div class="graph-stats"><div><strong>{{ overview.covered_papers }} / {{ overview.indexed_papers }}</strong><span>已覆盖 / 已索引论文</span></div><div><strong>{{ overview.claims.toLocaleString() }}</strong><span>有效来源关系</span></div><div><strong>{{ overview.windows }}</strong><span>已发布原文窗口</span></div></div>
-      <div v-if="campaign" class="graph-campaign">
-        <div class="graph-heading"><h3>{{ campaign.running ? '正在抽取' : campaign.stop_requested ? '抽取已停止' : campaign.published_papers >= campaign.planned_papers ? '抽取已完成' : '抽取已暂停' }}</h3><button v-if="campaign.running && !campaign.stop_requested" class="danger-button" :disabled="busy" @click="control('stop')">停止抽取</button><button v-else-if="!campaign.running && campaign.published_papers < campaign.planned_papers" class="secondary-button" :disabled="busy || campaign.remaining_tokens < 6000" @click="control('resume')">继续抽取</button></div>
-        <progress :value="graphProgress(campaign)" max="100" aria-label="图谱抽取进度"></progress>
-        <div class="graph-progress-label"><span>{{ campaign.completed_windows }} / {{ campaign.planned_windows }} 窗口 · {{ campaign.published_papers }} / {{ campaign.planned_papers }} 篇已发布</span><span>{{ graphProgress(campaign) }}%</span></div>
-        <p class="muted">累计用量 {{ campaign.accounted_tokens.toLocaleString() }} / {{ campaign.limit_tokens.toLocaleString() }} Token</p>
-        <p v-if="overview.message" class="muted" role="status">{{ overview.message }}</p>
+    <button v-if="latest?.budget.running || latest?.state === 'paused' || latest?.state === 'completed_with_errors'" class="graph-job-status" @click="openReport(latest!)"><span>{{ buildStateLabels[latest!.state] }} · {{ latest!.report.filter(p => ['completed', 'empty', 'skipped'].includes(p.status)).length }} / {{ latest!.planned_papers }} 篇</span><span>查看进度 →</span></button>
+    <div class="graph-filters">
+      <label class="search-input"><Search :size="17" /><input v-model="query" type="search" maxlength="200" placeholder="搜索实体或关系" aria-label="搜索图谱" /></label>
+      <div class="graph-paper-picker" @focusout="e => { if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) paperOpen = false }">
+        <label class="search-input"><Search :size="16" /><input v-model="paperInput" placeholder="搜索论文名" aria-label="搜索图谱论文" role="combobox" :aria-expanded="paperOpen" aria-controls="graph-paper-options" @focus="paperOpen = true" @input="paper = '' ; paperOpen = true" @keydown="paperKeys" /><button v-if="paperInput" class="icon-button" aria-label="清除论文筛选" @click="choosePaper()"><X :size="14" /></button></label>
+        <div v-if="paperOpen" id="graph-paper-options" class="graph-paper-options" role="listbox"><button role="option" :aria-selected="!paper" @mousedown.prevent @click="choosePaper()">全部论文</button><button v-for="(p, i) in papers" :key="p.paper_id" role="option" :aria-selected="paper === p.paper_id" :class="{ focused: i === paperCursor }" @mousedown.prevent @click="choosePaper(p)">{{ p.title }}</button><span v-if="!papers.length">没有匹配的论文</span></div>
       </div>
-      <div class="graph-filters"><label class="search-input"><Search :size="17" /><input v-model="query" type="search" maxlength="200" placeholder="查找实体或关系" aria-label="查找图谱关系" /></label><select v-model="paper" aria-label="选择图谱论文"><option value="">全部已覆盖论文</option><option v-for="p in overview.papers.filter(p => p.active)" :key="p.paper_id" :value="p.paper_id">{{ p.title }}</option></select></div>
-      <p v-if="!relations.length && !loading" class="muted">暂无匹配的已生效关系。抽取结果会随对应文献索引生效。</p>
-      <div class="graph-relations">
-        <article v-for="relation in relations" :key="relation.claim_id" class="graph-relation">
-          <div class="graph-path"><strong>{{ relation.subject }}</strong><span>{{ relationLabels[relation.relation] ?? relation.relation }} <ArrowRight :size="16" /></span><strong>{{ relation.object }}</strong></div>
-          <dl v-if="Object.keys(relation.qualifiers).length" class="graph-qualifiers"><template v-for="(value, key) in relation.qualifiers" :key="key"><dt>{{ qualifierLabels[key] ?? key }}</dt><dd>{{ key === 'scope' || key === 'polarity' ? qualifierValues[value] ?? value : value }}</dd></template></dl>
-          <blockquote>{{ relation.quote }}</blockquote>
-          <div class="graph-source"><span>{{ relation.verified ? '已做语义复核' : '已核对原文' }}</span><a :href="relation.url" target="_blank" rel="noopener">{{ relation.title }}{{ relation.page ? ` · 第 ${relation.page} 页` : '' }} <ExternalLink :size="13" /></a></div>
-        </article>
-      </div>
-      <p v-if="relations.length >= 30" class="muted">展示前 30 条关系，可缩小搜索范围。</p>
+      <select v-model="relation" aria-label="关系类型"><option value="">全部关系</option><option v-for="(label, key) in relationLabels" :key="key" :value="key">{{ label }}</option></select>
+      <div class="graph-mode"><button :class="{ active: mode === 'graph' }" aria-label="图视图" :aria-pressed="mode === 'graph'" @click="mode = 'graph'"><Network :size="17" /></button><button :class="{ active: mode === 'list' }" aria-label="列表视图" :aria-pressed="mode === 'list'" @click="mode = 'list'"><List :size="17" /></button></div>
+    </div>
+    <p v-if="loading" class="muted" role="status">正在加载…</p>
+    <template v-if="mode === 'graph'">
+      <div v-if="graph.nodes.length" class="graph-explorer"><GraphCanvas :graph="graph" :selected="selected?.claim_id" @node="n => { selectedNode = n; selected = undefined }" @relation="r => { selected = r; selectedNode = undefined }" /><aside class="graph-detail"><template v-if="selectedNode"><div class="graph-heading"><h3>{{ selectedNode.name }}</h3><button class="secondary-button" :disabled="busy" @click="expand">展开邻居</button></div></template><h3 v-else>{{ selected ? '关系来源' : '选择节点或关系' }}</h3><GraphRelationCard v-for="r in selectedRows" :key="r.claim_id" :relation="r" /></aside></div>
+      <div v-else-if="!loading" class="graph-empty"><Network :size="35" /><p>暂无匹配关系</p></div>
+      <div v-if="graph.truncated && graph.nodes.length" class="graph-truncated">局部图 · {{ graph.nodes.length }} 个实体</div>
     </template>
+    <template v-else><div class="graph-relations"><GraphRelationCard v-for="r in rows" :key="r.claim_id" :relation="r" /></div><p v-if="!rows.length && !loading" class="muted">暂无匹配关系</p><div class="pagination"><span class="page-count">共 {{ total }} 条 · {{ page }} / {{ pages }} 页</span><button class="icon-button" aria-label="上一页关系" :disabled="page <= 1" @click="page--"><ChevronLeft :size="17" /></button><button class="icon-button" aria-label="下一页关系" :disabled="page >= pages" @click="page++"><ChevronRight :size="17" /></button><form class="pagination-jump" @submit.prevent="goPage"><input v-model="jump" inputmode="numeric" aria-label="跳转关系页码" /><button class="secondary-button">跳转</button></form></div></template>
+    <dialog ref="buildDialog" class="graph-dialog" aria-labelledby="graph-build-heading"><header class="graph-heading"><h3 id="graph-build-heading">更新图谱</h3><button class="icon-button" aria-label="关闭构建设置" @click="buildDialog?.close()"><X :size="18" /></button></header><p v-if="buildError" class="error-message" role="alert">{{ buildError }}</p><label class="graph-field">抽取深度<div class="graph-depth"><button v-for="(label, key) in { quick: '快速', standard: '标准', deep: '深入' }" :key="key" :class="{ active: depth === key }" :aria-pressed="depth === key" @click="depth = key">{{ label }}</button></div></label><label class="graph-field">本次 Token 上限（万）<input v-model.number="budget" type="number" :min="minBudget" :max="maxBudget" step="1" /></label><div v-if="preview" class="graph-preview"><span>{{ preview.papers }} 篇 · {{ preview.windows }} 个窗口</span><span>复用 {{ preview.reused_windows }} · 新增 {{ preview.new_windows }}</span><strong>预计 {{ preview.estimated_tokens.toLocaleString() }} Token</strong></div><p v-if="info" role="status">{{ info }}</p><footer class="graph-dialog-actions"><button class="secondary-button" :disabled="busy || !Number.isFinite(budget) || budget < minBudget || budget > maxBudget" @click="previewBuild">预览</button><button class="primary-button" :disabled="busy || !preview?.new_windows || latest?.budget.running" @click="startBuild">开始构建</button></footer></dialog>
+    <dialog ref="historyDialog" class="graph-dialog graph-report-dialog" aria-labelledby="graph-history-heading"><header class="graph-heading"><h3 id="graph-history-heading">构建记录</h3><button class="icon-button" aria-label="关闭构建记录" @click="historyDialog?.close()"><X :size="18" /></button></header><button v-for="item in historyRows" :key="item.id" class="graph-history-row" @click="openReport(item)"><span>{{ new Date(item.created * 1000).toLocaleString() }}</span><span>{{ item.planned_papers }} 篇 · {{ buildStateLabels[item.state] }}</span></button><p v-if="!historyRows.length" class="muted">暂无构建记录</p><div class="pagination"><span>{{ historyPage }} / {{ libraryPageCount(historyTotal) }}</span><button class="icon-button" aria-label="上一页构建记录" :disabled="historyPage <= 1" @click="historyPage--"><ChevronLeft :size="17" /></button><button class="icon-button" aria-label="下一页构建记录" :disabled="historyPage >= libraryPageCount(historyTotal)" @click="historyPage++"><ChevronRight :size="17" /></button></div></dialog>
+    <dialog ref="reportDialog" class="graph-dialog graph-report-dialog" aria-labelledby="graph-report-heading"><header class="graph-heading"><h3 id="graph-report-heading">构建详情</h3><button class="icon-button" aria-label="关闭构建详情" @click="reportDialog?.close()"><X :size="18" /></button></header><p v-if="buildError" class="error-message" role="alert">{{ buildError }}</p><template v-if="report"><div class="graph-report-summary"><strong>{{ buildStateLabels[report.state] }}</strong><span>{{ completed }} / {{ report.planned_windows }} 窗口</span><span>{{ report.budget.accounted_tokens.toLocaleString() }} / {{ report.budget.limit_tokens.toLocaleString() }} Token</span></div><progress :value="completed" :max="Math.max(1, report.planned_windows)" aria-label="图谱构建进度"></progress><div class="graph-report-papers"><article v-for="p in report.report" :key="p.paper_id"><strong>{{ p.title }}</strong><span>{{ buildStateLabels[p.status] }} · {{ p.completed_windows }} / {{ p.windows }} 窗口 · {{ p.claims }} 条关系</span><p v-if="p.reason">{{ p.reason }}</p></article></div><footer class="graph-dialog-actions"><button v-if="report.budget.running" class="danger-button" :disabled="busy || report.budget.stop_requested" @click="control('stop')">停止构建</button><button v-else-if="report.state !== 'completed'" class="primary-button" :disabled="busy || report.budget.remaining_tokens <= 0" @click="control('resume')">继续构建</button></footer></template></dialog>
   </section>
 </template>

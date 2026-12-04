@@ -1,0 +1,10 @@
+max_papers: 200
+max_windows: 3600
+default_budget: 500000
+min_budget: 10000
+max_budget: 2000000
+history_limit: 20
+depths:
+  quick: 6
+  standard: 10
+  deep: 18

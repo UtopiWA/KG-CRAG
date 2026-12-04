@@ -389,6 +389,7 @@ function onComposerKey(event: KeyboardEvent) {
       </nav>
       <nav class="history-nav" aria-label="对话历史">
         <span class="nav-section">对话历史</span>
+        <div class="history-scroll">
         <p v-if="historyError" class="history-error" role="alert">{{ historyError }}</p>
         <p v-if="historyQuery.trim() && !history.length && !historyError" class="muted search-empty">没有匹配的对话。</p>
         <div v-for="item in history" :key="item.conversation_id" class="history-item">
@@ -408,6 +409,7 @@ function onComposerKey(event: KeyboardEvent) {
           <button type="button" class="icon-button history-delete" :disabled="!!deleting || historyLoading"
             :aria-label="`删除对话 ${item.title}`" @click="removeHistory(item)"><Trash2 :size="15" /></button>
           </template>
+        </div>
         </div>
       </nav>
       <div class="sidebar-status" role="status"><span :class="{ online: liveReady }"></span>{{ serviceLabel }}</div>

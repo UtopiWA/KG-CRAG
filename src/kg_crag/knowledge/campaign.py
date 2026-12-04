@@ -54,6 +54,8 @@ class GraphCampaign:
         self.workspace, self.model = workspace, model
         self.calls = 0
         self.owner: str | None = None
+        self.lease_key: str | None = None
+        self.retry_failed = False
         self.recipe = stable_id(
             "recipe",
             "section-first-v2-compact-profile-v1",
@@ -86,15 +88,30 @@ class GraphCampaign:
         prompt = (
             self.workspace / self.config.prompt_root / f"research-graph-{phase}-v1.txt"
         ).read_text(encoding="utf-8")
+        if phase == "extract" and "relations" in payload:
+            prompt += "\n" + (
+                self.workspace / self.config.prompt_root / "user-graph-extract-scope-v1.txt"
+            ).read_text(encoding="utf-8")
         prompt += "\nSOURCE JSON:\n" + json.dumps(payload, ensure_ascii=False)
-        for _ in range(attempts, self.config.max_attempts):
+        attempt_limit = (
+            attempts + self.config.max_attempts
+            if self.retry_failed and previous and previous["status"] != "done"
+            else self.config.max_attempts
+        )
+        for _ in range(attempts, attempt_limit):
             if self.calls >= self.config.batch_calls:
                 raise CampaignPaused("batch call limit reached")
             # 按 UTF-8 字节保守预留输入，附加输出硬限和消息包装；实际 usage 到达后释放差额。
             reservation = len(prompt.encode("utf-8")) + self.config.max_output_tokens + 256
             try:
                 if self.owner:
+                    self.store.lease(
+                        self.lease_key or campaign, self.owner, self.config.timeout_seconds * 3 + 30
+                    )
                     self.store.lease(campaign, self.owner, self.config.timeout_seconds * 3 + 30)
+                    self.store.lease(
+                        "knowledge-build", self.owner, self.config.timeout_seconds * 3 + 30
+                    )
                 call = self.store.reserve(campaign, key, phase, reservation)
             except ValueError as error:
                 raise CampaignPaused(str(error)) from error
@@ -159,8 +176,10 @@ class GraphCampaign:
     ) -> dict[str, Any]:
         owner = uuid.uuid4().hex
         try:
+            self.store.lease("knowledge-build", owner, self.config.timeout_seconds * 3 + 30)
             self.store.lease(campaign, owner, self.config.timeout_seconds * 3 + 30)
         except ValueError as error:
+            self.store.release("knowledge-build", owner)
             raise CampaignPaused(str(error)) from error
         self.owner = owner
         try:
@@ -169,6 +188,7 @@ class GraphCampaign:
             )
         finally:
             self.store.release(campaign, owner)
+            self.store.release("knowledge-build", owner)
             self.owner = None
 
     async def _run(

@@ -4,17 +4,35 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+from collections import Counter
 from contextlib import suppress
 from typing import Any
 from urllib.parse import urlencode
 
 from kg_crag.application.library import LibraryService
 from kg_crag.application.services import ApplicationServiceError
+from kg_crag.indexing.processed import ProcessedPaper, discover_processed
+from kg_crag.ingestion.config import load_ingestion_config
+from kg_crag.knowledge.builds import (
+    BuildRepository,
+    BuildRequest,
+    PreviewProvider,
+    UserGraphBuilder,
+    load_build_config,
+)
 from kg_crag.knowledge.campaign import CampaignPaused, GraphCampaign
-from kg_crag.knowledge.models import KnowledgeConfig, load_knowledge_config, normalized, window_page
+from kg_crag.knowledge.models import (
+    KnowledgeConfig,
+    load_knowledge_config,
+    normalized,
+    stable_id,
+    window_page,
+)
 from kg_crag.knowledge.preparation import processed_sources
 from kg_crag.knowledge.store import KnowledgeStore
 from kg_crag.models import ApplicationErrorCode
+from kg_crag.providers.base import UsageAwareLLMProvider
 from kg_crag.providers.openai_compatible import OpenAICompatibleLLMProvider
 
 
@@ -35,6 +53,172 @@ class KnowledgeApplication:
     def versions(self) -> dict[str, str]:
         snapshot = self.library._current()
         return dict(snapshot.versions) if snapshot else {}
+
+    def sources(self, versions: dict[str, str] | None = None) -> list[ProcessedPaper]:
+        versions = self.versions() if versions is None else versions
+        if not versions:
+            return []
+        config = load_ingestion_config(
+            self.workspace / self.library.settings.live_workflow_config_path
+        )
+        papers = discover_processed(self.workspace / config.paths.processed_root, versions=versions)
+        if {p.paper_id: p.processing_version for p in papers} != versions:
+            raise ValueError("部分已索引论文的文本来源不可用。")
+        return papers
+
+    def builder(self) -> UserGraphBuilder:
+        settings, config = self.library.settings, self.config()
+        provider: UsageAwareLLMProvider = PreviewProvider()
+        if settings.llm_provider == "openai-compatible" and settings.llm_api_key:
+            provider = OpenAICompatibleLLMProvider(
+                settings.llm_model,
+                api_key=settings.llm_api_key,
+                base_url=settings.llm_base_url,
+                max_output_tokens=config.max_output_tokens,
+                timeout_seconds=config.timeout_seconds,
+                structured_output=True,
+                purpose="knowledge_campaign",
+            )
+        return UserGraphBuilder(
+            GraphCampaign(
+                self.store(), config, provider, workspace=self.workspace, model=settings.llm_model
+            ),
+            load_build_config(self.workspace),
+        )
+
+    def preview_build(self, request: BuildRequest) -> dict[str, Any]:
+        try:
+            result = self.builder().plan(self.sources(), request)
+        except (ValueError, OSError) as error:
+            raise ApplicationServiceError(
+                ApplicationErrorCode.VALIDATION,
+                "无法预览，请检查已索引来源、深度和预算范围。",
+                status_code=422,
+            ) from error
+        return {key: value for key, value in result.items() if key != "manifest"}
+
+    def _idle(self) -> None:
+        with self.store().connect() as db:
+            running = db.execute(
+                "SELECT COUNT(*) FROM leases WHERE expires>?", (time.time(),)
+            ).fetchone()[0]
+        if running or (self.task and not self.task.done()):
+            raise ApplicationServiceError(
+                ApplicationErrorCode.CONFLICT, "已有图谱任务正在处理。", status_code=409
+            )
+
+    def _model_ready(self) -> None:
+        if (
+            self.library.settings.llm_provider != "openai-compatible"
+            or not self.library.settings.llm_api_key
+        ):
+            raise ApplicationServiceError(
+                ApplicationErrorCode.DEPENDENCY_UNAVAILABLE,
+                "请先配置可用的模型服务。",
+                status_code=503,
+            )
+
+    async def create_build(self, request: BuildRequest) -> dict[str, Any]:
+        self._idle()
+        builder = self.builder()
+        try:
+            papers = await asyncio.to_thread(self.sources)
+            plan = await asyncio.to_thread(builder.plan, papers, request)
+        except (ValueError, OSError) as error:
+            raise ApplicationServiceError(
+                ApplicationErrorCode.VALIDATION, "构建计划不可用，请重新预览。", status_code=422
+            ) from error
+        if request.preview_id != plan["preview_id"] or self.versions() != {
+            p.paper_id: p.processing_version for p in papers
+        }:
+            raise ApplicationServiceError(
+                ApplicationErrorCode.CONFLICT, "文献或计划已变化，请重新预览。", status_code=409
+            )
+        if not plan["new_windows"]:
+            return {"no_work": True, "preview": {k: v for k, v in plan.items() if k != "manifest"}}
+        self._model_ready()
+        self._idle()
+        identifier = builder.create(plan)
+        try:
+            builder.runner.store.lease(
+                "knowledge-build", identifier, builder.runner.config.timeout_seconds * 3 + 30
+            )
+        except ValueError as error:
+            raise ApplicationServiceError(
+                ApplicationErrorCode.CONFLICT, "已有图谱任务正在处理。", status_code=409
+            ) from error
+        self.task = asyncio.create_task(self._run_user(builder, identifier, papers))
+        return builder.repo.public(identifier)
+
+    async def _run_user(
+        self, builder: UserGraphBuilder, identifier: str, papers: list[ProcessedPaper]
+    ) -> None:
+        try:
+            await builder.run(identifier, self.versions, papers)
+        except CampaignPaused:
+            pass
+        except (ValueError, OSError):
+            row = builder.repo.get(identifier)
+            for item in row["report"]:
+                if item["status"] in {"running", "pending"}:
+                    item.update(status="paused", reason="来源或配置已变化，请重新预览。")
+            builder.repo.save(identifier, "paused", row["manifest"], row["report"])
+        finally:
+            builder.runner.store.release("knowledge-build", identifier)
+
+    def build_history(self, offset: int, limit: int) -> dict[str, Any]:
+        return BuildRepository(self.store()).history(offset, limit)
+
+    def build_detail(self, identifier: str) -> dict[str, Any]:
+        try:
+            return BuildRepository(self.store()).public(identifier)
+        except ValueError as error:
+            raise ApplicationServiceError(
+                ApplicationErrorCode.NOT_FOUND, "构建记录不存在。", status_code=404
+            ) from error
+
+    async def resume_build(self, identifier: str) -> dict[str, Any]:
+        self._idle()
+        self._model_ready()
+        builder = self.builder()
+        try:
+            row = builder.repo.get(identifier)
+        except ValueError as error:
+            raise ApplicationServiceError(
+                ApplicationErrorCode.NOT_FOUND, "构建记录不存在。", status_code=404
+            ) from error
+        if row["state"] == "completed":
+            return builder.repo.public(identifier)
+        manifest = row["manifest"]
+        if (
+            manifest["semantics"] != builder.semantics
+            or manifest["model"] != builder.runner.model
+            or manifest["recipe"] != builder.runner.recipe
+        ):
+            raise ApplicationServiceError(
+                ApplicationErrorCode.CONFLICT, "模型或配置已变化，请重新预览。", status_code=409
+            )
+        active = self.versions()
+        versions = {
+            p["paper_id"]: p["version"]
+            for p in manifest["papers"]
+            if active.get(p["paper_id"]) == p["version"]
+        }
+        try:
+            papers = await asyncio.to_thread(self.sources, versions)
+        except (ValueError, OSError) as error:
+            raise ApplicationServiceError(
+                ApplicationErrorCode.VALIDATION,
+                "冻结的文本来源无法读取，请重新预览。",
+                status_code=422,
+            ) from error
+        self._idle()
+        builder.runner.store.lease(
+            "knowledge-build", identifier, builder.runner.config.timeout_seconds * 3 + 30
+        )
+        builder.runner.store.stop(identifier, False)
+        self.task = asyncio.create_task(self._run_user(builder, identifier, papers))
+        return builder.repo.public(identifier)
 
     def overview(self) -> dict[str, Any]:
         store = self.store()
@@ -68,6 +252,8 @@ class KnowledgeApplication:
                 "SELECT id,manifest FROM campaigns ORDER BY created DESC LIMIT 5"
             ):
                 manifest = json.loads(row["manifest"])
+                if manifest.get("kind") == "user-graph-v1":
+                    continue
                 status = store.status(row["id"])
                 # 仅计算当前冻结计划的窗口，不把试点修订前的废弃工作算进进度。
                 plans = {
@@ -106,6 +292,7 @@ class KnowledgeApplication:
                 )
                 campaigns.append(status)
         return {
+            "revision": stable_id("graph-view", store.revision(), versions),
             "indexed_papers": len(versions),
             "covered_papers": sum(p["active"] for p in papers),
             "claims": total_claims,
@@ -115,13 +302,36 @@ class KnowledgeApplication:
             "message": self.message,
         }
 
-    def relations(self, query: str, paper_id: str, limit: int) -> dict[str, Any]:
+    def relations(
+        self,
+        query: str,
+        paper_id: str,
+        limit: int,
+        offset: int = 0,
+        relation: str = "",
+        node_id: str = "",
+    ) -> dict[str, Any]:
         store = self.store()
-        facts = store.claims(self.versions(), limit=self.config().max_query_facts)
+        facts = store.claims(self.versions(), limit=20000)
+        with store.connect() as db:
+            aliases = {r[0]: r[1] for r in db.execute("SELECT source,target FROM merges")}
+
+        def canonical(identifier: str) -> str:
+            seen = set()
+            while identifier in aliases and identifier not in seen:
+                seen.add(identifier)
+                identifier = aliases[identifier]
+            return identifier
+
         selected = []
         needle = normalized(query)
         for fact in facts:
             candidate = fact.candidate
+            subject_id, object_id = canonical(fact.subject_id), canonical(fact.object_id)
+            if (relation and candidate.relation != relation) or (
+                node_id and node_id not in {subject_id, object_id}
+            ):
+                continue
             haystack = normalized(
                 " ".join(
                     [
@@ -135,19 +345,26 @@ class KnowledgeApplication:
             )
             if (paper_id and fact.paper_id != paper_id) or (needle and needle not in haystack):
                 continue
+            selected.append((fact, subject_id, object_id))
+        total = len(selected)
+        rows = []
+        for fact, subject_id, object_id in selected[offset : offset + limit]:
+            candidate = fact.candidate
             window = store.window(fact.window_id)
             if window is None:
                 continue
             page = window_page(window, candidate.quote)
-            selected.append(
+            rows.append(
                 {
                     "claim_id": fact.claim_id,
                     "paper_id": fact.paper_id,
                     "title": window.title,
                     "subject": candidate.subject.name,
+                    "subject_id": subject_id,
                     "subject_kind": candidate.subject.kind,
                     "relation": candidate.relation,
                     "object": candidate.object.name,
+                    "object_id": object_id,
                     "object_kind": candidate.object.kind,
                     "quote": candidate.quote,
                     "qualifiers": candidate.qualifiers,
@@ -164,9 +381,42 @@ class KnowledgeApplication:
                     ),
                 }
             )
-            if len(selected) >= limit:
-                break
-        return {"relations": selected, "limit": limit}
+        return {"relations": rows, "limit": limit, "offset": offset, "total": total}
+
+    def neighborhood(
+        self, query: str, paper_id: str, relation: str, node_id: str
+    ) -> dict[str, Any]:
+        result = self.relations(query, paper_id, 150, relation=relation, node_id=node_id)
+        candidates = result["relations"]
+        if not query and not node_id and candidates:
+            degrees: Counter[str] = Counter()
+            for item in candidates:
+                degrees.update([item["subject_id"], item["object_id"]])
+            center = degrees.most_common(1)[0][0]
+            candidates = [
+                item for item in candidates if center in {item["subject_id"], item["object_id"]}
+            ]
+        nodes: dict[str, dict[str, str]] = {}
+        edges = []
+        for item in candidates:
+            identifiers = {item["subject_id"], item["object_id"]}
+            if len(set(nodes) | identifiers) > (60 if node_id else 30):
+                continue
+            for prefix in ("subject", "object"):
+                nodes.setdefault(
+                    item[prefix + "_id"],
+                    {
+                        "id": item[prefix + "_id"],
+                        "name": item[prefix],
+                        "kind": item[prefix + "_kind"],
+                    },
+                )
+            edges.append(item)
+        return {
+            "nodes": list(nodes.values()),
+            "relations": edges,
+            "truncated": len(edges) < result["total"],
+        }
 
     async def resume(self, identifier: str) -> dict[str, Any]:
         store = self.store()
