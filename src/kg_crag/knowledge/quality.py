@@ -1,0 +1,102 @@
+"""科研语义Schema与通用结构边界，不按论文或泛词名单猜测事实。"""
+
+from __future__ import annotations
+
+from typing import get_args
+
+from pydantic import Field, model_validator
+
+from kg_crag.knowledge.models import Kind, PublishedClaim, Relation
+from kg_crag.models.domain import StrictModel
+
+PATTERNS: dict[str, tuple[set[str], set[str]]] = {
+    "PROPOSES": ({"Paper"}, {"Method", "Model", "Dataset", "Benchmark", "Component", "Task"}),
+    "USES_MODEL": ({"Paper", "Method", "Component", "Experiment", "Benchmark"}, {"Model"}),
+    "USES_COMPONENT": (
+        {"Paper", "Method", "Model", "Component", "Experiment", "Benchmark"},
+        {"Method", "Component"},
+    ),
+    "EVALUATED_ON": ({"Paper", "Method", "Model", "Experiment"}, {"Dataset", "Benchmark", "Task"}),
+    "ADDRESSES_TASK": ({"Paper", "Method", "Model", "Benchmark"}, {"Task"}),
+    "REPORTS_RESULT": ({"Paper", "Method", "Model", "Experiment", "Benchmark"}, {"Result"}),
+    "HAS_LIMITATION": (
+        {"Paper", "Method", "Model", "Component", "Benchmark", "Dataset"},
+        {"Limitation"},
+    ),
+    "HAS_PROPERTY": (
+        {"Paper", "Method", "Model", "Component", "Benchmark", "Dataset", "Task"},
+        {"Property"},
+    ),
+    "EXTENDS": ({"Paper", "Method", "Model"}, {"Paper", "Method", "Model"}),
+    "COMPARES_WITH": ({"Paper", "Method", "Model", "Experiment"}, {"Paper", "Method", "Model"}),
+    "CITES": ({"Paper"}, {"Paper"}),
+}
+
+
+class EntityDefinition(StrictModel):
+    kind: Kind
+    description: str = Field(min_length=8, max_length=400)
+
+
+class RelationDefinition(StrictModel):
+    relation: Relation
+    description: str = Field(min_length=8, max_length=400)
+    sources: list[Kind] = Field(min_length=1, max_length=13)
+    targets: list[Kind] = Field(min_length=1, max_length=13)
+
+
+class GraphContract(StrictModel):
+    entities: list[EntityDefinition] = Field(min_length=1, max_length=13)
+    relations: list[RelationDefinition] = Field(min_length=1, max_length=11)
+
+    @model_validator(mode="after")
+    def consistent_patterns(self) -> GraphContract:
+        kinds = {e.kind for e in self.entities}
+        if len(kinds) != len(self.entities) or len({r.relation for r in self.relations}) != len(
+            self.relations
+        ):
+            raise ValueError("duplicate schema types")
+        for relation in self.relations:
+            sources, targets = PATTERNS[relation.relation]
+            if not set(relation.sources) <= kinds & sources or not set(relation.targets) <= (
+                kinds & targets
+            ):
+                raise ValueError("schema violates scientific relation roles")
+        return self
+
+    def accepts(self, claim: PublishedClaim) -> bool:
+        candidate = claim.candidate
+        return any(
+            r.relation == candidate.relation
+            and candidate.subject.kind in r.sources
+            and candidate.object.kind in r.targets
+            for r in self.relations
+        )
+
+
+def vocabulary() -> dict[str, object]:
+    return {
+        "entities": list(get_args(Kind)),
+        "relations": {
+            name: {"sources": sorted(source), "targets": sorted(target)}
+            for name, (source, target) in PATTERNS.items()
+        },
+    }
+
+
+def reviewed_claims(
+    claims: list[PublishedClaim], result: dict[str, object]
+) -> list[PublishedClaim]:
+    decisions = result.get("decisions", [])
+    required = ("supported", "identifiable", "types_correct", "direction_correct")
+    groups: dict[str, list[dict[str, object]]] = {}
+    if isinstance(decisions, list):
+        for item in decisions:
+            if isinstance(item, dict) and isinstance(item.get("claim_id"), str):
+                groups.setdefault(item["claim_id"], []).append(item)
+    accepted = {
+        key
+        for key, group in groups.items()
+        if len(group) == 1 and all(group[0].get(k) is True for k in required)
+    }
+    return [c.model_copy(update={"verified": True}) for c in claims if c.claim_id in accepted]

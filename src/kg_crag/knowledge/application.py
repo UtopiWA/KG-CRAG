@@ -23,6 +23,8 @@ from kg_crag.knowledge.builds import (
     load_build_config,
 )
 from kg_crag.knowledge.campaign import CampaignPaused, GraphCampaign
+from kg_crag.knowledge.construction import GraphConstruction
+from kg_crag.knowledge.construction_plan import ConstructionOptions
 from kg_crag.knowledge.models import (
     KnowledgeConfig,
     load_knowledge_config,
@@ -97,6 +99,65 @@ class KnowledgeApplication:
                 status_code=422,
             ) from error
         return {key: value for key, value in result.items() if key != "manifest"}
+
+    def construction(self) -> GraphConstruction:
+        return GraphConstruction(self.builder())
+
+    def estimate_construction(self, options: ConstructionOptions) -> dict[str, Any]:
+        plan = self.construction().plan(self.sources(), options)
+        return {key: value for key, value in plan.items() if key != "manifest"}
+
+    async def create_construction(
+        self, options: ConstructionOptions, preview_id: str
+    ) -> dict[str, Any]:
+        construction = self.construction()
+        plan = await asyncio.to_thread(construction.plan, self.sources(), options)
+        if plan["preview_id"] != preview_id:
+            raise ValueError("plan changed; estimate again")
+        self._idle()
+        identifier = construction.create(plan)
+        return construction.detail(identifier)
+
+    async def start_construction(
+        self, identifier: str, *, feedback: str | None = None, revision: int | None = None
+    ) -> dict[str, Any]:
+        self._idle()
+        self._model_ready()
+        construction = self.construction()
+        papers = await asyncio.to_thread(self.sources)
+        construction._windows(identifier, papers, self.versions)
+        self._idle()
+        draft = construction.get(identifier)
+        if revision is not None:
+            if draft["revision"] != revision or (
+                not draft["approved"] and draft["phase"] != "review"
+            ):
+                raise ValueError("latest sample approval required")
+            cost = construction.detail(identifier)
+            if (
+                cost["remaining_estimate"]["high"] + cost["budget"]["accounted_tokens"]
+                > cost["budget"]["limit_tokens"]
+            ):
+                raise ValueError("estimated scope exceeds remaining safety budget")
+            draft.update(approved=True, phase="building", error="")
+        store = construction.runner.store
+        store.lease(
+            "knowledge-build", identifier, construction.runner.config.timeout_seconds * 3 + 30
+        )
+        try:
+            construction.repo.assert_current(identifier)
+            if revision is None:
+                construction.prepare_sample(identifier, feedback)
+            else:
+                construction.save(identifier, draft)
+            store.stop(identifier, False)
+            self.task = asyncio.create_task(
+                construction.execute(identifier, papers, self.versions, sample=revision is None)
+            )
+        except Exception:
+            store.release("knowledge-build", identifier)
+            raise
+        return construction.detail(identifier)
 
     def _idle(self) -> None:
         with self.store().connect() as db:
@@ -193,6 +254,26 @@ class KnowledgeApplication:
             ) from error
 
     async def resume_build(self, identifier: str) -> dict[str, Any]:
+        repository = BuildRepository(self.store())
+        try:
+            repository.get(identifier)
+        except ValueError as error:
+            raise ApplicationServiceError(
+                ApplicationErrorCode.NOT_FOUND, "构建记录不存在。", status_code=404
+            ) from error
+        try:
+            repository.assert_current(identifier)
+        except ValueError as error:
+            raise ApplicationServiceError(
+                ApplicationErrorCode.CONFLICT,
+                "图谱已清空或记录不存在，请重新创建。",
+                status_code=409,
+            ) from error
+        if repository.get(identifier)["manifest"].get("kind") == "user-graph-v2":
+            draft = self.construction().get(identifier)
+            return await self.start_construction(
+                identifier, revision=draft["revision"] if draft["approved"] else None
+            )
         self._idle()
         self._model_ready()
         builder = self.builder()
@@ -274,7 +355,7 @@ class KnowledgeApplication:
                 "SELECT id,manifest FROM campaigns ORDER BY created DESC LIMIT 5"
             ):
                 manifest = json.loads(row["manifest"])
-                if manifest.get("kind") == "user-graph-v1":
+                if manifest.get("kind", "").startswith("user-graph-"):
                     continue
                 status = store.status(row["id"])
                 # 仅计算当前冻结计划的窗口，不把试点修订前的废弃工作算进进度。
@@ -443,6 +524,7 @@ class KnowledgeApplication:
     async def resume(self, identifier: str) -> dict[str, Any]:
         store = self.store()
         try:
+            store.assert_campaign_current(identifier)
             status = store.status(identifier)
         except ValueError as error:
             raise ApplicationServiceError(

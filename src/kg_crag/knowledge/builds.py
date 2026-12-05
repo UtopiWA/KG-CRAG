@@ -48,6 +48,8 @@ class BuildConfig(StrictModel):
     default_budget: int = Field(default=500000, ge=10000, le=2000000)
     min_budget: int = Field(default=10000, ge=1000, le=2000000)
     max_budget: int = Field(default=2000000, ge=1000, le=2000000)
+    sample_windows: int = Field(default=6, ge=1, le=12)
+    test_target: int = Field(default=1000000, ge=10000, le=2000000)
     # 兼容旧部署配置；报告不再按数量自动回收。
     history_limit: int | None = Field(default=None, ge=1, le=100, exclude=True, deprecated=True)
     depths: dict[Depth, int] = Field(default_factory=default_depths)
@@ -188,6 +190,11 @@ class BuildRepository:
     def public(self, identifier: str) -> dict[str, Any]:
         return self._public(self.get(identifier))
 
+    def assert_current(self, identifier: str) -> None:
+        row = self.get(identifier)
+        if row["created"] < self.store.reset_time():
+            raise ValueError("graph has been reset; create a new construction")
+
     def _public(self, row: dict[str, Any]) -> dict[str, Any]:
         identifier = row["id"]
         manifest = row["manifest"]
@@ -199,9 +206,12 @@ class BuildRepository:
                 (identifier, time.time()),
             ).fetchone()[0]
         state = "paused" if row["state"] == "running" and not active else row["state"]
+        if row["created"] < self.store.reset_time():
+            state = "reset"
         status["running"] = bool(active)
         return {
             "id": identifier,
+            "kind": manifest.get("kind", "user-graph-v1"),
             "created": row["created"],
             "state": state,
             "depth": manifest["depth"],
@@ -228,6 +238,8 @@ class BuildRepository:
             ).fetchone():
                 raise BuildRunningError("build is running")
             db.execute("DELETE FROM graph_builds WHERE id=?", (identifier,))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='graph_designs'").fetchone():
+                db.execute("DELETE FROM graph_designs WHERE id=?", (identifier,))
 
 
 class BuildRunningError(ValueError):
@@ -269,6 +281,7 @@ class UserGraphBuilder:
             model=runner.model,
         ).recipe
         runner.recipe = stable_id("user-graph-recipe", baseline, self.semantics, self.relations)
+        self.recipe = runner.recipe
 
     def bootstrap(self, papers: list[ProcessedPaper]) -> None:
         """迁移兼容的已发布窗口，不重用已被审计剔除的原始响应。"""
@@ -401,6 +414,7 @@ class UserGraphBuilder:
     async def run(
         self, identifier: str, versions: Callable[[], dict[str, str]], papers: list[ProcessedPaper]
     ) -> None:
+        self.repo.assert_current(identifier)
         row = self.repo.get(identifier)
         manifest, report = row["manifest"], row["report"]
         if (

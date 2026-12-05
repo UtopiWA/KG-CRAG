@@ -32,6 +32,8 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 构建报告不再按数量回收；BuildRepository.delete和DELETE /v1/knowledge/builds/{id}只删除graph_builds记录，租约保护运行任务，窗口检查点、事实和费用账本独立保留。历史采用SQLite索引分页，Vue提供单条确认及页码回退；具体边界见[图谱报告](user_graph_builds.md)。
 
+新版[预审构建](reviewed_graph_construction.md)由construction_plan.py组织已索引论文选择、窗口及本地估价，quality.py定义科研Schema与类型边界，construction.py调度模型提出规则、收费样本、反馈修订、批准和正式发布。独立GraphBuildView.vue通过construction API交互，继承已有预算账本与报告。GraphCampaign支持版本化Prompt及冻结上下文，旧v1脚本配方不受新增Prompt文件影响。reset_research_graph.py编排空闲重置，KnowledgeStore负责事务清图和代次保护，live.py在重置后绕过旧图后备。
+
 ## 数据与产物
 
 | 路径 | 内容 |

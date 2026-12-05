@@ -10,6 +10,7 @@ import { questionTime, showQuestionTime } from './conversation'
 import { TranscriptFollow, researchDepths } from './scrolling'
 import LibraryView from './LibraryView.vue'
 import KnowledgeView from './KnowledgeView.vue'
+import GraphBuildView from './GraphBuildView.vue'
 import {
   createConversation, deleteConversation, describeError, fetchReadiness, getConversation,
   listConversations, postQuery, renameConversation, RequestError,
@@ -40,7 +41,9 @@ const stageLabels = {
   checking: '正在检查回答和引用…',
 }
 
-const view = ref<'chat' | 'library' | 'knowledge'>('chat')
+const view = ref<'chat' | 'library' | 'knowledge' | 'graph-build'>('chat')
+const constructionId = ref<string>()
+function openConstruction(id?: string) { constructionId.value = id; view.value = 'graph-build' }
 const draft = ref('')
 const allowWeb = ref(false)
 const depthIndex = ref(1)
@@ -385,7 +388,7 @@ function onComposerKey(event: KeyboardEvent) {
         <span class="nav-section">工作台</span>
         <button class="nav-item" :class="{ current: view === 'chat' }" :aria-current="view === 'chat' ? 'page' : undefined" type="button" @click="showView('chat')"><MessageSquare :size="17" /> 文献问答</button>
         <button class="nav-item" :class="{ current: view === 'library' }" :aria-current="view === 'library' ? 'page' : undefined" type="button" @click="showView('library')"><BookOpen :size="17" /> 文献库</button>
-        <button class="nav-item" :class="{ current: view === 'knowledge' }" :aria-current="view === 'knowledge' ? 'page' : undefined" type="button" @click="showView('knowledge')"><ListTree :size="17" /> 科研图谱</button>
+        <button class="nav-item" :class="{ current: view === 'knowledge' || view === 'graph-build' }" :aria-current="view === 'knowledge' || view === 'graph-build' ? 'page' : undefined" type="button" @click="showView('knowledge')"><ListTree :size="17" /> 科研图谱</button>
       </nav>
       <nav class="history-nav" aria-label="对话历史">
         <span class="nav-section">对话历史</span>
@@ -424,7 +427,8 @@ function onComposerKey(event: KeyboardEvent) {
       </header>
 
       <KeepAlive><LibraryView v-if="view === 'library'" @activated="refreshReadiness" /></KeepAlive>
-      <KeepAlive><KnowledgeView v-if="view === 'knowledge'" /></KeepAlive>
+      <KeepAlive><KnowledgeView v-if="view === 'knowledge'" @build="openConstruction" /></KeepAlive>
+      <KeepAlive><GraphBuildView v-if="view === 'graph-build'" :identifier="constructionId" @back="showView('knowledge')" /></KeepAlive>
       <div v-show="view === 'chat'" ref="transcript" class="transcript" aria-label="对话记录" aria-live="polite" tabindex="0"
         @scroll.passive="onTranscriptScroll" @wheel.passive="($event.deltaY < 0) && follow.pause()"
         @keydown="onTranscriptKey" @touchstart.passive="touchY = $event.touches[0]?.clientY"

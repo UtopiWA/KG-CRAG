@@ -1074,6 +1074,27 @@ async def _build_graph_tool(
     if len(papers) != len(versions):
         raise ValueError("indexed graph sources are unavailable")
     papers = papers[: config.selection.max_papers]
+    # 维护重置后旧元数据/抽取缓存不能再作为空图的后备。
+    from kg_crag.knowledge.models import KnowledgeConfig, load_knowledge_config
+    from kg_crag.knowledge.ranking import load_ranking_config
+    from kg_crag.knowledge.retrieval import ResearchGraphTool
+    from kg_crag.knowledge.store import KnowledgeStore
+
+    knowledge_path = workspace_root / "configs/knowledge.yaml"
+    knowledge_config = (
+        load_knowledge_config(knowledge_path) if knowledge_path.is_file() else KnowledgeConfig()
+    )
+    database = workspace_root / knowledge_config.database
+    if database.is_file() and KnowledgeStore(database).reset_time():
+        research = await asyncio.to_thread(
+            ResearchGraphTool,
+            KnowledgeStore(database),
+            papers,
+            knowledge_config,
+            None,
+            load_ranking_config(workspace_root / "configs/knowledge-ranking.yaml"),
+        )
+        return research, research.version
     plan = load_cached_graph(papers, config, workspace_root=workspace_root, model=model)
     store = InMemoryGraphStore()
     await store.ensure_graph(plan.identity)
@@ -1092,16 +1113,6 @@ async def _build_graph_tool(
             }
         ),
     )
-    from kg_crag.knowledge.models import KnowledgeConfig, load_knowledge_config
-    from kg_crag.knowledge.ranking import load_ranking_config
-    from kg_crag.knowledge.retrieval import ResearchGraphTool
-    from kg_crag.knowledge.store import KnowledgeStore
-
-    knowledge_path = workspace_root / "configs/knowledge.yaml"
-    knowledge_config = (
-        load_knowledge_config(knowledge_path) if knowledge_path.is_file() else KnowledgeConfig()
-    )
-    database = workspace_root / knowledge_config.database
     if database.is_file():
         # 新图按来源版本而非当前回答模型筛选，避免切换模型后图谱失效。
         research = await asyncio.to_thread(

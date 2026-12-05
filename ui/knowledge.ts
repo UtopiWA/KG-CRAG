@@ -61,11 +61,12 @@ export interface GraphNode { id: string; name: string; kind: string }
 export interface Neighborhood { nodes: GraphNode[]; relations: GraphRelation[]; truncated: boolean }
 export interface BuildPreview { preview_id: string; papers: number; windows: number; reused_windows: number; new_windows: number; estimated_tokens: number; budget_tokens: number }
 export interface BuildReport {
+  kind?: string
   id: string; created: number; state: string; depth: string; planned_windows: number; planned_papers: number
   budget: GraphCampaign
   report: { paper_id: string; title: string; status: string; windows: number; completed_windows: number; reused_windows: number; claims: number; reason: string }[]
 }
-export const buildStateLabels: Record<string, string> = { pending: '等待处理', running: '正在构建', paused: '已暂停', completed: '已完成', completed_with_errors: '部分未完成', empty: '未提取到关系', skipped: '已跳过', failed: '未完成' }
+export const buildStateLabels: Record<string, string> = { pending: '等待处理', running: '正在构建', paused: '已暂停', completed: '已完成', completed_with_errors: '部分未完成', empty: '未提取到关系', skipped: '已跳过', failed: '未完成', awaiting_sample: '待试抽取', awaiting_approval: '待确认样本', reset: '图谱已清空' }
 export function graphNeighborhood(q: string, paperId: string, relation = '', nodeId = '', signal?: AbortSignal) {
   const params = new URLSearchParams({ q, paper_id: paperId, node_id: nodeId })
   if (relation) params.set('relation', relation)

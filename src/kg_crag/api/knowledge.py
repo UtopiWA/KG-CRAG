@@ -6,15 +6,103 @@ import asyncio
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Path, Query, Request, Response
+from pydantic import Field
 
 from kg_crag.api.origin import require_same_origin
+from kg_crag.application.services import ApplicationServiceError
 from kg_crag.knowledge.application import KnowledgeApplication
 from kg_crag.knowledge.builds import BuildRequest, load_build_config
+from kg_crag.knowledge.construction_plan import ConstructionOptions
 from kg_crag.knowledge.models import Relation
+from kg_crag.models import ApplicationErrorCode
+from kg_crag.models.domain import StrictModel
+
+
+class ConstructionCreate(StrictModel):
+    options: ConstructionOptions
+    preview_id: str = Field(min_length=1, max_length=100)
+
+
+class SampleRequest(StrictModel):
+    feedback: str | None = Field(default="", max_length=2000)
+
+
+class ApprovalRequest(StrictModel):
+    revision: int = Field(ge=1)
 
 
 def create_knowledge_router(service: KnowledgeApplication) -> APIRouter:
     router = APIRouter(prefix="/v1/knowledge", tags=["科研图谱"])
+
+    def invalid_plan(error: Exception) -> ApplicationServiceError:
+        return ApplicationServiceError(
+            ApplicationErrorCode.VALIDATION,
+            "计划或来源已变化，请重新估算并确认样本。",
+            status_code=422,
+        )
+
+    @router.get("/construction/options")
+    async def construction_options() -> dict[str, Any]:
+        sources = await asyncio.to_thread(service.sources)
+        config = load_build_config(service.workspace)
+        return {
+            "papers": [
+                {"paper_id": p.paper_id, "title": p.paper.title if p.paper else p.paper_id}
+                for p in sources
+            ],
+            "hard_limit": config.max_budget,
+            "test_target": config.test_target,
+            "max_windows": config.max_windows,
+        }
+
+    @router.post("/construction/estimate")
+    async def construction_estimate(body: ConstructionOptions, request: Request) -> dict[str, Any]:
+        require_same_origin(request)
+        try:
+            return await asyncio.to_thread(service.estimate_construction, body)
+        except (ValueError, OSError) as error:
+            raise invalid_plan(error) from error
+
+    @router.post("/construction", status_code=201)
+    async def construction_create(body: ConstructionCreate, request: Request) -> dict[str, Any]:
+        require_same_origin(request)
+        try:
+            return await service.create_construction(body.options, body.preview_id)
+        except (ValueError, OSError) as error:
+            raise invalid_plan(error) from error
+
+    @router.get("/construction/{identifier}")
+    async def construction_detail(
+        identifier: Annotated[str, Path(pattern=r"^[a-zA-Z0-9_-]{1,80}$")],
+    ) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(service.construction().detail, identifier)
+        except (ValueError, OSError) as error:
+            raise invalid_plan(error) from error
+
+    @router.post("/construction/{identifier}/sample", status_code=202)
+    async def construction_sample(
+        identifier: Annotated[str, Path(pattern=r"^[a-zA-Z0-9_-]{1,80}$")],
+        body: SampleRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        require_same_origin(request)
+        try:
+            return await service.start_construction(identifier, feedback=body.feedback)
+        except (ValueError, OSError) as error:
+            raise invalid_plan(error) from error
+
+    @router.post("/construction/{identifier}/approve", status_code=202)
+    async def construction_approve(
+        identifier: Annotated[str, Path(pattern=r"^[a-zA-Z0-9_-]{1,80}$")],
+        body: ApprovalRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        require_same_origin(request)
+        try:
+            return await service.start_construction(identifier, revision=body.revision)
+        except (ValueError, OSError) as error:
+            raise invalid_plan(error) from error
 
     @router.get("/overview")
     async def overview() -> dict[str, Any]:

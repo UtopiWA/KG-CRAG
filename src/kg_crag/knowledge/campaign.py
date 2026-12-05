@@ -56,6 +56,8 @@ class GraphCampaign:
         self.owner: str | None = None
         self.lease_key: str | None = None
         self.retry_failed = False
+        self.prompt_names: dict[str, str] = {}
+        self.request_context: dict[str, Any] = {}
         self.recipe = stable_id(
             "recipe",
             "section-first-v2-compact-profile-v1",
@@ -64,12 +66,20 @@ class GraphCampaign:
             [
                 (p.name, p.read_text(encoding="utf-8"))
                 for p in sorted((workspace / config.prompt_root).glob("research-graph-*-v1.txt"))
+                if p.name
+                in {
+                    "research-graph-extract-v1.txt",
+                    "research-graph-review-v1.txt",
+                    "research-graph-resolve-v1.txt",
+                    "research-graph-profile-v1.txt",
+                }
             ],
         )
 
     async def request(
         self, campaign: str, key: str, phase: str, paper: str, payload: dict[str, Any]
     ) -> dict[str, Any]:
+        self.store.assert_campaign_current(campaign)
         self.store.add_task(campaign, key, phase, paper)
         self.store.record_producer(campaign, key, self.model, self.recipe)
         previous = self.store.task(campaign, key)
@@ -85,19 +95,30 @@ class GraphCampaign:
             attempts = db.execute(
                 "SELECT COUNT(*) FROM calls WHERE campaign=? AND task=?", (campaign, key)
             ).fetchone()[0]
-        prompt = (
-            self.workspace / self.config.prompt_root / f"research-graph-{phase}-v1.txt"
-        ).read_text(encoding="utf-8")
-        if phase == "extract" and "relations" in payload:
-            prompt += "\n" + (
-                self.workspace / self.config.prompt_root / "user-graph-extract-scope-v1.txt"
-            ).read_text(encoding="utf-8")
-        prompt += "\nSOURCE JSON:\n" + json.dumps(payload, ensure_ascii=False)
+        prompt = self.build_prompt(phase, payload)
         attempt_limit = (
             attempts + self.config.max_attempts
             if self.retry_failed and previous and previous["status"] != "done"
             else self.config.max_attempts
         )
+        return await self._request_attempts(campaign, key, phase, prompt, attempts, attempt_limit)
+
+    def build_prompt(self, phase: str, payload: dict[str, Any]) -> str:
+        name = self.prompt_names.get(phase, f"research-graph-{phase}-v1.txt")
+        prompt = (self.workspace / self.config.prompt_root / name).read_text(encoding="utf-8")
+        if phase == "extract" and "relations" in payload:
+            prompt += "\n" + (
+                self.workspace / self.config.prompt_root / "user-graph-extract-scope-v1.txt"
+            ).read_text(encoding="utf-8")
+        return (
+            prompt
+            + "\nSOURCE JSON:\n"
+            + json.dumps({**self.request_context, **payload}, ensure_ascii=False)
+        )
+
+    async def _request_attempts(
+        self, campaign: str, key: str, phase: str, prompt: str, attempts: int, attempt_limit: int
+    ) -> dict[str, Any]:
         for _ in range(attempts, attempt_limit):
             if self.calls >= self.config.batch_calls:
                 raise CampaignPaused("batch call limit reached")
@@ -136,6 +157,10 @@ class GraphCampaign:
                     )
                 else:
                     validate_auxiliary_response(phase, data)
+                    if phase == "schema":
+                        from kg_crag.knowledge.quality import GraphContract
+
+                        data = GraphContract.model_validate(data).model_dump(mode="json")
                 self.store.finish_task(campaign, key, result=data)
                 return data
             except asyncio.CancelledError:

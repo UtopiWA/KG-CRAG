@@ -363,6 +363,49 @@ textarea:disabled { opacity: .5; cursor: not-allowed; }
 .graph-history-open { display: flex; flex: 1; min-width: 0; flex-wrap: wrap; justify-content: space-between; gap: 10px; padding: 4px 0; border: 0; background: white; color: inherit; font-size: .85rem; text-align: left; }
 .graph-history-open:hover { color: var(--blue); }
 .graph-history-row > .danger-button { flex-shrink: 0; }
+.graph-build-view { flex: 1; overflow-y: auto; padding: 28px 32px 60px; }
+.graph-build-title { display: flex; align-items: center; gap: 12px; }
+.graph-build-steps { display: flex; flex-wrap: wrap; gap: 14px; margin: 24px 0; color: var(--muted); font-size: .9rem; }
+.graph-build-steps span { padding: 8px 15px; border-radius: 8px; background: #f5f7fa; }
+.graph-build-steps .active { color: var(--blue-strong); background: #edf5ff; }
+.graph-build-config { display: grid; grid-template-columns: 1.05fr 1fr; align-items: start; gap: 20px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.graph-build-card { min-width: 0; margin-bottom: 20px; padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: white; }
+.graph-build-card h3 { margin: 0 0 18px; font-size: 1rem; }
+.graph-build-card .graph-heading h3 { margin: 0; }
+.graph-source-toolbar { display: flex; gap: 8px; margin: 18px 0 12px; }
+.graph-source-toolbar .search-input { flex: 1; min-width: 0; }
+.graph-source-list { max-height: 350px; overflow: auto; scrollbar-gutter: stable; }
+.graph-source-choice { display: flex; gap: 11px; align-items: flex-start; padding: 11px 5px; line-height: 1.5; font-size: .9rem; cursor: pointer; }
+.graph-source-choice input, .graph-check input { width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--blue); flex-shrink: 0; }
+.graph-source-choice:hover { background: #f5f9ff; }
+.graph-build-fields { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; }
+.graph-build-fields .graph-field { flex: 1; min-width: 130px; }
+.graph-check { display: flex; align-items: flex-start; gap: 8px; font-size: .88rem; }
+.graph-build-card textarea, .graph-build-card select, .graph-build-card input[type=number] { width: 100%; border: 1px solid #d9e2ef; border-radius: 8px; padding: 9px 11px; font: inherit; background: white; color: var(--ink); }
+.graph-build-card textarea { resize: vertical; }
+.graph-build-card .graph-field { margin-bottom: 14px; }
+.graph-advanced summary { color: var(--blue-strong); cursor: pointer; padding: 10px 0; font-size: .9rem; }
+.graph-section-options { display: flex; flex-wrap: wrap; gap: 13px 18px; margin: 10px 0; }
+.graph-paper-limits { max-height: 250px; overflow-y: auto; }
+.graph-paper-limits label { display: flex; align-items: center; gap: 12px; padding: 8px 0; font-size: .85rem; }
+.graph-paper-limits span { flex: 1; }
+.graph-paper-limits input[type=number] { width: 82px; }
+.graph-estimate-card { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 20px; }
+.graph-estimate-card .graph-heading { width: 100%; }
+.graph-estimate-card > strong { color: var(--blue-strong); font-size: 1.2rem; }
+.graph-estimate-card > .primary-button { margin-left: auto; }
+.graph-schema-grid { display: grid; grid-template-columns: 1fr 1.3fr; gap: 28px; }
+.graph-schema-grid h4 { color: var(--muted); font-size: .85rem; font-weight: 500; }
+.graph-schema-grid p { display: flex; flex-direction: column; gap: 6px; padding-bottom: 12px; line-height: 1.6; border-bottom: 1px solid var(--line); font-size: .9rem; }
+.graph-schema-grid small { color: var(--blue-strong); }
+.graph-sample-list { max-height: 620px; overflow-y: auto; }
+.graph-sample-list h4 { line-height: 1.6; }
+.graph-sample-claim { padding: 16px; margin: 12px 0; border: 1px solid #deebfa; border-radius: 10px; background: #f8fbff; }
+.graph-sample-claim > div { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.graph-sample-claim blockquote { margin: 12px 0; line-height: 1.7; font-size: .9rem; overflow-wrap: anywhere; }
+.graph-sample-claim > a { display: block; margin-top: 12px; color: var(--blue-strong); font-size: .85rem; }
+.graph-build-view progress { width: 100%; accent-color: var(--blue); }
+@media (max-width: 1000px) { .graph-build-config, .graph-schema-grid { grid-template-columns: 1fr; } .graph-build-view { padding: 20px 18px 40px; } }
 .graph-report-summary { display: flex; flex-wrap: wrap; gap: 12px; margin: 23px 0 12px; font-size: .85rem; }
 .graph-report-summary strong { margin-right: auto; color: var(--blue); }
 .graph-dialog progress { width: 100%; height: 7px; accent-color: var(--blue); }

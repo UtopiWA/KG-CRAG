@@ -59,7 +59,8 @@ class ResearchGraphTool(GraphTool):
         fallback: GraphTool | None = None,
         ranking: GraphRankingConfig | None = None,
     ) -> None:
-        self.store, self.config, self.fallback = store, config, fallback
+        self.store, self.config = store, config
+        self.fallback = None if store.reset_time() else fallback
         self.papers = {p.paper_id: p for p in papers}
         self.chunks = {c.chunk_id: c for p in papers for c in p.chunks}
         self.facts = self._valid_claims()

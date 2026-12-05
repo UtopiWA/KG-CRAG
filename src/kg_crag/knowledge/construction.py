@@ -1,0 +1,540 @@
+"""免费计划、付费样本预审与正式抽取共享一次持久预算。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections import defaultdict
+from collections.abc import Callable
+from typing import Any
+
+from kg_crag.indexing.processed import ProcessedPaper
+from kg_crag.knowledge.builds import UserGraphBuilder
+from kg_crag.knowledge.campaign import CampaignPaused
+from kg_crag.knowledge.construction_plan import ConstructionOptions, estimate_cost, selected_windows
+from kg_crag.knowledge.models import (
+    ClaimResponse,
+    KnowledgeWindow,
+    PublishedClaim,
+    materialize,
+    normalized,
+    stable_id,
+    window_page,
+)
+from kg_crag.knowledge.quality import GraphContract, reviewed_claims, vocabulary
+
+
+class GraphConstruction:
+    def __init__(self, builder: UserGraphBuilder) -> None:
+        self.builder, self.runner, self.repo = builder, builder.runner, builder.repo
+        self.runner.prompt_names = {
+            "extract": "research-graph-extract-v2.txt",
+            "review": "research-graph-review-v2.txt",
+        }
+        self.recipe = stable_id(
+            "reviewed-construction-v1",
+            builder.recipe,
+            [
+                (
+                    name,
+                    (self.runner.workspace / self.runner.config.prompt_root / name).read_text(
+                        encoding="utf-8"
+                    ),
+                )
+                for name in [*self.runner.prompt_names.values(), "research-graph-schema-v1.txt"]
+            ],
+        )
+        self.runner.recipe = self.recipe
+        with self.runner.store.connect() as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS graph_designs("
+                "id TEXT PRIMARY KEY,payload TEXT NOT NULL)"
+            )
+
+    def plan(self, papers: list[ProcessedPaper], options: ConstructionOptions) -> dict[str, Any]:
+        sources, windows = selected_windows(
+            papers,
+            options,
+            self.runner.config,
+            self.builder.config.max_papers,
+            self.builder.config.max_windows,
+        )
+        prompt_chars = len(
+            self.runner.build_prompt(
+                "extract",
+                {
+                    "contract": vocabulary(),
+                    "focus": options.focus,
+                    "feedback": "",
+                },
+            )
+        )
+        manifest: dict[str, Any] = {
+            "kind": "user-graph-v2",
+            "depth": "custom",
+            "recipe": self.recipe,
+            "model": self.runner.model,
+            "budget_tokens": self.builder.config.max_budget,
+            "options": options.model_dump(mode="json"),
+            "papers": [
+                {
+                    "paper_id": p.paper_id,
+                    "version": p.processing_version,
+                    "title": p.paper.title if p.paper else p.paper_id,
+                    "windows": [w.window_id for w in windows[p.paper_id]],
+                }
+                for p in sources
+            ],
+            "planned_windows": sum(map(len, windows.values())),
+            "estimate": estimate_cost(windows, options, self.runner.config, prompt_chars),
+        }
+        return {
+            "preview_id": stable_id("construction-plan", manifest),
+            "manifest": manifest,
+            "estimate": manifest["estimate"],
+            "windows": manifest["planned_windows"],
+            "papers": [
+                {"paper_id": p["paper_id"], "title": p["title"], "windows": len(p["windows"])}
+                for p in manifest["papers"]
+            ],
+            "hard_limit": manifest["budget_tokens"],
+            "test_target": self.builder.config.test_target,
+        }
+
+    def create(self, plan: dict[str, Any]) -> str:
+        if plan["estimate"]["high"] > plan["hard_limit"]:
+            raise ValueError("estimated scope exceeds safety limit")
+        identifier = self.builder.create(plan)
+        self.save(
+            identifier,
+            {
+                "revision": 0,
+                "phase": "draft",
+                "feedback": "",
+                "schema": None,
+                "samples": [],
+                "approved": False,
+                "error": "",
+            },
+        )
+        self._state(identifier, "awaiting_sample")
+        return identifier
+
+    def get(self, identifier: str) -> dict[str, Any]:
+        with self.runner.store.connect() as db:
+            row = db.execute(
+                "SELECT payload FROM graph_designs WHERE id=?", (identifier,)
+            ).fetchone()
+        if row is None:
+            raise ValueError("construction not found")
+        value: dict[str, Any] = json.loads(row[0])
+        return value
+
+    def save(self, identifier: str, value: dict[str, Any]) -> None:
+        with self.runner.store.connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO graph_designs VALUES(?,?)", (identifier, json.dumps(value))
+            )
+
+    def detail(self, identifier: str) -> dict[str, Any]:
+        self.repo.assert_current(identifier)
+        row = self.repo.get(identifier)
+        draft = self.get(identifier)
+        public = self.repo.public(identifier)
+        completed = (
+            sum(p["completed_windows"] for p in row["report"])
+            if draft["approved"]
+            else len(draft["samples"])
+        )
+        total = max(1, row["manifest"]["planned_windows"])
+        usage = sum(
+            p["tokens"] for p in public["budget"]["phases"] if p["phase"] in {"extract", "review"}
+        )
+        original = row["manifest"]["estimate"]
+        rate = (
+            max(0.5, min(2.5, usage / max(1, completed * original["low"] / total)))
+            if completed
+            else 1
+        )
+        remaining = {
+            key: round(original[key] * max(0, total - completed) / total * rate)
+            for key in ("low", "high")
+        }
+        return {
+            **public,
+            **draft,
+            "options": row["manifest"]["options"],
+            "estimate": row["manifest"]["estimate"],
+            "remaining_estimate": remaining,
+            "test_target": self.builder.config.test_target,
+            "papers": [
+                {"paper_id": p["paper_id"], "title": p["title"], "windows": len(p["windows"])}
+                for p in row["manifest"]["papers"]
+            ],
+        }
+
+    def _state(self, identifier: str, state: str) -> None:
+        row = self.repo.get(identifier)
+        self.repo.save(identifier, state, row["manifest"], row["report"])
+
+    def prepare_sample(self, identifier: str, feedback: str | None) -> None:
+        self.repo.assert_current(identifier)
+        draft = self.get(identifier)
+        if draft["approved"]:
+            raise ValueError("approved construction cannot change its rules")
+        if feedback is not None or draft["revision"] == 0:
+            draft.update(
+                revision=draft["revision"] + 1,
+                feedback=feedback or "",
+                schema=None,
+                samples=[],
+                error="",
+            )
+        draft.update(phase="sampling", error="")
+        self.save(identifier, draft)
+
+    def _windows(
+        self, identifier: str, papers: list[ProcessedPaper], versions: Callable[[], dict[str, str]]
+    ) -> tuple[dict[str, Any], dict[str, list[KnowledgeWindow]]]:
+        self.repo.assert_current(identifier)
+        manifest = self.repo.get(identifier)["manifest"]
+        if manifest["recipe"] != self.recipe or manifest["model"] != self.runner.model:
+            raise ValueError("model or extraction configuration changed")
+        expected = {p["paper_id"]: p["version"] for p in manifest["papers"]}
+        if any(versions().get(key) != version for key, version in expected.items()):
+            raise ValueError("selected indexed sources changed")
+        _, windows = selected_windows(
+            [p for p in papers if p.paper_id in expected],
+            ConstructionOptions.model_validate(manifest["options"]),
+            self.runner.config,
+            self.builder.config.max_papers,
+            self.builder.config.max_windows,
+        )
+        if {key: [w.window_id for w in value] for key, value in windows.items()} != {
+            p["paper_id"]: p["windows"] for p in manifest["papers"]
+        }:
+            raise ValueError("frozen windows changed")
+        return manifest, windows
+
+    async def execute(
+        self,
+        identifier: str,
+        papers: list[ProcessedPaper],
+        versions: Callable[[], dict[str, str]],
+        *,
+        sample: bool,
+    ) -> None:
+        store, draft = self.runner.store, self.get(identifier)
+        try:
+            store.lease("knowledge-build", identifier, self.runner.config.timeout_seconds * 3 + 30)
+            self.runner.owner, self.runner.lease_key = identifier, "knowledge-build"
+            self.runner.retry_failed = True
+            manifest, windows = self._windows(identifier, papers, versions)
+            self._state(identifier, "running")
+            options = ConstructionOptions.model_validate(manifest["options"])
+            self.runner.request_context = {"focus": options.focus, "feedback": draft["feedback"]}
+            if sample and draft["schema"] is None:
+                representatives = self._samples(windows)
+                self.runner.calls = 0
+                result = await self.runner.request(
+                    identifier,
+                    stable_id("construction-schema", self.recipe, draft["revision"]),
+                    "schema",
+                    "",
+                    {
+                        "vocabulary": vocabulary(),
+                        "windows": [
+                            {"title": w.title, "section": w.section, "text": w.text}
+                            for w in representatives
+                        ],
+                    },
+                )
+                draft["schema"] = GraphContract.model_validate(result).model_dump(mode="json")
+                self.save(identifier, draft)
+            contract = GraphContract.model_validate(draft["schema"])
+            self.runner.request_context["contract"] = contract.model_dump(mode="json")
+            semantics = stable_id(
+                "reviewed-units",
+                self.recipe,
+                {
+                    "focus": options.focus,
+                    "review": options.review,
+                    "extra_passes": options.extra_passes,
+                },
+                draft["feedback"],
+                contract.model_dump(),
+            )
+            self.runner.recipe = semantics
+            if sample:
+                samples = []
+                for window in self._samples(windows):
+                    claims = await self._extract(identifier, window, contract, semantics, options)
+                    samples.append(
+                        {
+                            "title": window.title,
+                            "paper_id": window.paper_id,
+                            "page": window.pages[0] if window.pages else None,
+                            "claims": [self._claim(c, window) for c in claims],
+                        }
+                    )
+                    draft["samples"] = samples
+                    self.save(identifier, draft)
+                if not any(s["claims"] for s in samples):
+                    raise ValueError("sample contains no verified scientific relation")
+                self._windows(identifier, papers, versions)
+                draft.update(phase="review", error="")
+                self.save(identifier, draft)
+                self._state(identifier, "awaiting_approval")
+            else:
+                if not draft["approved"]:
+                    raise ValueError("latest sample must be approved")
+                await self._build(
+                    identifier, manifest, windows, contract, semantics, options, versions
+                )
+                draft.update(phase=self.repo.get(identifier)["state"], error="")
+                self.save(identifier, draft)
+        except (CampaignPaused, ValueError, OSError, asyncio.CancelledError) as error:
+            reason = (
+                "已停止，进度已保存。"
+                if "stopped" in str(error)
+                else (
+                    "已达到安全上限，进度已保存。"
+                    if "budget" in str(error)
+                    else "处理未完成，请检查来源或调整抽取要求后重试。"
+                )
+            )
+            draft.update(phase="paused", error=reason)
+            self.save(identifier, draft)
+            row = self.repo.get(identifier)
+            for summary in row["report"]:
+                if summary["status"] == "running":
+                    summary.update(status="paused", reason=reason)
+            self.repo.save(identifier, "paused", row["manifest"], row["report"])
+            self._state(identifier, "paused")
+            if isinstance(error, asyncio.CancelledError):
+                raise
+        finally:
+            store.release("knowledge-build", identifier)
+            store.release(identifier, identifier)
+            self.runner.owner = None
+
+    def _samples(self, windows: dict[str, list[KnowledgeWindow]]) -> list[KnowledgeWindow]:
+        pools = [value for value in windows.values() if value]
+        limit = self.builder.config.sample_windows
+        # 跨论文均匀取样；论文少时再轮转到各篇后续章节。
+        chosen = (
+            pools if len(pools) <= limit else [pools[i * len(pools) // limit] for i in range(limit)]
+        )
+        return [pool[depth] for depth in range(limit) for pool in chosen if depth < len(pool)][
+            :limit
+        ]
+
+    async def _extract(
+        self,
+        identifier: str,
+        window: KnowledgeWindow,
+        contract: GraphContract,
+        semantics: str,
+        options: ConstructionOptions,
+    ) -> list[PublishedClaim]:
+        if self.runner.store.status(identifier)["stop_requested"]:
+            raise CampaignPaused("campaign stopped")
+        cached = self.repo.unit(window, semantics)
+        if cached is not None:
+            return [PublishedClaim.model_validate(c) for c in cached["claims"]]
+        claims: dict[str, PublishedClaim] = {}
+        for number in range(1 + options.extra_passes):
+            self.runner.calls = 0
+            key = stable_id("reviewed-extract", semantics, window.window_id, number)
+            result = await self.runner.request(
+                identifier,
+                key,
+                "extract",
+                window.paper_id,
+                {
+                    "title": window.title,
+                    "section": window.section,
+                    "text": window.text,
+                    "existing": [c.candidate.model_dump() for c in claims.values()],
+                    "instruction": "Only additional independent facts"
+                    if number
+                    else "Extract useful facts",
+                },
+            )
+            accepted, _ = materialize(
+                window,
+                ClaimResponse.model_validate({"claims": result["claims"]}),
+                model=self.runner.model,
+                recipe=semantics,
+                min_confidence=self.runner.config.min_confidence,
+            )
+            for claim in accepted:
+                if contract.accepts(claim):
+                    claims[claim.claim_id] = claim
+        candidates = list(claims.values())
+        if candidates:
+            candidates = await self._review(identifier, window, candidates, semantics)
+        self.repo.cache(window, semantics, candidates, [r.relation for r in contract.relations])
+        return candidates
+
+    async def _review(
+        self,
+        identifier: str,
+        window: KnowledgeWindow,
+        claims: list[PublishedClaim],
+        semantics: str,
+    ) -> list[PublishedClaim]:
+        # 局部短编号控制重复引用哈希的输出开销；仍保留完整原文归属。
+        local = {f"c{i}": c for i, c in enumerate(claims, 1)}
+        self.runner.calls = 0
+        result = await self.runner.request(
+            identifier,
+            stable_id("reviewed-review", semantics, [c.claim_id for c in claims]),
+            "review",
+            window.paper_id,
+            {
+                "title": window.title,
+                "text": window.text,
+                "claims": [
+                    {"claim_id": key, **c.candidate.model_dump()} for key, c in local.items()
+                ],
+            },
+        )
+        for decision in result.get("decisions", []):
+            if (
+                isinstance(decision, dict)
+                and isinstance(decision.get("claim_id"), str)
+                and decision["claim_id"] in local
+            ):
+                decision["claim_id"] = local[decision["claim_id"]].claim_id
+        return reviewed_claims(claims, result)
+
+    async def _build(
+        self,
+        identifier: str,
+        manifest: dict[str, Any],
+        windows: dict[str, list[KnowledgeWindow]],
+        contract: GraphContract,
+        semantics: str,
+        options: ConstructionOptions,
+        versions: Callable[[], dict[str, str]],
+    ) -> None:
+        row = self.repo.get(identifier)
+        report = row["report"]
+        for record, summary in zip(manifest["papers"], report, strict=True):
+            if summary["status"] in {"completed", "empty"}:
+                continue
+            try:
+                summary.update(status="running", completed_windows=0, reused_windows=0, reason="")
+                accepted: dict[str, PublishedClaim] = {}
+                for window in windows[record["paper_id"]]:
+                    cached = self.repo.unit(window, semantics)
+                    claims = await self._extract(identifier, window, contract, semantics, options)
+                    accepted.update((c.claim_id, c) for c in claims)
+                    summary["completed_windows"] += 1
+                    summary["reused_windows"] += cached is not None
+                    self.repo.save(identifier, "running", manifest, report)
+                    await asyncio.sleep(0)
+                claims = (
+                    await self._reconcile(identifier, list(accepted.values()), semantics)
+                    if options.review == "full"
+                    else list(accepted.values())
+                )
+                publication_windows = {w.window_id: w for w in windows[record["paper_id"]]}
+                # 相同语义下加深/减少范围均保留先前通过的其它窗口，不混入旧配方事实。
+                selected_ids = set(publication_windows)
+                for old in self.runner.store.claims(
+                    {record["paper_id"]: record["version"]}, limit=20000
+                ):
+                    if old.recipe != semantics or old.window_id in selected_ids:
+                        continue
+                    source = self.runner.store.window(old.window_id)
+                    if source is not None:
+                        publication_windows[source.window_id] = source
+                        claims.append(old)
+                if versions().get(record["paper_id"]) != record["version"]:
+                    raise ValueError("source changed before publication")
+                if self.runner.store.status(identifier)["stop_requested"]:
+                    raise CampaignPaused("campaign stopped")
+                self.runner.store.publish(
+                    record["paper_id"],
+                    record["version"],
+                    record["title"],
+                    {},
+                    list(publication_windows.values()),
+                    claims,
+                    semantic_metadata=False,
+                )
+                self.runner.calls = 0
+                if claims:
+                    await self.runner.resolve(identifier, record["paper_id"], claims)
+                summary.update(status="completed" if claims else "empty", claims=len(claims))
+                self.repo.save(identifier, "running", manifest, report)
+            except CampaignPaused as error:
+                if "budget" in str(error) or "stopped" in str(error):
+                    raise
+                summary.update(status="failed", reason="模型处理未完成，可继续重试。")
+            except (ValueError, OSError):
+                summary.update(status="failed", reason="来源或结构校验未通过。")
+            self.repo.save(identifier, "running", manifest, report)
+        state = (
+            "completed_with_errors" if any(p["status"] == "failed" for p in report) else "completed"
+        )
+        self.repo.save(identifier, state, manifest, report)
+
+    async def _reconcile(
+        self,
+        identifier: str,
+        claims: list[PublishedClaim],
+        semantics: str,
+    ) -> list[PublishedClaim]:
+        groups: dict[tuple[str, str], list[PublishedClaim]] = defaultdict(list)
+        for claim in claims:
+            groups[
+                (normalized(claim.candidate.subject.name), normalized(claim.candidate.object.name))
+            ].append(claim)
+        retained = {c.claim_id: c for c in claims}
+        for group in groups.values():
+            if (
+                len(group) < 2
+                or len(
+                    {
+                        (c.candidate.relation, c.candidate.subject.kind, c.candidate.object.kind)
+                        for c in group
+                    }
+                )
+                < 2
+            ):
+                continue
+            for start in range(0, len(group), 12):
+                batch = group[start : start + 12]
+                window = KnowledgeWindow(
+                    window_id="conflict",
+                    paper_id=batch[0].paper_id,
+                    processing_version=batch[0].processing_version,
+                    title="Source-grounded consistency",
+                    section="",
+                    chunk_ids=[],
+                    chunk_hashes=[],
+                    pages=[],
+                    text="\n".join(dict.fromkeys(c.candidate.quote for c in batch)),
+                )
+                valid = {
+                    c.claim_id for c in await self._review(identifier, window, batch, semantics)
+                }
+                for c in batch:
+                    if c.claim_id not in valid:
+                        retained.pop(c.claim_id, None)
+        return list(retained.values())
+
+    @staticmethod
+    def _claim(claim: PublishedClaim, window: KnowledgeWindow) -> dict[str, Any]:
+        return {
+            "subject": claim.candidate.subject.model_dump(),
+            "relation": claim.candidate.relation,
+            "object": claim.candidate.object.model_dump(),
+            "quote": claim.candidate.quote,
+            "page": window_page(window, claim.candidate.quote),
+            "qualifiers": claim.candidate.qualifiers,
+            "verified": claim.verified,
+        }

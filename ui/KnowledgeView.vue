@@ -3,11 +3,10 @@ import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } fro
 import { Search, RefreshCw, X, Network, List, History, Hammer, ChevronLeft, ChevronRight, LoaderCircle, Trash2 } from 'lucide-vue-next'
 import GraphCanvas from './GraphCanvas.vue'
 import GraphRelationCard from './GraphRelationCard.vue'
-import { buildStateLabels, controlGraph, deleteGraphBuild, graphBuildDetail, graphBuildHistory, graphNeighborhood, listGraphRelations, loadGraphOverview, matchPapers, previewGraphBuild, relationLabels, resumeGraphBuild, startGraphBuild } from './knowledge'
-import type { BuildPreview, BuildReport, GraphNode, GraphOverview, GraphRelation, Neighborhood } from './knowledge'
+import { buildStateLabels, controlGraph, deleteGraphBuild, graphBuildDetail, graphBuildHistory, graphNeighborhood, listGraphRelations, loadGraphOverview, matchPapers, relationLabels, resumeGraphBuild } from './knowledge'
+import type { BuildReport, GraphNode, GraphOverview, GraphRelation, Neighborhood } from './knowledge'
 import { libraryPageCount, parseLibraryPage } from './pagination'
-import { apiRequest } from './api'
-import { collapseBranch, expandedGraph, graphBudgetError } from './graph-exploration'
+import { collapseBranch, expandedGraph } from './graph-exploration'
 import type { ExpansionLayers } from './graph-exploration'
 
 const overview = ref<GraphOverview>(), query = ref(''), paper = ref(''), relation = ref('')
@@ -21,15 +20,13 @@ const pages = computed(() => libraryPageCount(total.value))
 const selected = ref<GraphRelation>(), selectedNode = ref<GraphNode>()
 const selectedRows = computed(() => selected.value ? graph.value.relations.filter(r => r.subject_id === selected.value?.subject_id && r.object_id === selected.value?.object_id && r.relation === selected.value?.relation) : selectedNode.value ? graph.value.relations.filter(r => [r.subject_id, r.object_id].includes(selectedNode.value!.id)) : [])
 const error = ref(''), loading = ref(true), loaded = ref(false), busy = ref(false), visible = ref(false)
-const buildDialog = ref<HTMLDialogElement>(), historyDialog = ref<HTMLDialogElement>(), reportDialog = ref<HTMLDialogElement>()
-const depth = ref('standard'), budget = ref(50), preview = ref<BuildPreview>(), report = ref<BuildReport>(), latest = ref<BuildReport>()
+const emit = defineEmits<{ build: [identifier?: string] }>()
+const historyDialog = ref<HTMLDialogElement>(), reportDialog = ref<HTMLDialogElement>()
+const report = ref<BuildReport>(), latest = ref<BuildReport>()
 const historyRows = ref<BuildReport[]>([]), historyTotal = ref(0), historyPage = ref(1)
 const historyError = ref(''), deleting = ref('')
 let historyVersion = 0
-const info = ref(''), buildError = ref(''), minBudget = ref(1), maxBudget = ref(200)
-const budgetTouched = ref(false), buildPhase = ref<'idle' | 'preview' | 'starting'>('idle')
-const budgetError = computed(() => graphBudgetError(budget.value, minBudget.value, maxBudget.value))
-let previewVersion = 0
+const buildError = ref('')
 let timer: ReturnType<typeof setTimeout> | undefined, debounce: ReturnType<typeof setTimeout> | undefined, controller: AbortController | undefined
 let generation = 0, refreshVersion = 0
 
@@ -93,32 +90,10 @@ onActivated(() => { visible.value = true; void refresh(true) })
 onDeactivated(leave); onBeforeUnmount(leave)
 watch([query, paper, relation, mode], () => { page.value = 1; scheduleSearch(250) })
 watch(page, () => { if (mode.value === 'list') scheduleSearch(0) })
-watch([depth, budget], () => { previewVersion++; preview.value = undefined; info.value = '' })
 watch(paperInput, () => { paperCursor.value = 0 })
 function goPage() { const target = parseLibraryPage(jump.value, pages.value); if (target) page.value = target }
-async function openBuild() {
-  previewVersion++; budgetTouched.value = false; buildError.value = ''; info.value = ''; preview.value = undefined; buildDialog.value?.showModal()
-  try { const options = await apiRequest<{ default_budget: number; min_budget: number; max_budget: number }>('/v1/knowledge/build-options'); budget.value = options.default_budget / 10000; minBudget.value = options.min_budget / 10000; maxBudget.value = options.max_budget / 10000 }
-  catch (e) { buildError.value = e instanceof Error ? e.message : '设置加载失败。' }
-}
-async function previewBuild() {
-  budgetTouched.value = true
-  if (budgetError.value || busy.value) return
-  const version = ++previewVersion
-  busy.value = true; buildPhase.value = 'preview'; preview.value = undefined; buildError.value = ''; info.value = ''
-  try { const result = await previewGraphBuild(depth.value, Math.floor(budget.value * 10000)); if (version !== previewVersion) return; preview.value = result; if (!result.new_windows) info.value = result.windows ? '当前深度已是最新。' : '没有可抽取的文本。' }
-  catch (e) { if (version === previewVersion) buildError.value = e instanceof Error ? e.message : '预览失败。' } finally { busy.value = false; buildPhase.value = 'idle' }
-}
-async function startBuild() {
-  if (!preview.value || budgetError.value || busy.value) return
-  busy.value = true; buildPhase.value = 'starting'; buildError.value = ''
-  try {
-    const result = await startGraphBuild(depth.value, Math.floor(budget.value * 10000), preview.value.preview_id)
-    if ('no_work' in result) { info.value = '当前深度已是最新。'; return }
-    buildDialog.value?.close(); report.value = result; reportDialog.value?.showModal(); await refresh()
-  } catch (e) { buildError.value = e instanceof Error ? e.message : '构建未开始。'; preview.value = undefined } finally { busy.value = false; buildPhase.value = 'idle' }
-}
-async function openReport(value: BuildReport) { report.value = value; buildError.value = ''; reportDialog.value?.showModal(); try { const result = await graphBuildDetail(value.id); if (report.value?.id === value.id) report.value = result } catch (e) { buildError.value = e instanceof Error ? e.message : '详情加载失败。' } }
+function openBuild() { emit('build') }
+async function openReport(value: BuildReport) { if (value.kind === 'user-graph-v2' && value.state !== 'reset') { historyDialog.value?.close(); emit('build', value.id); return }; report.value = value; buildError.value = ''; reportDialog.value?.showModal(); try { const result = await graphBuildDetail(value.id); if (report.value?.id === value.id) report.value = result } catch (e) { buildError.value = e instanceof Error ? e.message : '详情加载失败。' } }
 async function loadHistory() {
   const current = historyPage.value, version = ++historyVersion
   try {
@@ -173,18 +148,7 @@ const completed = computed(() => report.value?.report.reduce((sum, p) => sum + p
       <div v-if="graph.truncated && graph.nodes.length" class="graph-truncated">局部图 · {{ graph.nodes.length }} 个实体</div>
     </template>
     <template v-else-if="loaded"><div class="graph-relations"><GraphRelationCard v-for="r in rows" :key="r.claim_id" :relation="r" /></div><p v-if="!rows.length" class="muted">暂无匹配关系</p><div class="pagination"><span class="page-count">共 {{ total }} 条 · {{ page }} / {{ pages }} 页</span><button class="icon-button" aria-label="上一页关系" :disabled="page <= 1" @click="page--"><ChevronLeft :size="17" /></button><button class="icon-button" aria-label="下一页关系" :disabled="page >= pages" @click="page++"><ChevronRight :size="17" /></button><form class="pagination-jump" @submit.prevent="goPage"><input v-model="jump" inputmode="numeric" aria-label="跳转关系页码" /><button class="secondary-button">跳转</button></form></div></template>
-    <dialog ref="buildDialog" class="graph-dialog" aria-labelledby="graph-build-heading">
-      <header class="graph-heading"><h3 id="graph-build-heading">更新图谱</h3><button class="icon-button" aria-label="关闭构建设置" @click="buildDialog?.close()"><X :size="18" /></button></header>
-      <p v-if="buildError" class="error-message" role="alert">{{ buildError }}</p>
-      <div class="graph-field">抽取深度<div class="graph-depth"><button v-for="(label, key) in { quick: '快速', standard: '标准', deep: '深入' }" :key="key" :class="{ active: depth === key }" :aria-pressed="depth === key" :disabled="buildPhase === 'starting'" @click="depth = key">{{ label }}</button></div></div>
-      <label class="graph-field">本次 Token 上限（万）<input v-model.number="budget" type="number" :min="minBudget" :max="maxBudget" step="any" :disabled="buildPhase === 'starting'" :aria-invalid="budgetTouched && !!budgetError" :aria-describedby="budgetTouched && budgetError ? 'graph-budget-error' : undefined" @blur="budgetTouched = true" /></label>
-      <p v-if="budgetTouched && budgetError" id="graph-budget-error" class="error-message" role="alert">{{ budgetError }}</p>
-      <div v-if="buildPhase !== 'idle'" class="graph-preview-pending" role="status"><LoaderCircle :size="17" class="running-spinner" />{{ buildPhase === 'preview' ? '正在分析文献与可复用内容…' : '正在创建构建任务…' }}</div>
-      <div v-if="preview" class="graph-preview"><span>{{ preview.papers }} 篇 · {{ preview.windows }} 个窗口</span><span>复用 {{ preview.reused_windows }} · 新增 {{ preview.new_windows }}</span><strong>全部新增预计 {{ preview.estimated_tokens.toLocaleString() }} Token</strong><span>本次上限 {{ preview.budget_tokens.toLocaleString() }} Token</span></div>
-      <p v-if="info" role="status">{{ info }}</p>
-      <footer class="graph-dialog-actions"><button class="secondary-button" :disabled="busy || !!budgetError" :aria-busy="buildPhase === 'preview'" @click="previewBuild">{{ buildPhase === 'preview' ? '预览中…' : '预览' }}</button><button class="primary-button" :disabled="busy || !!budgetError || !preview?.new_windows || latest?.budget.running" :aria-busy="buildPhase === 'starting'" @click="startBuild">{{ buildPhase === 'starting' ? '正在创建…' : '开始构建' }}</button></footer>
-    </dialog>
     <dialog ref="historyDialog" class="graph-dialog graph-report-dialog" aria-labelledby="graph-history-heading"><header class="graph-heading"><h3 id="graph-history-heading">构建记录</h3><button class="icon-button" aria-label="关闭构建记录" @click="historyDialog?.close()"><X :size="18" /></button></header><p v-if="historyError" class="error-message" role="alert">{{ historyError }}</p><div v-for="item in historyRows" :key="item.id" class="graph-history-row"><button class="graph-history-open" @click="openReport(item)"><span>{{ new Date(item.created * 1000).toLocaleString() }}</span><span>{{ item.planned_papers }} 篇 · {{ buildStateLabels[item.state] }}</span></button><button class="danger-button" :aria-label="`删除构建记录 ${new Date(item.created * 1000).toLocaleString()}`" :title="item.budget.running ? '请先停止构建' : '删除记录'" :disabled="!!deleting || item.budget.running" @click="removeRecord(item)"><Trash2 :size="16" />{{ deleting === item.id ? '删除中…' : '删除' }}</button></div><p v-if="!historyRows.length" class="muted">暂无构建记录</p><div class="pagination"><span>{{ historyPage }} / {{ libraryPageCount(historyTotal) }}</span><button class="icon-button" aria-label="上一页构建记录" :disabled="historyPage <= 1" @click="historyPage--"><ChevronLeft :size="17" /></button><button class="icon-button" aria-label="下一页构建记录" :disabled="historyPage >= libraryPageCount(historyTotal)" @click="historyPage++"><ChevronRight :size="17" /></button></div></dialog>
-    <dialog ref="reportDialog" class="graph-dialog graph-report-dialog" aria-labelledby="graph-report-heading"><header class="graph-heading"><h3 id="graph-report-heading">构建详情</h3><button class="icon-button" aria-label="关闭构建详情" @click="reportDialog?.close()"><X :size="18" /></button></header><p v-if="buildError" class="error-message" role="alert">{{ buildError }}</p><template v-if="report"><div class="graph-report-summary"><strong>{{ buildStateLabels[report.state] }}</strong><span>{{ completed }} / {{ report.planned_windows }} 窗口</span><span>{{ report.budget.accounted_tokens.toLocaleString() }} / {{ report.budget.limit_tokens.toLocaleString() }} Token</span></div><progress :value="completed" :max="Math.max(1, report.planned_windows)" aria-label="图谱构建进度"></progress><div class="graph-report-papers"><article v-for="p in report.report" :key="p.paper_id"><strong>{{ p.title }}</strong><span>{{ buildStateLabels[p.status] }} · {{ p.completed_windows }} / {{ p.windows }} 窗口 · {{ p.claims }} 条关系</span><p v-if="p.reason">{{ p.reason }}</p></article></div><footer class="graph-dialog-actions"><button class="danger-button" :disabled="busy || !!deleting || report.budget.running" @click="removeRecord(report)">删除记录</button><button v-if="report.budget.running" class="danger-button" :disabled="busy || report.budget.stop_requested" @click="control('stop')">停止构建</button><button v-else-if="report.state !== 'completed'" class="primary-button" :disabled="busy || report.budget.remaining_tokens <= 0" @click="control('resume')">继续构建</button></footer></template></dialog>
+    <dialog ref="reportDialog" class="graph-dialog graph-report-dialog" aria-labelledby="graph-report-heading"><header class="graph-heading"><h3 id="graph-report-heading">构建详情</h3><button class="icon-button" aria-label="关闭构建详情" @click="reportDialog?.close()"><X :size="18" /></button></header><p v-if="buildError" class="error-message" role="alert">{{ buildError }}</p><template v-if="report"><div class="graph-report-summary"><strong>{{ buildStateLabels[report.state] }}</strong><span>{{ completed }} / {{ report.planned_windows }} 窗口</span><span>{{ report.budget.accounted_tokens.toLocaleString() }} / {{ report.budget.limit_tokens.toLocaleString() }} Token</span></div><progress :value="completed" :max="Math.max(1, report.planned_windows)" aria-label="图谱构建进度"></progress><div class="graph-report-papers"><article v-for="p in report.report" :key="p.paper_id"><strong>{{ p.title }}</strong><span>{{ buildStateLabels[p.status] }} · {{ p.completed_windows }} / {{ p.windows }} 窗口 · {{ p.claims }} 条关系</span><p v-if="p.reason">{{ p.reason }}</p></article></div><footer class="graph-dialog-actions"><button class="danger-button" :disabled="busy || !!deleting || report.budget.running" @click="removeRecord(report)">删除记录</button><button v-if="report.budget.running" class="danger-button" :disabled="busy || report.budget.stop_requested" @click="control('stop')">停止构建</button><button v-else-if="!['completed', 'reset'].includes(report.state)" class="primary-button" :disabled="busy || report.budget.remaining_tokens <= 0" @click="control('resume')">继续构建</button></footer></template></dialog>
   </section>
 </template>

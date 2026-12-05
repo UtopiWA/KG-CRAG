@@ -39,6 +39,7 @@ python -m venv .venv
 | 论文获取、解析和切分 | [语料获取](data/raw/README.md) · [摄取手册](docs/ingestion.md) |
 | 检索基线与图谱 | [Dense](docs/dense_rag.md) · [Hybrid](docs/hybrid_retrieval.md) · [Graph](docs/graph_retrieval.md) |
 | 科研关系图 V2 | [覆盖与运行](docs/knowledge_graph_v2.md) · [用户增量构建、局部图及报告](docs/user_graph_builds.md) |
+| 预审后构建科研图 | [范围、成本估算、样本确认与重新测试](docs/reviewed_graph_construction.md) |
 | 证据纠错、回答和 Web | [纠错工作流](docs/corrective_workflow.md) · [回答与 Web](docs/grounded_answer.md) |
 | 评测流程与结果 | [统一评测](docs/evaluation_observability.md) · [实验记录](docs/experiments.md) |
 | 公共行为与数据模型 | [OpenSpec 规格](openspec/specs/) · [变更](openspec/changes/) · [Schema 快照](docs/schemas/) |

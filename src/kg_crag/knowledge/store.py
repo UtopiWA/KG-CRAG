@@ -118,6 +118,8 @@ class KnowledgeStore:
         metadata: dict[str, Any],
         windows: list[KnowledgeWindow],
         claims: list[PublishedClaim],
+        *,
+        semantic_metadata: bool = True,
     ) -> None:
         metadata = dict(metadata)
         metadata["authors"] = [
@@ -156,7 +158,7 @@ class KnowledgeStore:
                 "INSERT OR IGNORE INTO entities VALUES(?,?,?,?)",
                 (paper_entity, "Paper", title, "[]"),
             )
-            for author in metadata.get("authors", []):
+            for author in metadata.get("authors", []) if semantic_metadata else []:
                 if not isinstance(author, dict) or not author.get("name"):
                     continue
                 # 没有可靠作者 ID 时按论文隔离同名作者，不凭姓名推断身份。
@@ -215,6 +217,41 @@ class KnowledgeStore:
             return int(
                 db.execute("SELECT value FROM graph_metadata WHERE key='revision'").fetchone()[0]
             )
+
+    def reset_time(self) -> float:
+        with self.connect() as db:
+            row = db.execute("SELECT value FROM graph_metadata WHERE key='reset_time'").fetchone()
+        return float(row[0]) / 1000000 if row else 0
+
+    def reset_graph(self) -> dict[str, int]:
+        """仅空闲维护清空事实和复用结果；费用审计及历史报告保留。"""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM leases WHERE expires>?", (time.time(),)).fetchone():
+                raise ValueError("graph construction is running")
+            tables = (
+                "claims",
+                "windows",
+                "entities",
+                "papers",
+                "merges",
+                "metadata_edges",
+                "graph_units",
+            )
+            existing = {
+                r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+            removed = {}
+            for table in tables:
+                if table in existing:
+                    removed[table] = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]  # noqa: S608 - fixed internal table names
+                    db.execute(f"DELETE FROM {table}")  # noqa: S608 - fixed internal table names
+            db.execute("UPDATE graph_metadata SET value=value+1 WHERE key='revision'")
+            db.execute(
+                "INSERT OR REPLACE INTO graph_metadata VALUES('reset_time',?)",
+                (int(time.time() * 1000000),),
+            )
+            return removed
 
     def merge_entities(
         self, source: str, target: str, basis: str, *, campaign: str = "", task: str = ""
@@ -282,14 +319,22 @@ class KnowledgeStore:
         data = json.dumps(manifest, ensure_ascii=False, sort_keys=True)
         with self.connect() as db:
             existing = db.execute(
-                "SELECT manifest,limit_tokens FROM campaigns WHERE id=?", (identifier,)
+                "SELECT manifest,limit_tokens,created FROM campaigns WHERE id=?", (identifier,)
             ).fetchone()
+            if existing and existing[2] < self.reset_time():
+                raise ValueError("graph has been reset")
             if existing and (existing[0] != data or existing[1] != limit):
                 raise ValueError("campaign manifest is immutable")
             db.execute(
                 "INSERT OR IGNORE INTO campaigns(id,manifest,limit_tokens,created) VALUES(?,?,?,?)",
                 (identifier, data, limit, time.time()),
             )
+
+    def assert_campaign_current(self, campaign: str) -> None:
+        with self.connect() as db:
+            row = db.execute("SELECT created FROM campaigns WHERE id=?", (campaign,)).fetchone()
+        if row is None or row[0] < self.reset_time():
+            raise ValueError("graph activity missing or reset")
 
     def add_task(self, campaign: str, key: str, phase: str, paper: str) -> None:
         with self.connect() as db:

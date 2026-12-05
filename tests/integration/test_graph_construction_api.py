@@ -1,0 +1,88 @@
+"""预审与批准HTTP边界，模型调用使用离线Provider。"""
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from pytest import MonkeyPatch
+from tests.integration.test_pdf_library_workflow import _library
+from tests.unit.test_graph_construction import setup
+
+from kg_crag.api.app import create_app
+from kg_crag.knowledge.application import KnowledgeApplication
+
+
+def test_estimate_sample_feedback_approval_and_source_gate(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    construction, papers, provider = setup(tmp_path / "sources")
+    library = _library(tmp_path)
+    active = {"p": "v"}
+    monkeypatch.setattr(KnowledgeApplication, "builder", lambda _: construction.builder)
+    monkeypatch.setattr(KnowledgeApplication, "sources", lambda _, versions=None: papers)
+    monkeypatch.setattr(KnowledgeApplication, "store", lambda _: construction.runner.store)
+    monkeypatch.setattr(KnowledgeApplication, "versions", lambda _: active)
+    monkeypatch.setattr(KnowledgeApplication, "_model_ready", lambda _: None)
+    app = create_app(settings=library.settings, service=library.application, library=library)
+    root = "/v1/knowledge/construction"
+    with TestClient(app) as client:
+        assert client.get(root + "/options").json()["papers"] == [
+            {"paper_id": "p", "title": "Alpha"}
+        ]
+        assert client.post(root + "/estimate", json={"paper_ids": ["missing"]}).status_code == 422
+        assert (
+            client.post(
+                root + "/estimate", json={}, headers={"Origin": "https://bad.invalid"}
+            ).status_code
+            == 403
+        )
+        plan = client.post(root + "/estimate", json={"paper_ids": ["p"]}).json()
+        assert provider.calls == 0
+        assert (
+            client.post(
+                root, json={"options": {"paper_ids": ["p"]}, "preview_id": "old"}
+            ).status_code
+            == 422
+        )
+        created = client.post(
+            root, json={"options": {"paper_ids": ["p"]}, "preview_id": plan["preview_id"]}
+        )
+        assert created.status_code == 201
+        endpoint = root + "/" + created.json()["id"]
+        assert client.post(endpoint + "/approve", json={"revision": 1}).status_code == 422
+        assert client.post(endpoint + "/sample", json={"feedback": ""}).status_code == 202
+        for _ in range(50):
+            detail = client.get(endpoint).json()
+            if not detail["budget"]["running"]:
+                break
+        assert detail["phase"] == "review" and detail["revision"] == 1
+        assert provider.calls == 3 and client.get("/v1/knowledge/relations").json()["total"] == 0
+        charged = detail["budget"]["accounted_tokens"]
+        assert (
+            client.post(
+                endpoint + "/sample", json={"feedback": "Prefer explicit method roles"}
+            ).status_code
+            == 202
+        )
+        for _ in range(50):
+            detail = client.get(endpoint).json()
+            if not detail["budget"]["running"]:
+                break
+        assert detail["revision"] == 2 and detail["budget"]["accounted_tokens"] > charged
+        assert client.post(endpoint + "/approve", json={"revision": 1}).status_code == 422
+        active.clear()
+        assert client.post(endpoint + "/approve", json={"revision": 2}).status_code == 422
+        active["p"] = "v"
+        calls = provider.calls
+        assert client.post(endpoint + "/approve", json={"revision": 2}).status_code == 202
+        for _ in range(50):
+            detail = client.get(endpoint).json()
+            if not detail["budget"]["running"]:
+                break
+        assert detail["phase"] == "completed" and provider.calls == calls
+        assert client.get("/v1/knowledge/relations").json()["total"] == 1
+        assert (
+            client.post(
+                endpoint + "/sample", json={"feedback": "change approved rules"}
+            ).status_code
+            == 422
+        )
