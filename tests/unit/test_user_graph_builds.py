@@ -121,9 +121,11 @@ async def test_user_build_failure_can_resume_without_erasing_usage(tmp_path: Pat
     assert provider.calls == 3
 
 
-async def test_user_build_global_lease_and_bounded_history(tmp_path: Path) -> None:
+async def test_user_build_global_lease_and_unlimited_deletable_history(tmp_path: Path) -> None:
     runner, _manifest, papers, _provider = prepare(tmp_path)
-    builder = UserGraphBuilder(runner, BuildConfig(depths={"quick": 1, "standard": 1, "deep": 2}))
+    builder = UserGraphBuilder(
+        runner, BuildConfig(history_limit=2, depths={"quick": 1, "standard": 1, "deep": 2})
+    )
     plan = builder.plan(papers, BuildRequest())
     identifier = builder.create(plan)
     runner.store.lease("knowledge-build", "another-owner", 60)
@@ -131,12 +133,28 @@ async def test_user_build_global_lease_and_bounded_history(tmp_path: Path) -> No
         await builder.run(identifier, lambda: {"p": "v"}, papers)
     runner.store.release("knowledge-build", "another-owner")
     await builder.run(identifier, lambda: {"p": "v"}, papers)
-    for _ in range(3):
-        other = builder.create(plan)
-        await builder.run(other, lambda: {"p": "v"}, papers)
-    builder.repo.trim(2)
-    assert builder.repo.history(0, 1)["total"] == 2
-    assert len(builder.repo.history(1, 1)["items"]) == 1
+    for _ in range(24):
+        builder.create(plan)
+    assert builder.repo.history(0, 10)["total"] == 25
+    assert len(builder.repo.history(20, 10)["items"]) == 5
+    assert "history_limit" not in builder.config.model_dump()
+    claims = runner.store.claims({"p": "v"})
+    usage = runner.store.status(identifier)
+    from kg_crag.knowledge.builds import BuildRunningError
+
+    runner.store.lease("knowledge-build", identifier, 60)
+    with pytest.raises(BuildRunningError):
+        builder.repo.delete(identifier)
+    assert builder.repo.history(0, 10)["total"] == 25
+    runner.store.release("knowledge-build", identifier)
+    builder.repo.delete(identifier)
+    assert builder.repo.history(0, 10)["total"] == 24
+    with pytest.raises(ValueError, match="not found"):
+        builder.repo.get(identifier)
+    with pytest.raises(ValueError, match="not found"):
+        builder.repo.delete(identifier)
+    assert runner.store.claims({"p": "v"}) == claims
+    assert runner.store.status(identifier) == usage
     assert builder.plan(papers, BuildRequest())["new_windows"] == 0
 
 

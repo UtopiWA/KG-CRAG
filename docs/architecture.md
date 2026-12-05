@@ -30,6 +30,8 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 `ui/graph-exploration.ts`集中实现展开层的可达性/递归收起、连接布局与坐标保留、相机锚点和标签防碰撞；`GraphCanvas.vue`持有稳定视角及滚轮交互。`KnowledgeView.vue`维护初始图与展开层，预算校验、预览/创建状态和异步版本隔离均在前端完成。
 
+构建报告不再按数量回收；BuildRepository.delete和DELETE /v1/knowledge/builds/{id}只删除graph_builds记录，租约保护运行任务，窗口检查点、事实和费用账本独立保留。历史采用SQLite索引分页，Vue提供单条确认及页码回退；具体边界见[图谱报告](user_graph_builds.md)。
+
 ## 数据与产物
 
 | 路径 | 内容 |

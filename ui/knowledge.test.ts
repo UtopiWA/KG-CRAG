@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { graphPositions, graphProgress, matchPapers, previewGraphBuild, relationLabels, startGraphBuild } from './knowledge.ts'
+import { deleteGraphBuild, graphBuildHistory, graphPositions, graphProgress, matchPapers, previewGraphBuild, relationLabels, startGraphBuild } from './knowledge.ts'
 import type { GraphCampaign, GraphNode, GraphRelation, Neighborhood } from './knowledge.ts'
 import { collapseBranch, expandedGraph, graphBudgetError, graphLabelVisibility, zoomCamera } from './graph-exploration.ts'
 
@@ -38,6 +38,20 @@ test('build preview and start send JSON with the preview identity and original b
     assert.equal(new Headers(calls[0].init?.headers).get('Content-Type'), 'application/json')
     assert.equal(new Headers(calls[1].init?.headers).get('Content-Type'), 'application/json')
     assert.deepEqual(JSON.parse(String(calls[1].init?.body)), { depth: 'deep', budget_tokens: 500000, preview_id: 'preview-frozen' })
+  } finally { globalThis.fetch = original }
+})
+
+test('build history keeps ten per page and deletes only the specified report', async () => {
+  const original = globalThis.fetch
+  const calls: { path: string; method: string }[] = []
+  globalThis.fetch = async (input, init) => {
+    calls.push({ path: String(input), method: init?.method ?? 'GET' })
+    return init?.method === 'DELETE' ? new Response(null, { status: 204 }) : new Response(JSON.stringify({ items: [], total: 31 }))
+  }
+  try {
+    assert.equal((await graphBuildHistory(4)).total, 31)
+    await deleteGraphBuild('graph-one')
+    assert.deepEqual(calls, [{ path: '/v1/knowledge/builds?limit=10&offset=30', method: 'GET' }, { path: '/v1/knowledge/builds/graph-one', method: 'DELETE' }])
   } finally { globalThis.fetch = original }
 })
 

@@ -75,6 +75,7 @@ export function previewGraphBuild(depth: string, budget: number) { return apiReq
 export function startGraphBuild(depth: string, budget: number, previewId: string) { return apiRequest<BuildReport | { no_work: true }>('/v1/knowledge/builds', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ depth, budget_tokens: budget, preview_id: previewId }) }) }
 export const graphBuildHistory = (page = 1) => apiRequest<{ items: BuildReport[]; total: number }>(`/v1/knowledge/builds?limit=10&offset=${(page - 1) * 10}`)
 export const graphBuildDetail = (id: string) => apiRequest<BuildReport>(`/v1/knowledge/builds/${encodeURIComponent(id)}`)
+export const deleteGraphBuild = (id: string) => apiRequest<void>(`/v1/knowledge/builds/${encodeURIComponent(id)}`, { method: 'DELETE' })
 export const resumeGraphBuild = (id: string) => apiRequest<BuildReport>(`/v1/knowledge/builds/${encodeURIComponent(id)}/resume`, { method: 'POST' })
 export function matchPapers<T extends { title: string }>(papers: T[], input: string): T[] {
   const terms = input.normalize('NFKC').toLocaleLowerCase().trim().split(/\s+/).filter(Boolean)

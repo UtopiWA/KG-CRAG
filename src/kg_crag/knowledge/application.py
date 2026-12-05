@@ -17,6 +17,7 @@ from kg_crag.ingestion.config import load_ingestion_config
 from kg_crag.knowledge.builds import (
     BuildRepository,
     BuildRequest,
+    BuildRunningError,
     PreviewProvider,
     UserGraphBuilder,
     load_build_config,
@@ -177,6 +178,20 @@ class KnowledgeApplication:
                 ApplicationErrorCode.NOT_FOUND, "构建记录不存在。", status_code=404
             ) from error
 
+    def delete_build(self, identifier: str) -> None:
+        try:
+            BuildRepository(self.store()).delete(identifier)
+        except BuildRunningError as error:
+            raise ApplicationServiceError(
+                ApplicationErrorCode.CONFLICT,
+                "请先停止任务，待保存完成后删除记录。",
+                status_code=409,
+            ) from error
+        except ValueError as error:
+            raise ApplicationServiceError(
+                ApplicationErrorCode.NOT_FOUND, "构建记录不存在。", status_code=404
+            ) from error
+
     async def resume_build(self, identifier: str) -> dict[str, Any]:
         self._idle()
         self._model_ready()
@@ -216,6 +231,13 @@ class KnowledgeApplication:
         builder.runner.store.lease(
             "knowledge-build", identifier, builder.runner.config.timeout_seconds * 3 + 30
         )
+        try:
+            builder.repo.get(identifier)
+        except ValueError as error:
+            builder.runner.store.release("knowledge-build", identifier)
+            raise ApplicationServiceError(
+                ApplicationErrorCode.NOT_FOUND, "构建记录已删除。", status_code=404
+            ) from error
         builder.runner.store.stop(identifier, False)
         self.task = asyncio.create_task(self._run_user(builder, identifier, papers))
         return builder.repo.public(identifier)

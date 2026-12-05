@@ -48,7 +48,8 @@ class BuildConfig(StrictModel):
     default_budget: int = Field(default=500000, ge=10000, le=2000000)
     min_budget: int = Field(default=10000, ge=1000, le=2000000)
     max_budget: int = Field(default=2000000, ge=1000, le=2000000)
-    history_limit: int = Field(default=20, ge=1, le=100)
+    # 兼容旧部署配置；报告不再按数量自动回收。
+    history_limit: int | None = Field(default=None, ge=1, le=100, exclude=True, deprecated=True)
     depths: dict[Depth, int] = Field(default_factory=default_depths)
 
     @model_validator(mode="after")
@@ -88,6 +89,7 @@ class BuildRepository:
                 CREATE TABLE IF NOT EXISTS graph_units(
                     window TEXT NOT NULL,semantics TEXT NOT NULL,payload TEXT NOT NULL,
                     PRIMARY KEY(window,semantics));
+                CREATE INDEX IF NOT EXISTS graph_builds_created ON graph_builds(created DESC,id);
             """)
 
     def save(
@@ -170,22 +172,24 @@ class BuildRepository:
     def history(self, offset: int, limit: int) -> dict[str, Any]:
         with self.store.connect() as db:
             total = db.execute("SELECT COUNT(*) FROM graph_builds").fetchone()[0]
-            ids = [
-                r[0]
-                for r in db.execute(
-                    "SELECT id FROM graph_builds ORDER BY created DESC,id LIMIT ? OFFSET ?",
-                    (limit, offset),
-                )
-            ]
+            rows = db.execute(
+                "SELECT * FROM graph_builds ORDER BY created DESC,id LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
         return {
-            "items": [self.public(i) for i in ids],
+            "items": [
+                self._public({**dict(r), "manifest": json.loads(r["manifest"])}) for r in rows
+            ],
             "total": total,
             "offset": offset,
             "limit": limit,
         }
 
     def public(self, identifier: str) -> dict[str, Any]:
-        row = self.get(identifier)
+        return self._public(self.get(identifier))
+
+    def _public(self, row: dict[str, Any]) -> dict[str, Any]:
+        identifier = row["id"]
         manifest = row["manifest"]
         status = self.store.status(identifier)
         with self.store.connect() as db:
@@ -201,21 +205,33 @@ class BuildRepository:
             "created": row["created"],
             "state": state,
             "depth": manifest["depth"],
-            "report": row["report"],
+            "report": json.loads(row["report"])
+            if isinstance(row["report"], str)
+            else row["report"],
             "planned_windows": manifest["planned_windows"],
             "planned_papers": len(manifest["papers"]),
             "budget": status,
         }
 
-    def trim(self, limit: int) -> None:
-        # 保留近期历史并保护在途任务；事实、窗口缓存和调用审计保持独立。
+    def delete(self, identifier: str) -> None:
+        # 与恢复租约竞争时只有一方能先取得写事务；事实、检查点和账本不删除。
         with self.store.connect() as db:
-            db.execute(
-                "DELETE FROM graph_builds WHERE id IN (SELECT id FROM graph_builds "
-                "WHERE id NOT IN (SELECT owner FROM leases WHERE expires>?) "
-                "ORDER BY created DESC LIMIT -1 OFFSET ?)",
-                (time.time(), limit),
-            )
+            db.execute("BEGIN IMMEDIATE")
+            if (
+                db.execute("SELECT 1 FROM graph_builds WHERE id=?", (identifier,)).fetchone()
+                is None
+            ):
+                raise ValueError("build not found")
+            if db.execute(
+                "SELECT 1 FROM leases WHERE (owner=? OR campaign=?) AND expires>?",
+                (identifier, identifier, time.time()),
+            ).fetchone():
+                raise BuildRunningError("build is running")
+            db.execute("DELETE FROM graph_builds WHERE id=?", (identifier,))
+
+
+class BuildRunningError(ValueError):
+    """当前任务尚未停止结算，不能删除恢复清单。"""
 
 
 class UserGraphBuilder:
@@ -380,7 +396,6 @@ class UserGraphBuilder:
             for p in manifest["papers"]
         ]
         self.repo.save(identifier, "pending", manifest, report)
-        self.repo.trim(self.config.history_limit)
         return identifier
 
     async def run(

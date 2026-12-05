@@ -11,7 +11,7 @@ from tests.unit.test_knowledge_store import source
 
 from kg_crag.api.app import create_app
 from kg_crag.knowledge.application import KnowledgeApplication
-from kg_crag.knowledge.builds import BuildConfig, UserGraphBuilder
+from kg_crag.knowledge.builds import BuildConfig, BuildRequest, UserGraphBuilder
 from kg_crag.knowledge.models import materialize
 
 
@@ -107,3 +107,50 @@ def test_preview_create_reports_and_no_work_need_no_network(
             "/v1/knowledge/builds", json={**request, "preview_id": plan["preview_id"]}
         )
         assert result.json()["no_work"] and provider.calls == 1
+        endpoint = "/v1/knowledge/builds/" + identifier
+        assert (
+            client.delete(endpoint, headers={"Origin": "https://external.invalid"}).status_code
+            == 403
+        )
+        runner.store.lease("knowledge-build", identifier, 60)
+        assert client.delete(endpoint).status_code == 409
+        assert client.get(endpoint).status_code == 200
+        runner.store.release("knowledge-build", identifier)
+        claims = runner.store.claims({"p": "v"})
+        assert client.delete(endpoint).status_code == 204
+        assert client.get(endpoint).status_code == 404
+        assert client.delete(endpoint).status_code == 404
+        assert client.post(endpoint + "/resume").status_code == 404
+        assert client.get("/v1/knowledge/builds").json()["total"] == 0
+        assert client.get("/v1/knowledge/builds?offset=10010").status_code == 200
+        assert runner.store.claims({"p": "v"}) == claims
+        assert builder.plan(papers, BuildRequest())["new_windows"] == 0
+        assert provider.calls == 1
+
+
+def test_resume_cannot_recreate_a_concurrently_deleted_report(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    runner, _manifest, papers, provider = prepare(tmp_path / "sources")
+    builder = UserGraphBuilder(runner, BuildConfig())
+    identifier = builder.create(builder.plan(papers, BuildRequest()))
+    library = _library(tmp_path)
+    monkeypatch.setattr(KnowledgeApplication, "builder", lambda _: builder)
+    monkeypatch.setattr(KnowledgeApplication, "sources", lambda _, versions=None: papers)
+    monkeypatch.setattr(KnowledgeApplication, "store", lambda _: runner.store)
+    monkeypatch.setattr(KnowledgeApplication, "versions", lambda _: {"p": "v"})
+    monkeypatch.setattr(KnowledgeApplication, "_model_ready", lambda _: None)
+    original = runner.store.lease
+
+    def delete_then_lease(campaign: str, owner: str, seconds: float) -> None:
+        builder.repo.delete(identifier)
+        original(campaign, owner, seconds)
+
+    monkeypatch.setattr(runner.store, "lease", delete_then_lease)
+    app = create_app(settings=library.settings, service=library.application, library=library)
+    with TestClient(app) as client:
+        assert client.post(f"/v1/knowledge/builds/{identifier}/resume").status_code == 404
+        assert client.get("/v1/knowledge/builds").json()["total"] == 0
+        with runner.store.connect() as db:
+            assert db.execute("SELECT COUNT(*) FROM leases").fetchone()[0] == 0
+    assert provider.calls == 0

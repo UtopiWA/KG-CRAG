@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Path, Query, Request
+from fastapi import APIRouter, Path, Query, Request, Response
 
 from kg_crag.api.origin import require_same_origin
 from kg_crag.knowledge.application import KnowledgeApplication
@@ -62,7 +62,7 @@ def create_knowledge_router(service: KnowledgeApplication) -> APIRouter:
 
     @router.get("/builds")
     async def history(
-        offset: Annotated[int, Query(ge=0, le=10000)] = 0,
+        offset: Annotated[int, Query(ge=0, le=2147483647)] = 0,
         limit: Annotated[int, Query(ge=1, le=20)] = 10,
     ) -> dict[str, Any]:
         return await asyncio.to_thread(service.build_history, offset, limit)
@@ -72,6 +72,14 @@ def create_knowledge_router(service: KnowledgeApplication) -> APIRouter:
         identifier: Annotated[str, Path(pattern=r"^[a-zA-Z0-9_-]{1,80}$")],
     ) -> dict[str, Any]:
         return await asyncio.to_thread(service.build_detail, identifier)
+
+    @router.delete("/builds/{identifier}", status_code=204)
+    async def delete_build(
+        identifier: Annotated[str, Path(pattern=r"^[a-zA-Z0-9_-]{1,80}$")], request: Request
+    ) -> Response:
+        require_same_origin(request)
+        await asyncio.to_thread(service.delete_build, identifier)
+        return Response(status_code=204)
 
     @router.post("/builds/{identifier}/resume", status_code=202)
     async def resume_build(
