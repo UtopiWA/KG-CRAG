@@ -316,3 +316,46 @@ def test_defined_generic_concepts_and_distinct_relations_remain_valid(tmp_path: 
     assert reviewed_claims(claims, {"decisions": [{"claim_id": []}]}) == []
     decisions[1].pop("direction_correct")
     assert len(reviewed_claims(claims, {"decisions": decisions})) == 1
+
+
+async def test_failed_numeric_response_recovers_locally_with_original_charge(
+    tmp_path: Path,
+) -> None:
+    from kg_crag.knowledge.models import parse_claim_response
+
+    construction, papers, provider = setup(tmp_path)
+    identifier = construction.create(construction.plan(papers, ConstructionOptions()))
+    claim = {
+        "subject": {"name": "Alpha", "kind": "Method"},
+        "relation": "USES_MODEL",
+        "object": {"name": "Beta", "kind": "Model"},
+        "quote": "Alpha uses Beta to retrieve scientific documents.",
+        "qualifiers": {"value": 100, "enabled": True},
+        "confidence": 0.99,
+    }
+    parsed = parse_claim_response({"claims": [claim]})
+    assert parsed.claims[0].qualifiers == {"value": "100", "enabled": "true"}
+    with pytest.raises(ValueError):
+        parse_claim_response({"claims": [{**claim, "qualifiers": {"value": [100]}}]})
+    store = construction.runner.store
+    store.add_task(identifier, "old", "extract", "p")
+    call = store.reserve(identifier, "old", "extract", 5000)
+    assert store.status(identifier)["reserved_tokens"] == 5000
+    store.settle(call, 200, 100)
+    store.finish_task(
+        identifier, "old", result={"response": json.dumps({"claims": [claim]})}, error="old format"
+    )
+    result = await construction.runner.request(identifier, "old", "extract", "p", {})
+    assert result["claims"][0]["qualifiers"]["value"] == "100" and provider.calls == 0
+    status = store.status(identifier)
+    assert status["settled_tokens"] == 300 and status["reserved_tokens"] == 0
+    assert status["accounted_tokens"] == 300
+
+
+async def test_interrupted_sampling_is_resumable_after_restart(tmp_path: Path) -> None:
+    construction, papers, _ = setup(tmp_path)
+    identifier = construction.create(construction.plan(papers, ConstructionOptions()))
+    construction.prepare_sample(identifier, "")
+    construction._state(identifier, "running")
+    assert construction.detail(identifier)["phase"] == "paused"
+    assert construction.detail(identifier)["budget"]["running"] is False

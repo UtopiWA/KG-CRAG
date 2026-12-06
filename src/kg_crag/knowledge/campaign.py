@@ -83,6 +83,21 @@ class GraphCampaign:
         self.store.add_task(campaign, key, phase, paper)
         self.store.record_producer(campaign, key, self.model, self.recipe)
         previous = self.store.task(campaign, key)
+        # 已结算的响应仅格式不兼容时，本地重验即可，不能再收取一次模型费用。
+        if phase == "extract" and previous and previous["status"] == "failed":
+            try:
+                raw = json.loads(previous["result"]).get("response")
+                if isinstance(raw, str):
+                    if raw.strip().startswith("```"):
+                        raw = raw.strip().partition("\n")[2].rsplit("```", 1)[0].strip()
+                    parsed = json.loads(raw)
+                    if not isinstance(parsed, dict):
+                        raise ValueError("graph response must be an object")
+                    recovered = parse_claim_response(parsed).model_dump(mode="json")
+                    self.store.finish_task(campaign, key, result=recovered)
+                    return recovered
+            except (ValueError, TypeError, KeyError):
+                pass
         if previous and previous["status"] == "done":
             result = json.loads(previous["result"])
             if not isinstance(result, dict):

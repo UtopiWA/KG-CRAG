@@ -64,7 +64,7 @@ export default async function graphConstructionRegression(page) {
   await page.getByRole('button', { name: '继续处理', exact: true }).click()
   await page.getByRole('heading', { name: '待确认样本', exact: true }).waitFor()
   check(sampleRequests[1].feedback === null && approvals === 0 && stops === 1, 'Resume changed revision or sample auto-published')
-  check(await page.locator('.graph-sample-claim a').getAttribute('href').then(href => href.includes('#page=3')), 'Sample has no source page')
+  check(await page.locator('.graph-sample-claim a').getAttribute('href').then(href => href.startsWith('#pdf?') && href.includes('page=3')), 'Sample has no source page')
   await page.getByLabel('补充要求', { exact: true }).fill('只保留身份明确的实体')
   check(await page.getByRole('button', { name: '确认样本并正式构建', exact: true }).isDisabled(), 'Edited feedback could approve old sample')
   await page.getByRole('button', { name: '调整后重新试抽取', exact: true }).click()

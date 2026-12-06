@@ -165,7 +165,29 @@ class ClaimResponse(StrictModel):
 
 
 def parse_claim_response(payload: dict[str, object]) -> ClaimResponse:
+    def scalar_qualifiers(value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        # 只做无损表示转换，不从嵌套结构猜测事实。
+        return {
+            k: json.dumps(v, ensure_ascii=False, allow_nan=False)
+            if isinstance(v, int | float | bool)
+            else v
+            for k, v in value.items()
+        }
+
     if "entities" not in payload:
+        claims = payload.get("claims")
+        if isinstance(claims, list):
+            payload = {
+                **payload,
+                "claims": [
+                    {**c, "qualifiers": scalar_qualifiers(c.get("qualifiers", {}))}
+                    if isinstance(c, dict)
+                    else c
+                    for c in claims
+                ],
+            }
         return ClaimResponse.model_validate(payload)
     entities = payload.get("entities")
     claims = payload.get("claims")
@@ -199,7 +221,7 @@ def parse_claim_response(payload: dict[str, object]) -> ClaimResponse:
                 "object": target,
                 "relation": item["r"],
                 "quote": item["q"],
-                "qualifiers": item.get("c", {}),
+                "qualifiers": scalar_qualifiers(item.get("c", {})),
                 "confidence": item.get("p", 0),
             }
         )

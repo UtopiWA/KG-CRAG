@@ -38,6 +38,12 @@ export interface ConstructionDraft extends BuildReport {
     relation: string; quote: string; page: number | null; qualifiers: Record<string, string>
   }[] }[]
 }
+export function constructionSamplesReady(draft: ConstructionDraft | undefined, busy: boolean): boolean {
+  return !!draft?.schema && !busy && !draft.budget.running && (draft.approved || draft.phase === 'review')
+}
+export function constructionSpent(draft: ConstructionDraft | undefined): number {
+  return draft ? (draft.budget.settled_tokens ?? draft.budget.accounted_tokens) + (draft.budget.uncertain_tokens ?? 0) : 0
+}
 export const sectionLabels: Record<string, string> = { overview: '摘要与引言', method: '方法', experiment: '实验与结果', limitation: '讨论与局限', table: '表格与图注', other: '其他正文' }
 export const kindLabels: Record<string, string> = { Paper: '论文', Author: '作者', Method: '方法', Model: '模型', Dataset: '数据集', Task: '任务', Metric: '指标', Component: '组件', Benchmark: '基准', Experiment: '实验', Result: '结果', Limitation: '局限', Property: '特征' }
 export const constructionPhases: Record<string, string> = { draft: '待试抽取', sampling: '正在试抽取', review: '待确认样本', building: '正在构建', paused: '已暂停', completed: '构建完成', completed_with_errors: '部分未完成' }

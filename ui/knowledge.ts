@@ -5,6 +5,9 @@ export interface GraphCampaign {
   running: boolean
   stop_requested: boolean
   limit_tokens: number
+  settled_tokens?: number
+  reserved_tokens?: number
+  uncertain_tokens?: number
   accounted_tokens: number
   remaining_tokens: number
   calls: number

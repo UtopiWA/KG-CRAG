@@ -122,3 +122,19 @@ test('dense node labels avoid overlap while keeping the focused entity readable'
   assert.deepEqual([...graphLabelVisibility(points, 13, 'B')], ['B'])
   assert.equal(graphLabelVisibility([{ ...points[0] }, { ...points[1], y: 100 }], 13).size, 2)
 })
+
+
+test('partial samples stay hidden until settled, editable review', async () => {
+  const { constructionSamplesReady, constructionSpent } = await import('./graph-construction.ts')
+  const draft = { schema: { entities: [], relations: [] }, phase: 'sampling', approved: false,
+    budget: { running: true, accounted_tokens: 9000, settled_tokens: 1000, uncertain_tokens: 500 } } as unknown as import('./graph-construction.ts').ConstructionDraft
+  assert.equal(constructionSamplesReady(draft, false), false)
+  draft.budget.running = false
+  assert.equal(constructionSamplesReady(draft, false), false)
+  draft.phase = 'review'
+  assert.equal(constructionSamplesReady(draft, true), false)
+  assert.equal(constructionSamplesReady(draft, false), true)
+  assert.equal(constructionSpent(draft), 1500)
+  draft.budget.accounted_tokens = 1500
+  assert.equal(constructionSpent(draft), 1500)
+})

@@ -522,6 +522,12 @@ class KnowledgeStore:
                     (campaign,),
                 )
             ]
+            pending = db.execute(
+                "SELECT COALESCE(SUM(CASE WHEN status='reserved' THEN reserved ELSE 0 END),0),"
+                "COALESCE(SUM(CASE WHEN status='uncertain' THEN reserved ELSE 0 END),0) "
+                "FROM calls WHERE campaign=?",
+                (campaign,),
+            ).fetchone()
         return {
             "running": bool(running),
             "campaign_id": campaign,
@@ -532,6 +538,9 @@ class KnowledgeStore:
             "input_tokens": totals[1],
             "output_tokens": totals[2],
             "accounted_tokens": totals[3],
+            "settled_tokens": totals[1] + totals[2],
+            "reserved_tokens": pending[0],
+            "uncertain_tokens": pending[1],
             "remaining_tokens": max(0, job["limit_tokens"] - totals[3]),
             "phases": phases,
         }

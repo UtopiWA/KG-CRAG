@@ -141,6 +141,8 @@ class GraphConstruction:
         row = self.repo.get(identifier)
         draft = self.get(identifier)
         public = self.repo.public(identifier)
+        if draft["phase"] in {"sampling", "building"} and not public["budget"]["running"]:
+            draft = {**draft, "phase": "paused", "error": "处理已中断，已保存进度，可继续处理。"}
         completed = (
             sum(p["completed_windows"] for p in row["report"])
             if draft["approved"]
@@ -425,14 +427,16 @@ class GraphConstruction:
             if summary["status"] in {"completed", "empty"}:
                 continue
             try:
-                summary.update(status="running", completed_windows=0, reused_windows=0, reason="")
+                summary.update(status="running", reason="")
+                reused = 0
                 accepted: dict[str, PublishedClaim] = {}
-                for window in windows[record["paper_id"]]:
+                for index, window in enumerate(windows[record["paper_id"]]):
                     cached = self.repo.unit(window, semantics)
                     claims = await self._extract(identifier, window, contract, semantics, options)
                     accepted.update((c.claim_id, c) for c in claims)
-                    summary["completed_windows"] += 1
-                    summary["reused_windows"] += cached is not None
+                    summary["completed_windows"] = max(summary["completed_windows"], index + 1)
+                    reused += cached is not None
+                    summary["reused_windows"] = max(summary["reused_windows"], reused)
                     self.repo.save(identifier, "running", manifest, report)
                     await asyncio.sleep(0)
                 claims = (
