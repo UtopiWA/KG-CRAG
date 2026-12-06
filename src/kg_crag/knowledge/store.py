@@ -321,6 +321,40 @@ class KnowledgeStore:
             row = db.execute("SELECT payload FROM windows WHERE id=?", (window_id,)).fetchone()
         return KnowledgeWindow.model_validate_json(row[0]) if row else None
 
+    def covered_papers(self, versions: dict[str, str]) -> set[str]:
+        if not versions:
+            return set()
+        with self.connect() as db:
+            covered = set()
+            for paper_id, version in versions.items():
+                rows = db.execute(
+                    "SELECT payload FROM claims WHERE paper=? AND version=? AND subject<>object",
+                    (paper_id, version),
+                )
+                for row in rows:
+                    claim = PublishedClaim.model_validate_json(row[0])
+                    if all(
+                        entity_has_identity(e)
+                        for e in (claim.candidate.subject, claim.candidate.object)
+                    ):
+                        covered.add(paper_id)
+                        break
+        return covered
+
+    def task_usage(self, campaign: str, keys: list[str]) -> dict[str, int] | None:
+        if not keys:
+            return None
+        with self.connect() as db:
+            placeholders = ",".join("?" for _ in keys)
+            row = db.execute(
+                "SELECT COUNT(*),SUM(input),SUM(output),SUM(status<>'actual') "
+                "FROM calls WHERE campaign=? AND task IN (" + placeholders + ")",
+                (campaign, *keys),
+            ).fetchone()
+        if not row[0] or row[3] or not row[1] + row[2]:
+            return None
+        return {"calls": row[0], "input_tokens": row[1], "output_tokens": row[2]}
+
     def create_campaign(self, identifier: str, manifest: dict[str, Any], limit: int) -> None:
         if not 1000 <= limit <= 2_000_000:
             raise ValueError("campaign budget outside approved bounds")

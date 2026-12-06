@@ -159,3 +159,16 @@ test('graph approval requires explicit backend quality acceptance', async () => 
   assert.match(sampleReasons.quote_rejected, /原文/)
   assert.match(sampleReasons.contract_rejected, /规则/)
 })
+
+test('ungraphed selection spans all papers and removes deselected limits', async () => {
+  const { selectUngraphed, defaultConstructionOptions, constructionSafety } = await import('./graph-construction.ts')
+  const options = { ...defaultConstructionOptions(), paper_ids: ['a'], paper_limits: { a: 2, b: 3 } }
+  const papers = [{ paper_id: 'a', title: 'Alpha', in_graph: true }, { paper_id: 'b', title: 'Beta', in_graph: false }, { paper_id: 'c', title: 'Gamma', in_graph: false }]
+  assert.deepEqual(selectUngraphed(options, papers).paper_ids, ['b', 'c'])
+  assert.deepEqual(selectUngraphed(options, papers).paper_limits, { b: 3 })
+  assert.deepEqual(selectUngraphed(options, papers.map(p => ({ ...p, in_graph: true }))).paper_ids, [])
+  assert.deepEqual(selectUngraphed(options, [{ paper_id: 'old', title: 'Unknown coverage' }]).paper_ids, [])
+  assert.deepEqual(options.paper_ids, ['a'])
+  assert.equal(constructionSafety({ low: 10, high: 20, safety_high: 50 }), 50)
+  assert.equal(constructionSafety({ low: 10, high: 20 }), 20)
+})

@@ -1,7 +1,8 @@
 // 静态预览上的独立浏览器验收；全部API替身，无真实付费调用。
 export default async function graphConstructionRegression(page) {
   const check = (value, message) => { if (!value) throw new Error(message) }
-  const papers = ['Alpha', 'Beta', 'Gamma'].map((title, i) => ({ paper_id: `p${i}`, title: `${title} paper` }))
+  const papers = ['Alpha', 'Beta', 'Gamma'].map((title, i) => ({ paper_id: `p${i}`, title: `${title} paper`, in_graph: i === 0 }))
+  const cost = { expected: 60000, low: 45000, high: 75000, safety_high: 120000, stages: { schema: 10000, extract: 30000, review: 15000, publication: 5000 } }
   let draft, estimated, sampleRequests = [], created = 0, approvals = 0, stops = 0
   const schema = { entities: [{ kind: 'Method', description: '原文定义的方法' }, { kind: 'Model', description: '具有独立身份的计算模型' }], relations: [{ relation: 'USES_MODEL', description: '方法实际使用模型', sources: ['Method'], targets: ['Model'] }] }
   const sample = { paper_id: 'p1', title: 'Beta paper', page: 3, claims: [{ subject: { name: 'Beta', kind: 'Method' }, object: { name: 'Gamma', kind: 'Model' }, relation: 'USES_MODEL', quote: 'Beta explicitly uses Gamma as its language model.', page: 3, qualifiers: {} }] }
@@ -11,11 +12,11 @@ export default async function graphConstructionRegression(page) {
     if (path.endsWith('/construction/options')) data = { papers, hard_limit: 2000000, test_target: 1000000 }
     else if (path.endsWith('/construction/estimate')) {
       estimated = route.request().postDataJSON()
-      data = { preview_id: 'plan-current', estimate: { low: 40000, high: 80000 }, papers: papers.filter(p => estimated.paper_ids?.includes(p.paper_id)), windows: 2, hard_limit: 2000000, test_target: 1000000 }
+      data = { preview_id: 'plan-current', estimate: cost, papers: papers.filter(p => estimated.paper_ids?.includes(p.paper_id)), windows: 2, hard_limit: 2000000, test_target: 1000000 }
     } else if (path.endsWith('/construction') && method === 'POST') {
       const request = route.request().postDataJSON(); created++
       check(request.preview_id === 'plan-current', 'Start did not use estimate identity')
-      draft = { id: 'graph-test', kind: 'user-graph-v2', created: 1700000000, state: 'awaiting_sample', phase: 'draft', revision: 0, feedback: '', approved: false, error: '', schema: null, samples: [], options: request.options, estimate: { low: 40000, high: 80000 }, remaining_estimate: { low: 30000, high: 60000 }, planned_papers: 1, planned_windows: 2, budget: { running: false, accounted_tokens: 0, limit_tokens: 2000000, stop_requested: false, remaining_tokens: 2000000 }, report: [{ paper_id: 'p1', title: 'Beta paper', windows: 2, completed_windows: 0, reused_windows: 0, claims: 0, status: 'pending', reason: '' }] }
+      draft = { id: 'graph-test', kind: 'user-graph-v2', created: 1700000000, state: 'awaiting_sample', phase: 'draft', revision: 0, feedback: '', approved: false, error: '', schema: null, samples: [], options: request.options, estimate: cost, remaining_estimate: { expected: 50000, low: 30000, high: 60000, sample_windows: 1 }, planned_papers: 1, planned_windows: 2, budget: { running: false, accounted_tokens: 0, limit_tokens: 2000000, stop_requested: false, remaining_tokens: 2000000 }, report: [{ paper_id: 'p1', title: 'Beta paper', windows: 2, completed_windows: 0, reused_windows: 0, claims: 0, status: 'pending', reason: '' }] }
       data = draft
     } else if (path.endsWith('/sample')) {
       const body = route.request().postDataJSON(); sampleRequests.push(body)
@@ -45,6 +46,11 @@ export default async function graphConstructionRegression(page) {
   await page.getByRole('heading', { name: '更新图谱', exact: true }).waitFor()
   await page.waitForFunction(() => document.querySelectorAll('.graph-source-choice').length === 3)
   check(await page.locator('.graph-source-choice input:checked').count() === 3, 'Indexed papers not selected by default')
+  await page.getByRole('searchbox', { name: '搜索构建论文', exact: true }).fill('Alpha')
+  await page.getByRole('button', { name: '勾选未入图', exact: true }).click()
+  check(await page.locator('.graph-source-choice input:checked').count() === 0, 'Covered visible paper was selected')
+  await page.getByRole('searchbox', { name: '搜索构建论文', exact: true }).fill('')
+  check(await page.locator('.graph-source-choice input:checked').count() === 2, 'Incremental selection was limited by search')
   await page.getByRole('button', { name: '清空', exact: true }).click()
   check(await page.getByRole('button', { name: '估算成本', exact: true }).isDisabled(), 'Empty source can be estimated')
   await page.getByRole('searchbox', { name: '搜索构建论文', exact: true }).fill('Beta')
@@ -52,7 +58,9 @@ export default async function graphConstructionRegression(page) {
   await page.getByRole('spinbutton', { name: '每篇片段上限', exact: true }).fill('2')
   await page.getByLabel('抽取重点', { exact: true }).fill('关注模型使用关系')
   await page.getByRole('button', { name: '估算成本', exact: true }).click()
-  await page.getByText('40,000～80,000 Token', { exact: true }).waitFor()
+  await page.getByText('预计约 60,000 Token', { exact: true }).waitFor()
+  await page.getByText('估算明细', { exact: true }).click()
+  await page.getByText('保守预算 120,000 Token', { exact: true }).waitFor()
   check(sampleRequests.length === 0 && created === 0 && estimated.paper_ids.join() === 'p1', 'Free estimate called model or selected wrong source')
   await page.getByRole('spinbutton', { name: '每篇片段上限', exact: true }).fill('3')
   await page.waitForFunction(() => !document.querySelector('.graph-estimate-card > strong'))
@@ -63,6 +71,8 @@ export default async function graphConstructionRegression(page) {
   await stop.click()
   await page.getByRole('button', { name: '继续处理', exact: true }).click()
   await page.getByRole('heading', { name: '待确认样本', exact: true }).waitFor()
+  await page.getByText('预计约 50,600 Token', { exact: true }).waitFor()
+  await page.getByText('已按 1 个样本校准', { exact: true }).waitFor()
   check(sampleRequests[1].feedback === null && approvals === 0 && stops === 1, 'Resume changed revision or sample auto-published')
   check(await page.getByRole('button', { name: '确认样本并正式构建', exact: true }).isDisabled(), 'Insufficient samples allowed approval')
   await page.getByText('候选关系不符合本次抽取规则', { exact: true }).waitFor()
@@ -79,7 +89,9 @@ export default async function graphConstructionRegression(page) {
   await page.locator('.graph-history-open').first().click()
   await page.getByRole('heading', { name: '构建完成', exact: true }).waitFor()
   check(await page.getByRole('spinbutton', { name: '每篇片段上限', exact: true }).inputValue() === '3', 'Saved plan did not restore options')
+  await page.getByText('估算明细', { exact: true }).click()
+  await page.getByText('保守预算 120,000 Token', { exact: true }).waitFor()
   await page.setViewportSize({ width: 820, height: 900 })
   check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Construction page overflows narrow viewport')
-  return { indexedSelection: true, estimateFree: true, estimateInvalidated: true, stoppedAndResumed: true, feedbackBudgetShared: true, explicitApproval: true, historyRestored: true, narrowLayout: true }
+  return { indexedSelection: true, ungraphedSelection: true, separatedEstimates: true, sampleCalibration: true, estimateFree: true, estimateInvalidated: true, stoppedAndResumed: true, feedbackBudgetShared: true, explicitApproval: true, historyRestored: true, narrowLayout: true }
 }

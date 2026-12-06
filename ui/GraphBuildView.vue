@@ -2,13 +2,13 @@
 import { computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, ref, watch } from 'vue'
 import { ArrowLeft, Check, Search, LoaderCircle, Calculator, FlaskConical, Hammer, Square } from 'lucide-vue-next'
 import { matchPapers, relationLabels, controlGraph } from './knowledge'
-import { constructionCanApprove, sampleReasons, constructionSamplesReady, constructionSpent, constructionOptions, defaultConstructionOptions, estimateConstruction, createConstruction, constructionDetail, sampleConstruction, approveConstruction, sectionLabels, kindLabels, constructionPhases } from './graph-construction'
+import { selectUngraphed, constructionSafety, constructionCanApprove, sampleReasons, constructionSamplesReady, constructionSpent, constructionOptions, defaultConstructionOptions, estimateConstruction, createConstruction, constructionDetail, sampleConstruction, approveConstruction, sectionLabels, kindLabels, constructionPhases } from './graph-construction'
 import { readerHref } from './reading'
-import type { ConstructionDraft, ConstructionEstimate } from './graph-construction'
+import type { ConstructionDraft, ConstructionEstimate, ConstructionPaper } from './graph-construction'
 
 const props = defineProps<{ identifier?: string }>()
 const emit = defineEmits<{ back: []; identified: [id?: string] }>()
-const options = ref(defaultConstructionOptions()), papers = ref<{ paper_id: string; title: string }[]>([])
+const options = ref(defaultConstructionOptions()), papers = ref<ConstructionPaper[]>([])
 const query = ref(''), estimate = ref<ConstructionEstimate>(), draft = ref<ConstructionDraft>(), feedback = ref('')
 const loading = ref(false), busy = ref(false), error = ref(''), action = ref(''), visible = ref(false)
 const hardLimit = ref(2000000), target = ref(1000000)
@@ -22,6 +22,13 @@ const feedbackChanged = computed(() => !!draft.value && feedback.value !== draft
 let pollVersion = 0
 const samplesReady = computed(() => constructionSamplesReady(draft.value, busy.value))
 const spent = computed(() => constructionSpent(draft.value))
+const breakdown = computed(() => draft.value?.estimate ?? estimate.value?.estimate)
+const cost = computed(() => {
+  const remaining = draft.value?.remaining_estimate
+  return remaining?.expected !== undefined
+    ? { ...remaining, expected: remaining.expected + spent.value, low: remaining.low + spent.value, high: remaining.high + spent.value }
+    : estimate.value?.estimate ?? draft.value?.estimate
+})
 let timer: ReturnType<typeof setTimeout> | undefined, version = 0, restoring = false, loadedIdentifier: string | undefined
 const tokens = (n: number) => n.toLocaleString()
 function selectPaper(id: string, checked: boolean) {
@@ -102,7 +109,7 @@ async function stopOrResume(stop: boolean) {
     <template v-else>
       <fieldset class="graph-build-config" :disabled="locked">
         <article class="graph-build-card graph-source-card"><div class="graph-heading"><h3>选择论文</h3><span class="muted">已选 {{ selected.length }} / {{ papers.length }}</span></div>
-          <div class="graph-source-toolbar"><label class="search-input"><Search :size="16" /><input v-model="query" type="search" placeholder="搜索已索引论文" aria-label="搜索构建论文" /></label><button class="secondary-button" @click="options.paper_ids = null">全选</button><button class="secondary-button" @click="options.paper_ids = []; options.paper_limits = {}">清空</button></div>
+          <div class="graph-source-toolbar"><label class="search-input"><Search :size="16" /><input v-model="query" type="search" placeholder="搜索已索引论文" aria-label="搜索构建论文" /></label><button class="secondary-button" @click="options = selectUngraphed(options, papers)">勾选未入图</button><button class="secondary-button" @click="options.paper_ids = null">全选</button><button class="secondary-button" @click="options.paper_ids = []; options.paper_limits = {}">清空</button></div>
           <div class="graph-source-list"><label v-for="paper in shownPapers" :key="paper.paper_id" class="graph-source-choice"><input type="checkbox" :checked="selected.includes(paper.paper_id)" @change="selectPaper(paper.paper_id, ($event.target as HTMLInputElement).checked)" /><span>{{ paper.title }}</span></label><p v-if="!shownPapers.length" class="muted">没有匹配的已索引论文</p></div>
         </article>
         <article class="graph-build-card"><h3>抽取设置</h3><div class="graph-build-fields">
@@ -116,9 +123,11 @@ async function stopOrResume(stop: boolean) {
         </article>
       </fieldset>
       <article class="graph-build-card graph-estimate-card"><div class="graph-heading"><h3>成本估算</h3><button class="secondary-button" :disabled="!valid || locked" @click="estimateNow"><Calculator :size="16" />估算成本</button></div>
-        <template v-if="estimate"><strong>{{ tokens(estimate.estimate.low) }}～{{ tokens(estimate.estimate.high) }} Token</strong><span>{{ estimate.papers.length }} 篇 · {{ estimate.windows }} 个片段</span><p v-if="estimate.estimate.high > hardLimit" class="error-message">所选范围超过安全上限，请减少论文或片段。</p><p v-else-if="estimate.estimate.high > target" class="muted">预计超过100万Token，建议适当减少论文或片段。</p><button class="primary-button" :disabled="busy || running || estimate.estimate.high > hardLimit" @click="sample"><FlaskConical :size="17" />生成试抽取样本</button></template>
+        <template v-if="cost"><strong v-if="cost.expected !== undefined">预计约 {{ tokens(cost.expected) }} Token</strong><strong v-else>{{ tokens(cost.low) }}～{{ tokens(cost.high) }} Token</strong><span v-if="cost.expected !== undefined">参考范围 {{ tokens(cost.low) }}～{{ tokens(cost.high) }} Token</span><span v-if="cost.sample_windows">已按 {{ cost.sample_windows }} 个样本校准</span></template>
+        <details v-if="breakdown?.safety_high"><summary>估算明细</summary><p>保守预算 {{ tokens(breakdown.safety_high) }} Token</p><p v-for="(label, stage) in { schema: '规则生成', extract: '片段抽取', review: '语义复核', publication: '逐篇整理' }" :key="stage">{{ label }}：{{ tokens(breakdown.stages?.[stage] ?? 0) }} Token</p></details>
+        <template v-if="estimate"><span>{{ estimate.papers.length }} 篇 · {{ estimate.windows }} 个片段</span><p v-if="constructionSafety(estimate.estimate) > hardLimit" class="error-message">所选范围超过安全上限，请减少论文或片段。</p><p v-else-if="estimate.estimate.high > target" class="muted">预计超过100万Token，建议适当减少论文或片段。</p><button class="primary-button" :disabled="busy || running || constructionSafety(estimate.estimate) > hardLimit" @click="sample"><FlaskConical :size="17" />生成试抽取样本</button></template>
         <span v-else-if="!draft" class="muted">估算成本不调用模型，试抽取会产生少量费用。</span>
-        <template v-else><strong>{{ tokens(draft.estimate.low) }}～{{ tokens(draft.estimate.high) }} Token</strong><span>{{ draft.planned_papers }} 篇 · {{ draft.planned_windows }} 个片段</span></template>
+        <template v-else><span>{{ draft.planned_papers }} 篇 · {{ draft.planned_windows }} 个片段</span></template>
       </article>
       <div v-if="action" class="graph-preview-pending" role="status"><LoaderCircle class="running-spinner" :size="18" />{{ action }}</div>
       <article v-if="draft" class="graph-build-card graph-construction-status"><div class="graph-heading"><h3>{{ constructionPhases[draft.phase] ?? '构建进度' }}</h3><span>{{ tokens(spent) }} Token 已使用</span></div><p v-if="draft.budget.reserved_tokens" class="muted">另有 {{ tokens(draft.budget.reserved_tokens) }} Token 调用预留，尚未结算</p><p v-if="draft.error" class="error-message" role="alert">{{ draft.error }}</p>

@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import json
+import math
 import re
 from dataclasses import replace
+from statistics import pstdev
 from typing import Any, Literal
 
 from pydantic import Field, model_validator
 
 from kg_crag.indexing.processed import ProcessedPaper
+from kg_crag.knowledge.builds import BuildConfig
 from kg_crag.knowledge.models import KnowledgeConfig, KnowledgeWindow
 from kg_crag.knowledge.windows import appendix_section, select_windows
 from kg_crag.models.domain import StrictModel
@@ -117,7 +121,7 @@ def selected_windows(
     return sources, result
 
 
-def estimate_cost(
+def _conservative_cost(
     windows: dict[str, list[KnowledgeWindow]],
     options: ConstructionOptions,
     config: KnowledgeConfig,
@@ -149,4 +153,140 @@ def estimate_cost(
         "high": total_high
         + max(12000, round((schema + config.max_output_tokens) * config.max_attempts)),
         "papers": per_paper,
+    }
+
+
+def estimate_cost(
+    windows: dict[str, list[KnowledgeWindow]],
+    options: ConstructionOptions,
+    config: KnowledgeConfig,
+    prompt_chars: int,
+    schema_chars: int = 0,
+    *,
+    review_prompt_chars: int = 0,
+    normalize_prompt_chars: int = 0,
+    build_config: BuildConfig | None = None,
+) -> dict[str, Any]:
+    settings = build_config or BuildConfig()
+    conservative = _conservative_cost(windows, options, config, prompt_chars, schema_chars)
+    output = config.max_output_tokens * settings.estimate_output_fraction
+    schema = schema_chars / config.chars_per_token + output
+    papers = []
+    stages = {"schema": round(schema), "extract": 0, "review": 0, "publication": 0}
+    decision_chars = len(
+        json.dumps(
+            {
+                "claim_id": "c12",
+                "supported": True,
+                "identifiable": True,
+                "types_correct": True,
+                "direction_correct": True,
+            }
+        )
+    )
+    for paper_id, selected in windows.items():
+        units: list[dict[str, Any]] = []
+        for window in selected:
+            source = len(window.text) / config.chars_per_token
+            extraction = (source + prompt_chars / config.chars_per_token + output) * (
+                1 + options.extra_passes
+            ) + options.extra_passes * output
+            # 复核输入包含候选JSON，输出只有逐项判断，不按抽取输出硬限算满。
+            review = (
+                source
+                + review_prompt_chars / config.chars_per_token
+                + output * (1 + options.extra_passes)
+                + config.max_facts_per_window
+                * decision_chars
+                / config.chars_per_token
+                * settings.estimate_output_fraction
+                * (1 + options.extra_passes)
+            )
+            stages["extract"] += round(extraction)
+            stages["review"] += round(review)
+            units.append({"window_id": window.window_id, "expected": round(extraction + review)})
+        publication = round(
+            normalize_prompt_chars / config.chars_per_token
+            + output
+            + (
+                len(units) * output * settings.estimate_consistency_fraction
+                if options.review == "full"
+                else 0
+            )
+        )
+        stages["publication"] += publication
+        subtotal = sum(w["expected"] for w in units) + publication
+        papers.append(
+            {
+                "paper_id": paper_id,
+                "windows": len(units),
+                "low": math.floor(subtotal * (1 - settings.estimate_margin)),
+                "high": math.ceil(subtotal * (1 + settings.estimate_margin)),
+                "units": units,
+                "publication": publication,
+            }
+        )
+    expected = sum(stages.values())
+    margin = settings.estimate_margin
+    return {
+        "version": "stage-cost-v2",
+        "expected": expected,
+        "low": math.floor(expected * (1 - margin)),
+        "high": math.ceil(expected * (1 + margin)),
+        "safety_high": max(conservative["high"], math.ceil(expected * (1 + margin))),
+        "schema": round(schema),
+        "stages": stages,
+        "papers": papers,
+        "margin": margin,
+    }
+
+
+def remaining_cost(
+    manifest: dict[str, Any], draft: dict[str, Any], report: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """只用当前修订的已结算样本；已处理窗口不再计入剩余费用。"""
+    original = manifest["estimate"]
+    units = {w["window_id"]: w["expected"] for p in original["papers"] for w in p["units"]}
+    measurements = {}
+    done = set()
+    for sample in draft["samples"]:
+        key = sample.get("window_id")
+        if key not in units or sample.get("reason") == "processing_failed":
+            continue
+        done.add(key)
+        usage = sample.get("usage")
+        if usage and usage.get("calls", 0) > 0:
+            measurements[key] = usage["input_tokens"] + usage["output_tokens"]
+    for record, summary in zip(manifest["papers"], report, strict=True):
+        done.update(record["windows"][: summary["completed_windows"]])
+    measured_base = sum(units[key] for key in measurements)
+    rate = sum(measurements.values()) / measured_base if measured_base else 1.0
+    ratios = [cost / units[key] for key, cost in measurements.items()]
+    # 小样本保留较宽余量；离散大时放宽，而不是强行给一个窄区间。
+    margin = original["margin"] * (1 + 1 / len(ratios)) if ratios else original["margin"]
+    if ratios:
+        margin = max(margin, pstdev(ratios) / max(rate, 0.001))
+    work = sum(cost for key, cost in units.items() if key not in done) * rate
+    unfinished = {p["paper_id"] for p in report if p["status"] not in {"completed", "empty"}}
+    overhead = sum(p["publication"] for p in original["papers"] if p["paper_id"] in unfinished)
+    if draft.get("schema") is None:
+        overhead += original["schema"]
+    expected = round(work + overhead)
+    fraction = max(0, len(units) - len(done)) / max(1, len(units))
+    # 保守准入不因少量廉价样本降低，参考区间与硬限判断各自独立。
+    safety = (
+        max(
+            math.ceil(original["safety_high"] * fraction),
+            overhead,
+            math.ceil(expected * (1 + margin)),
+        )
+        if expected
+        else 0
+    )
+    return {
+        "expected": expected,
+        "low": max(0, math.floor(work * (1 - margin) + overhead * (1 - original["margin"]))),
+        "high": math.ceil(work * (1 + margin) + overhead * (1 + original["margin"])),
+        "safety_high": safety,
+        "sample_windows": len(measurements),
     }

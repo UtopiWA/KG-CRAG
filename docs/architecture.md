@@ -53,7 +53,7 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 图谱预审质量见[来源与样本](graph_preflight_quality.md)：`source_matching.py`保留格式等价对齐到原文的跨度，`preflight.py`组织代表性样本、拒收分类和确认质量；`construction_plan.py`拒绝无可用正文的选中范围并估算真实Schema输入。`construction.py`保留窗口诊断、同篇有界回退、跨范围规则上下文和冻结预审设置，API与Vue共用can_approve，未通过时仍展示可读原因。
 
-图实体身份门禁由knowledge/models.py的entity_has_identity统一维护，materialize、KnowledgeStore发布/读取和窗口复用共同执行；覆盖统计使用相同有效事实投影。预审Prompt为schema-v2/extract-v3/review-v3，量值保留限定信息，陈述节点必须有原文上下文。旧存储与账本不迁移，不合格旧事实在浏览/检索中排除，见[构建质量](reviewed_graph_construction.md)。
+图实体身份门禁由knowledge/models.py的entity_has_identity统一维护，materialize、KnowledgeStore发布/读取和窗口复用共同执行；覆盖统计使用相同有效事实投影。当前预审Prompt为schema-v3/extract-v4/review-v4，量值保留限定信息，陈述节点必须有原文上下文。旧存储与账本不迁移，不合格旧事实在浏览/检索中排除，见[构建质量](reviewed_graph_construction.md)。
 
 文献和索引的移除是两个操作，`index_deleted.json` 只失效引用与维护回退，不隐藏原文。构建 stop_requested 在阶段和向量批次检查，候选回收复用安全 GC 并优先处理取消产物；EmbeddingService 缓存读取在线程中进行。公共 LibraryBuild 兼容增加 progress_percent、stop_requested 和 delete_index 操作，Vue 使用确定值进度和失效引用标记，详见[管理说明](application.md#pdf-文献库与构建)。
 
@@ -78,3 +78,6 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 证据质量链路见 [上下文、图谱与表格](evidence_quality.md)。`application/research.py` 在初检和内部补查后提供原文窗口与有界缓存的原表数值，深入档可由模型选择已知来源 ID。`application/tables.py` 提供后台原表读取和完整连续 PDF 文本定位，`answering/packing.py` 装配回答上下文。V2图按活动索引版本和Chunk哈希核对来源，用实体与Hybrid原文共同播种后返回真实Chunk Evidence；无有效新事实时保留旧图后备。整篇事实发布改变图修订号，调用记账不会触发查询快照重建。文献详情只提供 PDF 阅读，阅读器按摘录高亮文本或原表区域。
 
 工作台的运行槽与会话浏览选择独立；SQLite 会话准入保持全局单任务。`ui/conversation.ts` 处理提问时间分组；会话列表返回运行标记。引用短预览与完整定位文本分离，`POST /v1/library/documents/by-id/locate` 接收长定位文本。在线要点由原问片段组成，查询与补查反馈由 `retrieval/planning.py` 管理。
+
+
+construction/options通过KnowledgeStore.covered_papers判断当前有效发布覆盖，Vue可快捷勾选未入图。construction_plan分离典型阶段估价和原保守预算；KnowledgeStore.task_usage按窗口任务键读取真实结算，construction缓存与样本保留计量，remaining_cost按同修订样本校准并扣除完成工作。详见[增量选择与成本](graph_preflight_quality.md#增量选文与成本显示)。

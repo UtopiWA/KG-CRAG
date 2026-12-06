@@ -27,7 +27,7 @@ def test_estimate_sample_feedback_approval_and_source_gate(
     root = "/v1/knowledge/construction"
     with TestClient(app) as client:
         assert client.get(root + "/options").json()["papers"] == [
-            {"paper_id": "p", "title": "Alpha"}
+            {"paper_id": "p", "title": "Alpha", "in_graph": False}
         ]
         assert client.post(root + "/estimate", json={"paper_ids": ["missing"]}).status_code == 422
         assert (
@@ -57,6 +57,7 @@ def test_estimate_sample_feedback_approval_and_source_gate(
                 break
         assert detail["phase"] == "review" and detail["revision"] == 1
         assert provider.calls == 3 and client.get("/v1/knowledge/relations").json()["total"] == 0
+        assert client.get(root + "/options").json()["papers"][0]["in_graph"] is False
         charged = detail["budget"]["accounted_tokens"]
         assert (
             client.post(
@@ -88,6 +89,7 @@ def test_estimate_sample_feedback_approval_and_source_gate(
                 break
         assert detail["phase"] == "completed" and provider.calls == calls
         assert client.get("/v1/knowledge/relations").json()["total"] == 1
+        assert client.get(root + "/options").json()["papers"][0]["in_graph"] is True
         assert (
             client.post(
                 endpoint + "/sample", json={"feedback": "change approved rules"}

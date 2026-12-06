@@ -372,8 +372,8 @@ textarea:disabled { opacity: .5; cursor: not-allowed; }
 .graph-build-card { min-width: 0; margin-bottom: 20px; padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: white; }
 .graph-build-card h3 { margin: 0 0 18px; font-size: 1rem; }
 .graph-build-card .graph-heading h3 { margin: 0; }
-.graph-source-toolbar { display: flex; gap: 8px; margin: 18px 0 12px; }
-.graph-source-toolbar .search-input { flex: 1; min-width: 0; }
+.graph-source-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 12px; }
+.graph-source-toolbar .search-input { flex: 1 1 240px; min-width: 0; }
 .graph-source-list { max-height: 350px; overflow: auto; scrollbar-gutter: stable; }
 .graph-source-choice { display: flex; gap: 11px; align-items: flex-start; padding: 11px 5px; line-height: 1.5; font-size: .9rem; cursor: pointer; }
 .graph-source-choice input, .graph-check input { width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--blue); flex-shrink: 0; }

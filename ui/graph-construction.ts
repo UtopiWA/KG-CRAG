@@ -12,16 +12,21 @@ export interface ConstructionOptions {
   extra_passes: number
   review: 'standard' | 'full'
 }
+export interface ConstructionPaper { paper_id: string; title: string; in_graph?: boolean }
+export interface TokenEstimate {
+  low: number; high: number; expected?: number; safety_high?: number; sample_windows?: number
+  stages?: Record<string, number>
+}
 export interface ConstructionEstimate {
   preview_id: string
-  estimate: { low: number; high: number }
+  estimate: TokenEstimate
   windows: number
   papers: { paper_id: string; title: string; windows: number }[]
   hard_limit: number
   test_target: number
 }
 export interface ConstructionDraft extends BuildReport {
-  remaining_estimate?: { low: number; high: number }
+  remaining_estimate?: TokenEstimate
   revision: number
   phase: string
   feedback: string
@@ -30,16 +35,21 @@ export interface ConstructionDraft extends BuildReport {
   can_approve?: boolean
   sampling_summary?: { selected_papers: number; sampled_papers: number; successful_papers: number; attempted_windows: number; required_successful_papers: number; can_approve: boolean; reason: string } | null
   options: ConstructionOptions
-  estimate: { low: number; high: number }
+  estimate: TokenEstimate
   schema?: {
     entities: { kind: string; description: string }[]
     relations: { relation: string; description: string; sources: string[]; targets: string[] }[]
   } | null
-  samples: { paper_id: string; title: string; page: number | null; section?: string; window_id?: string; reason?: string; diagnostics?: Record<string, number>; claims: {
+  samples: { paper_id: string; title: string; page: number | null; section?: string; window_id?: string; reason?: string; diagnostics?: Record<string, number>; usage?: { input_tokens: number; output_tokens: number; calls: number } | null; claims: {
     subject: { name: string; kind: string }; object: { name: string; kind: string }
     relation: string; quote: string; page: number | null; qualifiers: Record<string, string>
   }[] }[]
 }
+export function selectUngraphed(options: ConstructionOptions, papers: ConstructionPaper[]): ConstructionOptions {
+  const ids = papers.filter(p => p.in_graph === false).map(p => p.paper_id)
+  return { ...options, paper_ids: ids, paper_limits: Object.fromEntries(Object.entries(options.paper_limits).filter(([id]) => ids.includes(id))) }
+}
+export function constructionSafety(estimate: TokenEstimate): number { return estimate.safety_high ?? estimate.high }
 export function constructionSamplesReady(draft: ConstructionDraft | undefined, busy: boolean): boolean {
   return !!draft?.schema && !busy && !draft.budget.running && (draft.approved || draft.phase === 'review')
 }
@@ -63,7 +73,7 @@ export function defaultConstructionOptions(): ConstructionOptions {
 }
 const root = '/v1/knowledge/construction'
 function post<T>(path: string, body: unknown) { return apiRequest<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, 30000) }
-export const constructionOptions = () => apiRequest<{ papers: { paper_id: string; title: string }[]; hard_limit: number; test_target: number }>(`${root}/options`)
+export const constructionOptions = () => apiRequest<{ papers: ConstructionPaper[]; hard_limit: number; test_target: number }>(`${root}/options`)
 export const estimateConstruction = (options: ConstructionOptions) => post<ConstructionEstimate>(`${root}/estimate`, options)
 export const createConstruction = (options: ConstructionOptions, previewId: string) => post<ConstructionDraft>(root, { options, preview_id: previewId })
 export const constructionDetail = (id: string) => apiRequest<ConstructionDraft>(`${root}/${encodeURIComponent(id)}`)

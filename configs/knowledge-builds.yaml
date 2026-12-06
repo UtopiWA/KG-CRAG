@@ -9,6 +9,9 @@ sample_attempts_per_paper: 2
 sample_min_success_ratio: 0.5
 sample_min_success_papers: 2
 schema_paper_chars: 400
+estimate_output_fraction: 0.5
+estimate_margin: 0.25
+estimate_consistency_fraction: 0.2
 depths:
   quick: 6
   standard: 10

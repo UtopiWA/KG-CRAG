@@ -69,6 +69,19 @@ class KnowledgeApplication:
             raise ValueError("部分已索引论文的文本来源不可用。")
         return papers
 
+    def construction_sources(self) -> list[dict[str, Any]]:
+        sources = self.sources()
+        versions = {p.paper_id: p.processing_version for p in sources}
+        covered = self.store().covered_papers(versions)
+        return [
+            {
+                "paper_id": p.paper_id,
+                "title": p.paper.title if p.paper else p.paper_id,
+                "in_graph": p.paper_id in covered,
+            }
+            for p in sources
+        ]
+
     def builder(self) -> UserGraphBuilder:
         settings, config = self.library.settings, self.config()
         provider: UsageAwareLLMProvider = PreviewProvider()
@@ -158,7 +171,8 @@ class KnowledgeApplication:
                 raise ValueError("sample coverage is insufficient; adjust extraction requirements")
             cost = construction.detail(identifier)
             if (
-                cost["remaining_estimate"]["high"] + cost["budget"]["accounted_tokens"]
+                cost["remaining_estimate"].get("safety_high", cost["remaining_estimate"]["high"])
+                + cost["budget"]["accounted_tokens"]
                 > cost["budget"]["limit_tokens"]
             ):
                 raise ValueError("estimated scope exceeds remaining safety budget")

@@ -58,13 +58,10 @@ def create_knowledge_router(service: KnowledgeApplication) -> APIRouter:
 
     @router.get("/construction/options")
     async def construction_options() -> dict[str, Any]:
-        sources = await asyncio.to_thread(service.sources)
+        sources = await asyncio.to_thread(service.construction_sources)
         config = load_build_config(service.workspace)
         return {
-            "papers": [
-                {"paper_id": p.paper_id, "title": p.paper.title if p.paper else p.paper_id}
-                for p in sources
-            ],
+            "papers": sources,
             "hard_limit": config.max_budget,
             "test_target": config.test_target,
             "max_windows": config.max_windows,
