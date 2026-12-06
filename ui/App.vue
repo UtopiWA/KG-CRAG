@@ -11,6 +11,8 @@ import { TranscriptFollow, researchDepths } from './scrolling'
 import LibraryView from './LibraryView.vue'
 import KnowledgeView from './KnowledgeView.vue'
 import GraphBuildView from './GraphBuildView.vue'
+import { readRoute, routeHash } from './navigation'
+import type { WorkbenchRoute, WorkbenchView } from './navigation'
 import {
   createConversation, deleteConversation, describeError, fetchReadiness, getConversation,
   listConversations, postQuery, renameConversation, RequestError,
@@ -41,9 +43,27 @@ const stageLabels = {
   checking: '正在检查回答和引用…',
 }
 
-const view = ref<'chat' | 'library' | 'knowledge' | 'graph-build'>('chat')
-const constructionId = ref<string>()
-function openConstruction(id?: string) { constructionId.value = id; view.value = 'graph-build' }
+const initialRoute = readRoute(window.location.hash)
+const view = ref<WorkbenchView>(initialRoute.view)
+const libraryPaperId = ref(initialRoute.paperId)
+let lastRouteHash: string | undefined
+function writeRoute(route: WorkbenchRoute, replace = false) {
+  const hash = routeHash(route)
+  if (window.location.hash !== hash) window.history[replace ? 'replaceState' : 'pushState']({}, '', hash)
+  lastRouteHash = hash
+}
+async function restoreLocation() {
+  if (lastRouteHash === window.location.hash) return
+  lastRouteHash = window.location.hash
+  const route = readRoute(window.location.hash)
+  navigationOpen.value = false; settingsOpen.value = false
+  if (route.view === 'chat') { if (route.conversationId) await selectHistory(route.conversationId, false); else clearChat(false) }
+  else { historySelection++; historyLoading.value = false; view.value = route.view; constructionId.value = route.constructionId; libraryPaperId.value = route.paperId }
+}
+function identifiedConstruction(id?: string) { constructionId.value = id; if (view.value === 'graph-build') writeRoute({ view: 'graph-build', constructionId: id }, true) }
+function selectedPaper(id?: string) { libraryPaperId.value = id; if (view.value === 'library') writeRoute({ view: 'library', paperId: id }) }
+const constructionId = ref(initialRoute.constructionId)
+function openConstruction(id?: string) { constructionId.value = id; view.value = 'graph-build'; writeRoute({ view: 'graph-build', constructionId: id }) }
 const draft = ref('')
 const allowWeb = ref(false)
 const depthIndex = ref(1)
@@ -109,12 +129,17 @@ async function refreshReadiness() {
 
 onMounted(() => {
   mounted = true
+  void restoreLocation()
+  window.addEventListener('hashchange', restoreLocation)
+  window.addEventListener('popstate', restoreLocation)
   void refreshReadiness()
   void refreshHistory()
 })
 
 onBeforeUnmount(() => {
   mounted = false
+  window.removeEventListener('hashchange', restoreLocation)
+  window.removeEventListener('popstate', restoreLocation)
   historySelection++
   historyRequest++
   clearTimeout(readinessTimer)
@@ -143,6 +168,7 @@ function closeEvidence() {
 
 function showView(selected: 'chat' | 'library' | 'knowledge') {
   view.value = selected
+  writeRoute({ view: selected, conversationId: selected === 'chat' ? conversationId.value : undefined, paperId: selected === 'library' ? libraryPaperId.value : undefined })
   navigationOpen.value = false
   settingsOpen.value = false
 }
@@ -219,9 +245,10 @@ async function saveRename() {
   } finally { renameBusy.value = false }
 }
 
-async function selectHistory(id: string) {
+async function selectHistory(id: string, updateRoute = true) {
   const generation = ++historySelection
-  showView('chat')
+  view.value = 'chat'; navigationOpen.value = false; settingsOpen.value = false
+  if (updateRoute) writeRoute({ view: 'chat', conversationId: id })
   historyError.value = ''
   historyLoading.value = true
   try {
@@ -292,10 +319,11 @@ function stop() {
   composer.value?.focus()
 }
 
-function clearChat() {
+function clearChat(updateRoute = true) {
   historySelection++
   historyLoading.value = false
-  showView('chat')
+  view.value = 'chat'
+  if (updateRoute) writeRoute({ view: 'chat' })
   conversationId.value = undefined
   turns.value = []
   activeEvidence.value = undefined
@@ -336,7 +364,7 @@ async function submit(question: string) {
       owner = created.conversation_id
       pending.conversationId = owner
       runningConversation.value = owner
-      if (selectedGeneration === historySelection) conversationId.value = owner
+      if (selectedGeneration === historySelection) { conversationId.value = owner; if (view.value === 'chat') writeRoute({ view: 'chat', conversationId: owner }, true) }
       void refreshHistory()
     }
     const result = await postQuery({
@@ -383,7 +411,7 @@ function onComposerKey(event: KeyboardEvent) {
     <aside class="navigation" :class="{ 'navigation-open': navigationOpen }" aria-label="工作台导航">
       <div class="brand"><span class="brand-mark"><Boxes :size="23" :stroke-width="1.8" /></span><div><strong>KG-CRAG</strong><span>文献问答工作台</span></div></div>
       <label class="search-input"><Search :size="17" /><input v-model="historyQuery" type="search" maxlength="200" placeholder="搜索对话" aria-label="搜索聊天标题和内容" /></label>
-      <button type="button" class="new-chat" @click="clearChat"><Plus :size="18" /> 新对话</button>
+      <button type="button" class="new-chat" @click="clearChat()"><Plus :size="18" /> 新对话</button>
       <nav class="nav-list">
         <span class="nav-section">工作台</span>
         <button class="nav-item" :class="{ current: view === 'chat' }" :aria-current="view === 'chat' ? 'page' : undefined" type="button" @click="showView('chat')"><MessageSquare :size="17" /> 文献问答</button>
@@ -426,9 +454,9 @@ function onComposerKey(event: KeyboardEvent) {
         </div>
       </header>
 
-      <KeepAlive><LibraryView v-if="view === 'library'" @activated="refreshReadiness" /></KeepAlive>
+      <KeepAlive><LibraryView v-if="view === 'library'" :paper-id="libraryPaperId" @selected="selectedPaper" @activated="refreshReadiness" /></KeepAlive>
       <KeepAlive><KnowledgeView v-if="view === 'knowledge'" @build="openConstruction" /></KeepAlive>
-      <KeepAlive><GraphBuildView v-if="view === 'graph-build'" :identifier="constructionId" @back="showView('knowledge')" /></KeepAlive>
+      <KeepAlive><GraphBuildView v-if="view === 'graph-build'" :identifier="constructionId" @identified="identifiedConstruction" @back="showView('knowledge')" /></KeepAlive>
       <div v-show="view === 'chat'" ref="transcript" class="transcript" aria-label="对话记录" aria-live="polite" tabindex="0"
         @scroll.passive="onTranscriptScroll" @wheel.passive="($event.deltaY < 0) && follow.pause()"
         @keydown="onTranscriptKey" @touchstart.passive="touchY = $event.touches[0]?.clientY"

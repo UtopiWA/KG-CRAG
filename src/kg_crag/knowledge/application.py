@@ -103,6 +103,25 @@ class KnowledgeApplication:
     def construction(self) -> GraphConstruction:
         return GraphConstruction(self.builder())
 
+    async def clear_graph(self) -> dict[str, Any]:
+        # 与索引发布/删除串行，图谱事务还会检查跨进程租约。
+        async with self.library._changes:
+            self._idle()
+            jobs = await asyncio.to_thread(self.library._jobs)
+            if self.library.application.active_queries or any(
+                job.stage not in {"ready", "failed", "cancelled", "interrupted"} for job in jobs
+            ):
+                raise ApplicationServiceError(
+                    ApplicationErrorCode.CONFLICT, "请先完成问答与文献处理任务。", status_code=409
+                )
+            try:
+                removed = await asyncio.to_thread(self.store().reset_graph)
+            except ValueError as error:
+                raise ApplicationServiceError(
+                    ApplicationErrorCode.CONFLICT, "图谱正在处理，请停止后重试。", status_code=409
+                ) from error
+        return {"cleared": True, "removed": removed}
+
     def estimate_construction(self, options: ConstructionOptions) -> dict[str, Any]:
         plan = self.construction().plan(self.sources(), options)
         return {key: value for key, value in plan.items() if key != "manifest"}

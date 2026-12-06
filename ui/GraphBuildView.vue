@@ -7,7 +7,7 @@ import { readerHref } from './reading'
 import type { ConstructionDraft, ConstructionEstimate } from './graph-construction'
 
 const props = defineProps<{ identifier?: string }>()
-const emit = defineEmits<{ back: [] }>()
+const emit = defineEmits<{ back: []; identified: [id?: string] }>()
 const options = ref(defaultConstructionOptions()), papers = ref<{ paper_id: string; title: string }[]>([])
 const query = ref(''), estimate = ref<ConstructionEstimate>(), draft = ref<ConstructionDraft>(), feedback = ref('')
 const loading = ref(false), busy = ref(false), error = ref(''), action = ref(''), visible = ref(false)
@@ -54,7 +54,7 @@ async function poll() {
 function leave() { pollVersion++; visible.value = false; clearTimeout(timer) }
 onActivated(load); onDeactivated(leave); onBeforeUnmount(leave)
 watch(() => props.identifier, () => { if (visible.value) void load() })
-function newPlan() { restoring = true; draft.value = undefined; estimate.value = undefined; feedback.value = ''; query.value = ''; error.value = ''; options.value = defaultConstructionOptions(); void nextTick(() => { restoring = false }); version++ }
+function newPlan() { loadedIdentifier = undefined; emit('identified'); restoring = true; draft.value = undefined; estimate.value = undefined; feedback.value = ''; query.value = ''; error.value = ''; options.value = defaultConstructionOptions(); void nextTick(() => { restoring = false }); version++ }
 async function estimateNow() {
   if (!valid.value || busy.value) return
   const current = ++version; pollVersion++; busy.value = true; action.value = '正在估算成本…'; error.value = ''
@@ -71,7 +71,7 @@ async function sample() {
     draft.value = await sampleConstruction(draft.value.id, feedback.value)
     await poll()
   } catch (e) { error.value = e instanceof Error ? e.message : '试抽取未开始。' }
-  finally { busy.value = false; action.value = '' }
+  finally { busy.value = false; action.value = ''; if (draft.value) { loadedIdentifier = draft.value.id; emit('identified', draft.value.id) } }
 }
 async function approve() {
   if (!draft.value || busy.value) return
@@ -109,7 +109,7 @@ async function stopOrResume(stop: boolean) {
           <label class="graph-field">每篇片段上限<input v-model.number="options.windows_per_paper" type="number" min="1" max="128" :disabled="options.windows_per_paper === null" aria-label="每篇片段上限" /></label>
           <label class="graph-check"><input type="checkbox" :checked="options.windows_per_paper === null" @change="options.windows_per_paper = ($event.target as HTMLInputElement).checked ? null : 8" />覆盖全部合格正文</label>
         </div><label class="graph-field">抽取重点<textarea v-model="options.focus" maxlength="2000" rows="3" placeholder="例如：关注方法组成、使用的模型和评测结果" /></label>
-          <details class="graph-advanced"><summary>高级设置</summary><div class="graph-build-fields"><label class="graph-field">片段长度（估算Token）<input v-model.number="options.window_tokens" type="number" min="300" max="2000" /></label><label class="graph-field">补充抽取<select v-model.number="options.extra_passes"><option :value="0">不追加</option><option :value="1">追加一轮</option></select></label><label class="graph-field">语义复核<select v-model="options.review"><option value="standard">标准：逐窗复核</option><option value="full">全面：增加跨窗一致性复核</option></select></label></div>
+          <details class="graph-advanced"><summary>高级设置</summary><div class="graph-build-fields"><label class="graph-field">片段长度（估算Token）<input v-model.number="options.window_tokens" type="number" min="300" max="2000" /></label><label class="graph-field">补充抽取<select v-model.number="options.extra_passes"><option :value="0">不追加</option><option :value="1">追加一轮</option></select></label><label class="graph-field">语义复核<select v-model="options.review"><option value="standard">标准：逐片段复核</option><option value="full">全面：增加跨片段一致性复核</option></select></label></div>
             <div class="graph-section-options"><label v-for="(label, key) in sectionLabels" :key="key" class="graph-check"><input v-model="options.sections" type="checkbox" :value="key" />{{ label }}</label><label class="graph-check"><input v-model="options.include_appendix" type="checkbox" />包含附录</label></div>
             <details><summary>单篇片段上限</summary><div class="graph-paper-limits"><label v-for="paper in papers.filter(p => selected.includes(p.paper_id))" :key="paper.paper_id"><span>{{ paper.title }}</span><input :value="options.paper_limits[paper.paper_id] ?? ''" type="number" min="1" max="128" placeholder="默认" :aria-label="`${paper.title} 片段上限`" @input="setLimit(paper.paper_id, ($event.target as HTMLInputElement).value)" /></label></div></details>
           </details>

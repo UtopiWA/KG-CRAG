@@ -84,6 +84,27 @@ def vocabulary() -> dict[str, object]:
     }
 
 
+def normalize_contract(payload: dict[str, object]) -> GraphContract:
+    """仅收窄模型模式的悬空端点，不补造类型或修正非法语义角色。"""
+    entities = payload.get("entities")
+    relations = payload.get("relations")
+    if not isinstance(entities, list) or not isinstance(relations, list):
+        raise ValueError("schema lists required")
+    definitions = [EntityDefinition.model_validate(e) for e in entities]
+    declared = {e.kind for e in definitions}
+    narrowed = []
+    for item in relations:
+        relation = RelationDefinition.model_validate(item)
+        sources, targets = PATTERNS[relation.relation]
+        if not set(relation.sources) <= sources or not set(relation.targets) <= targets:
+            raise ValueError("schema violates scientific relation roles")
+        left = [kind for kind in relation.sources if kind in declared]
+        right = [kind for kind in relation.targets if kind in declared]
+        if left and right:
+            narrowed.append(relation.model_copy(update={"sources": left, "targets": right}))
+    return GraphContract(entities=definitions, relations=narrowed)
+
+
 def reviewed_claims(
     claims: list[PublishedClaim], result: dict[str, object]
 ) -> list[PublishedClaim]:

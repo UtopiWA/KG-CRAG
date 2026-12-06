@@ -7,7 +7,8 @@ import type { Build, LibraryDocument, LibraryPage, UploadProgress } from './libr
 import { libraryPageCount, libraryPageOffset, libraryPageSize, parseLibraryPage } from './pagination'
 import { readerHref } from './reading'
 
-const emit = defineEmits<{ activated: [] }>()
+const props = defineProps<{ paperId?: string }>()
+const emit = defineEmits<{ activated: []; selected: [paperId?: string] }>()
 const page = ref<LibraryPage>()
 const selected = ref<LibraryDocument>()
 const build = ref<Build>()
@@ -175,7 +176,8 @@ async function observe(buildId: string, version: number) {
   }
 }
 
-async function selectDocument(document: LibraryDocument) {
+async function selectDocument(document: LibraryDocument, updateRoute = true) {
+  if (updateRoute) emit('selected', document.paper_id)
   const version = ++selection
   error.value = ''
   selected.value = document
@@ -263,6 +265,12 @@ async function cancelWaiting(task: Build) {
   finally { busy.value = false }
 }
 
+watch(() => props.paperId, async id => {
+  const version = ++selection
+  if (!id) { selected.value = undefined; return }
+  try { const document = await getDocument(id); if (version === selection) await selectDocument(document, false) }
+  catch (cause) { if (version === selection) showError(cause) }
+}, { immediate: true })
 onMounted(refresh)
 onDeactivated(() => queueDialog.value?.close())
 onBeforeUnmount(() => {

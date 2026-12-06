@@ -138,3 +138,13 @@ test('partial samples stay hidden until settled, editable review', async () => {
   draft.budget.accounted_tokens = 1500
   assert.equal(constructionSpent(draft), 1500)
 })
+
+
+test('workbench routes restore selected records and coexist with PDF links', async () => {
+  const { routeHash, readRoute } = await import('./navigation.ts')
+  for (const route of [{ view: 'chat', conversationId: 'abc-123' }, { view: 'knowledge' }, { view: 'library', paperId: 'arxiv:2005.11401' }, { view: 'graph-build', constructionId: 'graph-123' }] as const) {
+    assert.deepEqual(readRoute(routeHash(route)), route)
+  }
+  assert.deepEqual(readRoute('#/unknown'), { view: 'chat', conversationId: undefined })
+  assert.deepEqual(readRoute('#/chat?conversation=%3Cbad%3E'), { view: 'chat', conversationId: undefined })
+})

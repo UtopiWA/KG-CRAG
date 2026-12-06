@@ -108,6 +108,11 @@ def create_knowledge_router(service: KnowledgeApplication) -> APIRouter:
     async def overview() -> dict[str, Any]:
         return await asyncio.to_thread(service.overview)
 
+    @router.delete("/graph")
+    async def clear_graph(request: Request) -> dict[str, Any]:
+        require_same_origin(request)
+        return await service.clear_graph()
+
     @router.get("/relations")
     async def relations(
         q: Annotated[str, Query(max_length=200)] = "",

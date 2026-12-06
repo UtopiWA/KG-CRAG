@@ -9,6 +9,7 @@ from tests.unit.test_graph_construction import setup
 
 from kg_crag.api.app import create_app
 from kg_crag.knowledge.application import KnowledgeApplication
+from kg_crag.knowledge.construction_plan import ConstructionOptions
 
 
 def test_estimate_sample_feedback_approval_and_source_gate(
@@ -86,3 +87,32 @@ def test_estimate_sample_feedback_approval_and_source_gate(
             ).status_code
             == 422
         )
+
+
+def test_clear_graph_checks_origin_and_busy_state(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    construction, papers, provider = setup(tmp_path / "sources")
+    library = _library(tmp_path)
+    monkeypatch.setattr(KnowledgeApplication, "store", lambda _: construction.runner.store)
+    app = create_app(settings=library.settings, service=library.application, library=library)
+    store = construction.runner.store
+    identifier = construction.create(
+        construction.plan(
+            papers,
+            ConstructionOptions(),
+        )
+    )
+    with TestClient(app) as client:
+        assert (
+            client.delete(
+                "/v1/knowledge/graph", headers={"Origin": "https://bad.invalid"}
+            ).status_code
+            == 403
+        )
+        store.lease("knowledge-build", identifier, 60)
+        assert client.delete("/v1/knowledge/graph").status_code == 409
+        assert store.reset_time() == 0
+        store.release("knowledge-build", identifier)
+        response = client.delete("/v1/knowledge/graph")
+        assert response.status_code == 200 and response.json()["cleared"]
+        assert store.reset_time() > 0
+        assert store.status(identifier)["accounted_tokens"] == 0 and provider.calls == 0

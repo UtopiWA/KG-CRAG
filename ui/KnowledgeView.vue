@@ -3,7 +3,7 @@ import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } fro
 import { Search, RefreshCw, X, Network, List, History, Hammer, ChevronLeft, ChevronRight, LoaderCircle, Trash2 } from 'lucide-vue-next'
 import GraphCanvas from './GraphCanvas.vue'
 import GraphRelationCard from './GraphRelationCard.vue'
-import { buildStateLabels, controlGraph, deleteGraphBuild, graphBuildDetail, graphBuildHistory, graphNeighborhood, listGraphRelations, loadGraphOverview, matchPapers, relationLabels, resumeGraphBuild } from './knowledge'
+import { buildStateLabels, clearResearchGraph, controlGraph, deleteGraphBuild, graphBuildDetail, graphBuildHistory, graphNeighborhood, listGraphRelations, loadGraphOverview, matchPapers, relationLabels, resumeGraphBuild } from './knowledge'
 import type { BuildReport, GraphNode, GraphOverview, GraphRelation, Neighborhood } from './knowledge'
 import { libraryPageCount, parseLibraryPage } from './pagination'
 import { collapseBranch, expandedGraph } from './graph-exploration'
@@ -92,6 +92,13 @@ watch([query, paper, relation, mode], () => { page.value = 1; scheduleSearch(250
 watch(page, () => { if (mode.value === 'list') scheduleSearch(0) })
 watch(paperInput, () => { paperCursor.value = 0 })
 function goPage() { const target = parseLibraryPage(jump.value, pages.value); if (target) page.value = target }
+async function clearGraph() {
+  if (busy.value || !window.confirm('清除全部图谱？已抽取关系和复用结果将删除，旧任务无法继续。PDF、文本索引和用量记录将保留。')) return
+  busy.value = true; error.value = ''
+  try { await clearResearchGraph(); report.value = undefined; reportDialog.value?.close(); await refresh(true) }
+  catch (e) { error.value = e instanceof Error ? e.message : '清除未完成，请重试。' }
+  finally { busy.value = false }
+}
 function openBuild() { emit('build') }
 async function openReport(value: BuildReport) { if (value.kind === 'user-graph-v2' && value.state !== 'reset') { historyDialog.value?.close(); emit('build', value.id); return }; report.value = value; buildError.value = ''; reportDialog.value?.showModal(); try { const result = await graphBuildDetail(value.id); if (report.value?.id === value.id) report.value = result } catch (e) { buildError.value = e instanceof Error ? e.message : '详情加载失败。' } }
 async function loadHistory() {
@@ -128,7 +135,7 @@ const completed = computed(() => report.value?.report.reduce((sum, p) => sum + p
 
 <template>
   <section class="knowledge-view" aria-label="科研图谱">
-    <header class="graph-heading"><h2>科研图谱</h2><div class="graph-actions"><button class="secondary-button" @click="openHistory"><History :size="16" /> 构建记录</button><button class="primary-button" @click="openBuild"><Hammer :size="16" /> 更新图谱</button><button class="icon-button" aria-label="刷新图谱" @click="refresh(true)"><RefreshCw :size="17" /></button></div></header>
+    <header class="graph-heading"><h2>科研图谱</h2><div class="graph-actions"><button class="icon-button" aria-label="刷新图谱" :disabled="busy" @click="refresh(true)"><RefreshCw :size="17" /></button><button class="secondary-button" @click="openHistory"><History :size="16" /> 构建记录</button><button class="primary-button" @click="openBuild"><Hammer :size="16" /> 更新图谱</button><button class="danger-button" :disabled="busy" @click="clearGraph"><Trash2 :size="16" />清除图谱</button></div></header>
     <p v-if="error" class="error-message" role="alert">{{ error }}</p>
     <button v-if="latest?.budget.running || latest?.state === 'paused' || latest?.state === 'completed_with_errors'" class="graph-job-status" @click="openReport(latest!)"><span>{{ buildStateLabels[latest!.state] }} · {{ latest!.report.filter(p => ['completed', 'empty', 'skipped'].includes(p.status)).length }} / {{ latest!.planned_papers }} 篇</span><span>查看进度 →</span></button>
     <div class="graph-filters">

@@ -223,6 +223,41 @@ def test_semantic_review_requires_all_judgments() -> None:
     assert reviewed_claims([], {"decisions": [{"claim_id": "unknown", "supported": True}]}) == []
 
 
+async def test_schema_dangling_types_are_narrowed_and_paid_response_recovered(
+    tmp_path: Path,
+) -> None:
+    from kg_crag.knowledge.quality import normalize_contract
+
+    construction, papers, provider = setup(tmp_path)
+    raw = json.loads(json.dumps(CONTRACT))
+    raw["relations"][0]["sources"].append("Experiment")
+    raw["relations"].append(
+        {
+            "relation": "HAS_PROPERTY",
+            "description": "Source supported attribute",
+            "sources": ["Method"],
+            "targets": ["Property"],
+        }
+    )
+    valid = normalize_contract(raw)
+    assert len(valid.relations) == 1 and valid.relations[0].sources == ["Method"]
+    invalid = json.loads(json.dumps(raw))
+    invalid["relations"][0]["targets"] = ["Method"]
+    with pytest.raises(ValueError):
+        normalize_contract(invalid)
+    identifier = construction.create(construction.plan(papers, ConstructionOptions()))
+    store = construction.runner.store
+    store.add_task(identifier, "schema-old", "schema", "")
+    call = store.reserve(identifier, "schema-old", "schema", 2000)
+    store.settle(call, 200, 100)
+    store.finish_task(
+        identifier, "schema-old", result={"response": json.dumps(raw)}, error="dangling"
+    )
+    result = await construction.runner.request(identifier, "schema-old", "schema", "", {})
+    assert len(result["relations"]) == 1 and provider.calls == 0
+    assert store.status(identifier)["accounted_tokens"] == 300
+
+
 async def test_runtime_reset_never_loads_legacy_graph(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

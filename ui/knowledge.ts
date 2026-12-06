@@ -58,6 +58,7 @@ export function listGraphRelations(q: string, paperId: string, page = 1, relatio
   return apiRequest<{ relations: GraphRelation[]; total: number }>(`/v1/knowledge/relations?${params}`, { signal })
 }
 export const loadGraphOverview = (signal?: AbortSignal) => apiRequest<GraphOverview>('/v1/knowledge/overview', { signal })
+export const clearResearchGraph = () => apiRequest<{ cleared: boolean }>('/v1/knowledge/graph', { method: 'DELETE' }, 30000)
 export const controlGraph = (id: string, action: 'stop' | 'resume') => apiRequest<GraphCampaign>(`/v1/knowledge/campaigns/${encodeURIComponent(id)}/${action}`, { method: 'POST' })
 
 export interface GraphNode { id: string; name: string; kind: string }

@@ -1,5 +1,7 @@
 # 架构索引
 
+工作台导航见[地址与清图](workbench_navigation.md)：ui/navigation.ts投影页面/记录到hash，App.vue在push/replace与浏览器历史恢复之间保持任务归属，LibraryView与GraphBuildView回传记录ID。图谱清除API在空闲保护下复用KnowledgeStore重置，不删文本来源和费用。
+
 最新链路见[可靠性说明](query_reliability.md)与[研究预算](research_budget.md)。`correction/semantic.py` 判断在线语义充分性，`retrieval/context_windows.py` 选择查询子窗口，`models/research.py` 定义请求级研究档位，`providers/usage.py` 汇集实际逐阶段用量。`application/conversation_memory.py` 在 SQLite 持久化滚动摘要，`answering/streaming.py` 解析正文、引用与段落，`ui/scrolling.ts` 管理用户优先的跟随状态。离线规则路径保持兼容。
 
 KG-CRAG 是模块化单体。FastAPI 提供查询、摄取和文献库接口，Vue 通过同源 HTTP 调用。工作流根据结构化状态、证据和预算决策。
