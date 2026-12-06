@@ -386,6 +386,24 @@ class GraphConstruction:
         claims: list[PublishedClaim],
         semantics: str,
     ) -> list[PublishedClaim]:
+        # 补抽可能累积两轮候选，分批避免判定数组被模型输出上限截断。
+        size = self.runner.config.max_facts_per_window
+        accepted = []
+        for offset in range(0, len(claims), size):
+            accepted.extend(
+                await self._review_batch(
+                    identifier, window, claims[offset : offset + size], semantics
+                )
+            )
+        return accepted
+
+    async def _review_batch(
+        self,
+        identifier: str,
+        window: KnowledgeWindow,
+        claims: list[PublishedClaim],
+        semantics: str,
+    ) -> list[PublishedClaim]:
         # 局部短编号控制重复引用哈希的输出开销；仍保留完整原文归属。
         local = {f"c{i}": c for i, c in enumerate(claims, 1)}
         self.runner.calls = 0
@@ -456,6 +474,12 @@ class GraphConstruction:
                     if source is not None:
                         publication_windows[source.window_id] = source
                         claims.append(old)
+                self.runner.calls = 0
+                merges = (
+                    await self.runner.resolve(identifier, record["paper_id"], claims, apply=False)
+                    if claims
+                    else []
+                )
                 if versions().get(record["paper_id"]) != record["version"]:
                     raise ValueError("source changed before publication")
                 if self.runner.store.status(identifier)["stop_requested"]:
@@ -469,9 +493,10 @@ class GraphConstruction:
                     claims,
                     semantic_metadata=False,
                 )
-                self.runner.calls = 0
-                if claims:
-                    await self.runner.resolve(identifier, record["paper_id"], claims)
+                for source_id, target_id, basis, task in merges:
+                    self.runner.store.merge_entities(
+                        source_id, target_id, basis, campaign=identifier, task=task
+                    )
                 summary.update(status="completed" if claims else "empty", claims=len(claims))
                 self.repo.save(identifier, "running", manifest, report)
             except CampaignPaused as error:

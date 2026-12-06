@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml  # type: ignore[import-untyped]
-from pydantic import Field, field_validator
+from pydantic import Field, ValidationError, field_validator
 
 from kg_crag.models.domain import StrictModel
 
@@ -176,56 +176,63 @@ def parse_claim_response(payload: dict[str, object]) -> ClaimResponse:
             for k, v in value.items()
         }
 
-    if "entities" not in payload:
-        claims = payload.get("claims")
-        if isinstance(claims, list):
-            payload = {
-                **payload,
-                "claims": [
-                    {**c, "qualifiers": scalar_qualifiers(c.get("qualifiers", {}))}
-                    if isinstance(c, dict)
-                    else c
-                    for c in claims
-                ],
-            }
-        return ClaimResponse.model_validate(payload)
-    entities = payload.get("entities")
     claims = payload.get("claims")
-    if (
-        not isinstance(entities, list)
-        or not isinstance(claims, list)
-        or len(entities) > 512
-        or len(claims) > 24
-    ):
-        raise ValueError("invalid compact graph response")
-    references = {
-        str(item.get(key)) for item in claims if isinstance(item, dict) for key in ["s", "o"]
-    }
-    index = {
-        str(item["id"]): {key: value for key, value in item.items() if key != "id"}
-        for item in entities
-        if isinstance(item, dict) and str(item.get("id")) in references
-    }
+    if not isinstance(claims, list) or len(claims) > 24:
+        raise ValueError("claims must be an explicit bounded list")
+    compact = "entities" in payload
+    index: dict[str, EntityMention] = {}
+    if compact:
+        entities = payload["entities"]
+        if not isinstance(entities, list) or len(entities) > 512:
+            raise ValueError("invalid compact graph entities")
+        ambiguous: set[str] = set()
+        for item in entities:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                continue
+            identifier = item["id"]
+            try:
+                entity = EntityMention.model_validate(
+                    {key: value for key, value in item.items() if key != "id"}
+                )
+            except ValidationError:
+                ambiguous.add(identifier)
+                continue
+            if identifier in index and index[identifier] != entity:
+                ambiguous.add(identifier)
+            index[identifier] = entity
+        # 同一ID出现冲突定义时拒绝所有引用，不按返回顺序猜测身份。
+        for identifier in ambiguous:
+            index.pop(identifier, None)
     expanded = []
     for item in claims:
         if not isinstance(item, dict):
-            raise ValueError("invalid compact claim")
-        # 同一响应中的坏引用不能丢掉其余有效事实；不把自由文本猜成新实体。
-        subject = index.get(str(item.get("s")))
-        target = index.get(str(item.get("o")))
-        if subject is None or target is None:
             continue
-        expanded.append(
-            {
+        candidate = item
+        if compact:
+            subject = index.get(str(item.get("s")))
+            target = index.get(str(item.get("o")))
+            if subject is None or target is None:
+                continue
+            candidate = {
                 "subject": subject,
                 "object": target,
-                "relation": item["r"],
-                "quote": item["q"],
-                "qualifiers": scalar_qualifiers(item.get("c", {})),
+                "relation": item.get("r"),
+                "quote": item.get("q"),
+                "qualifiers": item.get("c", {}),
                 "confidence": item.get("p", 0),
             }
-        )
-    return ClaimResponse.model_validate({"claims": expanded})
+        try:
+            expanded.append(
+                CandidateClaim.model_validate(
+                    {**candidate, "qualifiers": scalar_qualifiers(candidate.get("qualifiers", {}))}
+                )
+            )
+        except (ValueError, TypeError):
+            continue
+    # 明确的空列表是合法无事实；全坏响应不能成为可复用的空结果。
+    if claims and not expanded:
+        raise ValueError("nonempty extraction contains no valid candidates")
+    return ClaimResponse(claims=expanded)
 
 
 class KnowledgeWindow(StrictModel):

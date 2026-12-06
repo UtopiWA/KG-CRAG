@@ -27,17 +27,38 @@ class CampaignPaused(ValueError):
     """保留完成项，等待恢复或资源条件改变。"""
 
 
-def validate_auxiliary_response(phase: str, data: dict[str, Any]) -> None:
+def validate_auxiliary_response(
+    phase: str,
+    data: dict[str, Any],
+    *,
+    review_flags: tuple[str, ...] = ("supported",),
+) -> None:
     if phase == "profile":
         if not isinstance(data.get("overview"), str) or not isinstance(data.get("claim_ids"), list):
             raise ValueError("invalid paper profile")
     elif phase in {"review", "resolve"}:
-        key, flag = ("decisions", "supported") if phase == "review" else ("merges", "same")
+        key = "decisions" if phase == "review" else "merges"
+        flags = review_flags if phase == "review" else ("same",)
+        identifiers = ("claim_id",) if phase == "review" else ("source", "target")
         rows = data.get(key)
-        if not isinstance(rows, list) or any(
-            not isinstance(row, dict) or not isinstance(row.get(flag), bool) for row in rows
-        ):
+        if not isinstance(rows, list):
             raise ValueError("invalid graph review/normalization response")
+        valid = [
+            row
+            for row in rows
+            if isinstance(row, dict)
+            and all(isinstance(row.get(flag), bool) for flag in flags)
+            and all(
+                isinstance(row.get(identifier), str) and row[identifier]
+                for identifier in identifiers
+            )
+            and (phase != "resolve" or isinstance(row.get("basis", ""), str))
+        ]
+        if rows and not valid:
+            raise ValueError("nonempty graph review/normalization has no valid rows")
+        data[key] = valid
+        if len(valid) != len(rows):
+            data["format_rejected"] = len(rows) - len(valid)
 
 
 class GraphCampaign:
@@ -84,21 +105,11 @@ class GraphCampaign:
         self.store.record_producer(campaign, key, self.model, self.recipe)
         previous = self.store.task(campaign, key)
         # 已结算的响应仅格式不兼容时，本地重验即可，不能再收取一次模型费用。
-        if phase in {"extract", "schema"} and previous and previous["status"] == "failed":
+        if previous and previous["status"] == "failed":
             try:
                 raw = json.loads(previous["result"]).get("response")
                 if isinstance(raw, str):
-                    if raw.strip().startswith("```"):
-                        raw = raw.strip().partition("\n")[2].rsplit("```", 1)[0].strip()
-                    parsed = json.loads(raw)
-                    if not isinstance(parsed, dict):
-                        raise ValueError("graph response must be an object")
-                    if phase == "schema":
-                        from kg_crag.knowledge.quality import normalize_contract
-
-                        recovered = normalize_contract(parsed).model_dump(mode="json")
-                    else:
-                        recovered = parse_claim_response(parsed).model_dump(mode="json")
+                    recovered = self._parse_response(phase, raw)
                     self.store.finish_task(campaign, key, result=recovered)
                     return recovered
             except (ValueError, TypeError, KeyError):
@@ -107,8 +118,19 @@ class GraphCampaign:
             result = json.loads(previous["result"])
             if not isinstance(result, dict):
                 raise ValueError("invalid cached task result")
-            validate_auxiliary_response(phase, result)
-            return result
+            try:
+                self._validate_auxiliary(phase, result)
+            except ValueError:
+                # 旧版本漏验的判定不能永久卡在done，也不能本地补造缺失判断。
+                self.store.finish_task(
+                    campaign,
+                    key,
+                    result={"response": json.dumps(result, ensure_ascii=False)},
+                    error="cached structured response failed",
+                )
+                previous = self.store.task(campaign, key)
+            else:
+                return result
         if self.store.status(campaign)["stop_requested"]:
             raise CampaignPaused("campaign stopped")
         with self.store.connect() as db:
@@ -122,6 +144,31 @@ class GraphCampaign:
             else self.config.max_attempts
         )
         return await self._request_attempts(campaign, key, phase, prompt, attempts, attempt_limit)
+
+    def _validate_auxiliary(self, phase: str, data: dict[str, Any]) -> None:
+        flags: tuple[str, ...] = ("supported",)
+        if self.prompt_names.get("review") == "research-graph-review-v2.txt":
+            flags = ("supported", "identifiable", "types_correct", "direction_correct")
+        validate_auxiliary_response(phase, data, review_flags=flags)
+
+    def _parse_response(self, phase: str, body: str) -> dict[str, Any]:
+        body = body.strip()
+        if body.startswith("```"):
+            body = body.partition("\n")[2].rsplit("```", 1)[0].strip()
+        parsed = json.loads(body)
+        if not isinstance(parsed, dict):
+            raise ValueError("graph response must be an object")
+        data: dict[str, Any] = parsed
+        if phase == "extract":
+            data = parse_claim_response(parsed).model_dump(mode="json")
+            data["format_rejected"] = len(parsed["claims"]) - len(data["claims"])
+        else:
+            self._validate_auxiliary(phase, data)
+            if phase == "schema":
+                from kg_crag.knowledge.quality import normalize_contract
+
+                data = normalize_contract(data).model_dump(mode="json")
+        return data
 
     def build_prompt(self, phase: str, payload: dict[str, Any]) -> str:
         name = self.prompt_names.get(phase, f"research-graph-{phase}-v1.txt")
@@ -139,11 +186,12 @@ class GraphCampaign:
     async def _request_attempts(
         self, campaign: str, key: str, phase: str, prompt: str, attempts: int, attempt_limit: int
     ) -> dict[str, Any]:
+        attempt_prompt = prompt
         for _ in range(attempts, attempt_limit):
             if self.calls >= self.config.batch_calls:
                 raise CampaignPaused("batch call limit reached")
             # 按 UTF-8 字节保守预留输入，附加输出硬限和消息包装；实际 usage 到达后释放差额。
-            reservation = len(prompt.encode("utf-8")) + self.config.max_output_tokens + 256
+            reservation = len(attempt_prompt.encode("utf-8")) + self.config.max_output_tokens + 256
             try:
                 if self.owner:
                     self.store.lease(
@@ -160,27 +208,12 @@ class GraphCampaign:
             settled = False
             try:
                 async with asyncio.timeout(self.config.timeout_seconds):
-                    response = await self.provider.generate_with_usage(prompt, temperature=0)
+                    response = await self.provider.generate_with_usage(
+                        attempt_prompt, temperature=0
+                    )
                 self.store.settle(call, response.input_tokens, response.output_tokens)
                 settled = True
-                body = response.content.strip()
-                if body.startswith("```"):
-                    body = body.partition("\n")[2].rsplit("```", 1)[0].strip()
-                parsed = json.loads(body)
-                if not isinstance(parsed, dict):
-                    raise ValueError("graph response must be an object")
-                data: dict[str, Any] = parsed
-                if phase == "extract":
-                    data = dict(parse_claim_response(data).model_dump(mode="json"))
-                    data["format_rejected"] = max(
-                        0, len(parsed.get("claims", [])) - len(data["claims"])
-                    )
-                else:
-                    validate_auxiliary_response(phase, data)
-                    if phase == "schema":
-                        from kg_crag.knowledge.quality import normalize_contract
-
-                        data = normalize_contract(data).model_dump(mode="json")
+                data = self._parse_response(phase, response.content)
                 self.store.finish_task(campaign, key, result=data)
                 return data
             except asyncio.CancelledError:
@@ -208,6 +241,15 @@ class GraphCampaign:
                 self.store.finish_task(
                     campaign, key, result=details, error="provider or structured response failed"
                 )
+                if settled:
+                    # 不重复拼接失败长响应，也不增加重试次数；仅强调原有格式契约。
+                    attempt_prompt = (
+                        "FORMAT CORRECTION: The previous response failed JSON or stage schema "
+                        "validation. Return exactly one JSON object using the requested fields, "
+                        "supported types and explicit boolean judgments. Empty lists are valid "
+                        "only when there are genuinely no candidates; do not replace malformed "
+                        "candidates with an empty list. Do not add prose or invent facts.\n"
+                    ) + prompt
         raise CampaignPaused("task retry limit reached; inspect failed task before retry")
 
     async def run(
@@ -454,7 +496,14 @@ class GraphCampaign:
         }
         return [c.model_copy(update={"verified": True}) for c in claims if c.claim_id in supported]
 
-    async def resolve(self, campaign: str, paper: str, claims: list[PublishedClaim]) -> None:
+    async def resolve(
+        self,
+        campaign: str,
+        paper: str,
+        claims: list[PublishedClaim],
+        *,
+        apply: bool = True,
+    ) -> list[tuple[str, str, str, str]]:
         from difflib import SequenceMatcher
 
         own = {c.subject_id: c.candidate.subject for c in claims}
@@ -463,6 +512,18 @@ class GraphCampaign:
             others = [
                 dict(row) for row in db.execute("SELECT * FROM entities ORDER BY id LIMIT 20000")
             ]
+        stored_ids = {other["id"] for other in others}
+        # 发布前也能比较同篇别名，无需先写入实时实体和事实。
+        others.extend(
+            {
+                "id": identifier,
+                "name": entity.name,
+                "kind": entity.kind,
+                "aliases": json.dumps(entity.aliases, ensure_ascii=False),
+            }
+            for identifier, entity in own.items()
+            if identifier not in stored_ids
+        )
         pairs = []
         for identifier, entity in own.items():
             candidates = []
@@ -496,15 +557,25 @@ class GraphCampaign:
                             for c in claims
                             if c.subject_id == identifier or c.object_id == identifier
                         ][:2],
-                        "target_quotes": [
-                            PublishedClaim.model_validate_json(row[0]).candidate.quote
-                            for row in rows
-                        ],
+                        "target_quotes": list(
+                            dict.fromkeys(
+                                [
+                                    PublishedClaim.model_validate_json(row[0]).candidate.quote
+                                    for row in rows
+                                ]
+                                + [
+                                    c.candidate.quote
+                                    for c in claims
+                                    if c.subject_id == other["id"] or c.object_id == other["id"]
+                                ]
+                            )
+                        )[:2],
                     }
                 )
         pairs = pairs[: self.config.max_alias_candidates]
+        planned: list[tuple[str, str, str, str]] = []
         if not pairs:
-            return
+            return planned
         for offset in range(0, len(pairs), 10):
             batch = pairs[offset : offset + 10]
             identifiers = list(
@@ -544,12 +615,13 @@ class GraphCampaign:
                 target = reverse.get(str(merge.get("target")))
                 if (source, target) not in allowed:
                     continue
-                self.store.merge_entities(
-                    str(source),
-                    str(target),
-                    str(merge.get("basis", "")),
-                    campaign=campaign,
-                    task=stable_id("resolve-compact-v1", paper, batch),
+                planned.append(
+                    (
+                        str(source),
+                        str(target),
+                        str(merge.get("basis", "")),
+                        stable_id("resolve-compact-v1", paper, batch),
+                    )
                 )
         with self.store.connect() as db:
             db.execute(
@@ -557,3 +629,7 @@ class GraphCampaign:
                 "WHERE campaign=? AND paper=? AND phase='resolve' AND status='failed'",
                 (json.dumps({"superseded": "compact-v1"}), campaign, paper),
             )
+        if apply:
+            for source, target, basis, task in planned:
+                self.store.merge_entities(source, target, basis, campaign=campaign, task=task)
+        return planned
