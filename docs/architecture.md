@@ -51,6 +51,8 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 新增重要入口或变更模块职责时，同步更新此索引。
 
+图实体身份门禁由knowledge/models.py的entity_has_identity统一维护，materialize、KnowledgeStore发布/读取和窗口复用共同执行；覆盖统计使用相同有效事实投影。预审Prompt为schema-v2/extract-v3/review-v3，量值保留限定信息，陈述节点必须有原文上下文。旧存储与账本不迁移，不合格旧事实在浏览/检索中排除，见[构建质量](reviewed_graph_construction.md)。
+
 文献和索引的移除是两个操作，`index_deleted.json` 只失效引用与维护回退，不隐藏原文。构建 stop_requested 在阶段和向量批次检查，候选回收复用安全 GC 并优先处理取消产物；EmbeddingService 缓存读取在线程中进行。公共 LibraryBuild 兼容增加 progress_percent、stop_requested 和 delete_index 操作，Vue 使用确定值进度和失效引用标记，详见[管理说明](application.md#pdf-文献库与构建)。
 
 `application/search.py` 为文献与聊天提供字面搜索归一化。文献目录先过滤标题/编号再分页，聊天通过参数化 SQLite 查询标题、提问与回答正文，并独立返回全局运行会话。`ConversationStore` 兼容迁移 title_customized，PATCH 重命名不改变历史或被首轮自动标题覆盖。Vue 在上传同行与新对话上方提供搜索，以及行内标题编辑。

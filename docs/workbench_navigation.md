@@ -10,6 +10,6 @@ UI导航使用pushState，首次创建记录用replaceState补齐ID；恢复历�
 
 2026-12-06规则失败原因：模型在关系起止中引用了未声明的Experiment/Property。新规范化只移除未声明端点及没有有效两端的关系，不创建类型定义；基本角色错误、未知类型及空规则仍拒收。已有付费响应可以本地重验，实际失败响应可恢复8类实体、6类关系，费用不清零；重新开始采样由用户显式触发。
 
-当前GraphCampaign将阶段规则文件与SOURCE JSON拼成一条user消息，未传独立system_prompt。focus/feedback作为JSON字段进入模型，阶段文件分别为research-graph-schema-v1.txt、research-graph-extract-v2.txt和research-graph-review-v2.txt。支持词汇和角色边界来自quality.py；实例名称与原句由模型从来源抽取。没有新增安全意图分类器。
+当前GraphCampaign将阶段规则文件与SOURCE JSON拼成一条user消息，未传独立system_prompt。focus/feedback作为JSON字段进入模型，当前预审阶段文件分别为research-graph-schema-v2.txt、research-graph-extract-v3.txt和research-graph-review-v3.txt。支持词汇和角色边界来自quality.py；实例名称与原句由模型从来源抽取。没有新增安全意图分类器。
 
 验收：完整后端558通过、6跳过，前端55项和Vue类型/生产构建通过。使用本机已有Playwright与无头Edge对静态预览拦截全部API，验证真实浏览器前进后退、刷新、会话/文献恢复、保留表单、清图取消/确认及按钮顺序；既有构建全流程浏览器回归也通过。没有安装新依赖，未清用户图，未自动恢复模型调用。

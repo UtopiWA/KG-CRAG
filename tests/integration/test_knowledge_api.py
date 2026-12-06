@@ -12,7 +12,7 @@ from tests.unit.test_knowledge_store import source
 
 from kg_crag.api.app import create_app
 from kg_crag.knowledge.application import KnowledgeApplication
-from kg_crag.knowledge.models import materialize
+from kg_crag.knowledge.models import EntityMention, materialize
 
 
 def test_graph_overview_relations_and_same_origin_control(
@@ -51,6 +51,59 @@ def test_graph_overview_relations_and_same_origin_control(
         monkeypatch.setattr(KnowledgeApplication, "versions", lambda _: {})
         assert client.get("/v1/knowledge/relations").json()["relations"] == []
         assert client.get("/v1/knowledge/overview").json()["covered_papers"] == 0
+
+
+def test_legacy_measurement_nodes_are_excluded_from_counts_lists_and_neighborhoods(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    library = _library(tmp_path)
+    service = KnowledgeApplication(library)
+    monkeypatch.setattr(KnowledgeApplication, "versions", lambda _: {"paper": "v1"})
+    window, response = source()
+    sentence = "Alpha achieves 85.5% accuracy on the Example dataset."
+    window = window.model_copy(update={"text": window.text + " " + sentence})
+    good, _ = materialize(window, response, model="m", recipe="old", min_confidence=0.75)
+    store = service.store()
+    store.publish("paper", "v1", "Alpha", {}, [window], good)
+    legacy = good[0].model_copy(
+        update={
+            "claim_id": "old-number",
+            "object_id": "score",
+            "verified": True,
+            "candidate": response.claims[0].model_copy(
+                update={
+                    "relation": "REPORTS_RESULT",
+                    "object": EntityMention(name="85.5%", kind="Result"),
+                    "quote": sentence,
+                }
+            ),
+        }
+    )
+    with store.connect() as db:
+        db.execute(
+            "INSERT INTO claims VALUES(?,?,?,?,?,?,?)",
+            (
+                legacy.claim_id,
+                legacy.paper_id,
+                legacy.processing_version,
+                legacy.window_id,
+                legacy.subject_id,
+                legacy.object_id,
+                legacy.model_dump_json(),
+            ),
+        )
+    app = create_app(settings=library.settings, service=library.application, library=library)
+    with TestClient(app) as client:
+        assert client.get("/v1/knowledge/overview").json()["claims"] == 1
+        assert client.get("/v1/knowledge/relations").json()["total"] == 1
+        assert client.get("/v1/knowledge/relations", params={"q": "85.5%"}).json()["total"] == 0
+        neighborhood = client.get("/v1/knowledge/neighborhood")
+        assert neighborhood.status_code == 200
+        graph = neighborhood.json()
+        assert {node["name"] for node in graph["nodes"]} == {"Alpha", "GPT-4"}
+        assert "85.5%" not in str(graph)
+    with store.connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 2
 
 
 @pytest.mark.parametrize("fail", [False, True])

@@ -151,6 +151,25 @@ class EntityMention(StrictModel):
     external_id: str | None = Field(default=None, max_length=300)
 
 
+def entity_has_identity(entity: EntityMention) -> bool:
+    """陈述节点不能只有量值；带数字的科学名称仍由语义复核判断。"""
+    name = "".join(normalized(entity.name).split())
+    if not any(character.isalnum() for character in name):
+        return False
+    number = r"[+\u2212-]?(?:\d+(?:[.,]\d+)*|[.,]\d+)(?:e[+\u2212-]?\d+)?"
+    unit = (
+        r"(?:%|‰|(?:n|μ|u|m)?s|sec(?:onds)?|min(?:utes)?|hours?|hz|khz|mhz|ghz|"
+        r"[kmgt]?i?b|[kmgt]?flops|tokens?|parameters?|params?)?"
+    )
+    quantity = r"[~≈<>≤≥]?\(?" + number + r"(?:[\u00d7*]" + number + r"(?:\^\d+)?)?\)?" + unit
+    quantities = quantity + r"(?:(?:±|[-\u2013—/:,;]|and|or|to|至|到|和|、)" + quantity + r")*"
+    measurement = name.strip("()[]{}").rstrip(".,;:。")
+    if re.fullmatch(quantities, measurement) is None:
+        return True
+    # 整数可能是来源中定义的任务/数据集编号；陈述节点则必须自带上下文。
+    return entity.kind not in {"Result", "Property", "Limitation"} and name.isdecimal()
+
+
 class CandidateClaim(StrictModel):
     subject: EntityMention
     relation: Relation
@@ -298,7 +317,8 @@ def materialize(
             rejected += 1
             continue
         if any(
-            not visible_name(e.name, window.text + " " + window.title)
+            not entity_has_identity(e)
+            or not visible_name(e.name, window.text + " " + window.title)
             or (e.external_id is not None and not visible_name(e.external_id, window.text))
             or any(not visible_name(alias, window.text + " " + window.title) for alias in e.aliases)
             for e in [item.subject, item.object]

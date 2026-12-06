@@ -147,7 +147,10 @@ class GraphCampaign:
 
     def _validate_auxiliary(self, phase: str, data: dict[str, Any]) -> None:
         flags: tuple[str, ...] = ("supported",)
-        if self.prompt_names.get("review") == "research-graph-review-v2.txt":
+        if self.prompt_names.get("review") in {
+            "research-graph-review-v2.txt",
+            "research-graph-review-v3.txt",
+        }:
             flags = ("supported", "identifiable", "types_correct", "direction_correct")
         validate_auxiliary_response(phase, data, review_flags=flags)
 

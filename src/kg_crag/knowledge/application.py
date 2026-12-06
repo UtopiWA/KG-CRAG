@@ -348,11 +348,16 @@ class KnowledgeApplication:
         with store.connect() as db:
             papers = []
             total_claims = total_windows = 0
-            for row in db.execute("SELECT id,version,title,profile FROM papers ORDER BY title"):
+            records = db.execute(
+                "SELECT id,version,title,profile FROM papers ORDER BY title"
+            ).fetchall()
+            counts = Counter(
+                c.paper_id
+                for c in store.claims({row["id"]: row["version"] for row in records}, limit=20000)
+            )
+            for row in records:
                 active = versions.get(row["id"]) == row["version"]
-                claims = db.execute(
-                    "SELECT COUNT(*) FROM claims WHERE paper=? AND subject<>object", (row["id"],)
-                ).fetchone()[0]
+                claims = counts[row["id"]]
                 windows = db.execute(
                     "SELECT COUNT(*) FROM windows WHERE paper=?", (row["id"],)
                 ).fetchone()[0]
@@ -414,7 +419,9 @@ class KnowledgeApplication:
                 )
                 campaigns.append(status)
         return {
-            "revision": stable_id("graph-view", store.revision(), versions),
+            "revision": stable_id(
+                "graph-view", "contextual-statements-v1", store.revision(), versions
+            ),
             "indexed_papers": len(versions),
             "covered_papers": sum(p["active"] for p in papers),
             "claims": total_claims,

@@ -28,8 +28,9 @@ class GraphConstruction:
     def __init__(self, builder: UserGraphBuilder) -> None:
         self.builder, self.runner, self.repo = builder, builder.runner, builder.repo
         self.runner.prompt_names = {
-            "extract": "research-graph-extract-v2.txt",
-            "review": "research-graph-review-v2.txt",
+            "extract": "research-graph-extract-v3.txt",
+            "review": "research-graph-review-v3.txt",
+            "schema": "research-graph-schema-v2.txt",
         }
         self.recipe = stable_id(
             "reviewed-construction-v1",
@@ -41,7 +42,7 @@ class GraphConstruction:
                         encoding="utf-8"
                     ),
                 )
-                for name in [*self.runner.prompt_names.values(), "research-graph-schema-v1.txt"]
+                for name in self.runner.prompt_names.values()
             ],
         )
         self.runner.recipe = self.recipe

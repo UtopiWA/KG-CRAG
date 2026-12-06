@@ -13,6 +13,7 @@ from typing import Any
 from kg_crag.knowledge.models import (
     KnowledgeWindow,
     PublishedClaim,
+    entity_has_identity,
     normalized,
     stable_id,
 )
@@ -141,6 +142,12 @@ class KnowledgeStore:
             for c in claims
         ):
             raise ValueError("claim support does not match its source window")
+        if any(
+            not entity_has_identity(entity)
+            for claim in claims
+            for entity in (claim.candidate.subject, claim.candidate.object)
+        ):
+            raise ValueError("statement entity is only a measurement without context")
         with self.connect() as db:
             db.execute("DELETE FROM claims WHERE paper=?", (paper_id,))
             db.execute("DELETE FROM windows WHERE paper=?", (paper_id,))
@@ -306,6 +313,7 @@ class KnowledgeStore:
             for row in rows
             if versions.get((c := PublishedClaim.model_validate_json(row[0])).paper_id)
             == c.processing_version
+            and all(entity_has_identity(e) for e in (c.candidate.subject, c.candidate.object))
         ]
 
     def window(self, window_id: str) -> KnowledgeWindow | None:
