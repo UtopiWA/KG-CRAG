@@ -21,6 +21,7 @@ from kg_crag.knowledge.models import (
     stable_id,
     window_page,
 )
+from kg_crag.knowledge.preflight import representative_windows, sample_reason, sampling_summary
 from kg_crag.knowledge.quality import GraphContract, reviewed_claims, vocabulary
 
 
@@ -28,12 +29,12 @@ class GraphConstruction:
     def __init__(self, builder: UserGraphBuilder) -> None:
         self.builder, self.runner, self.repo = builder, builder.runner, builder.repo
         self.runner.prompt_names = {
-            "extract": "research-graph-extract-v3.txt",
-            "review": "research-graph-review-v3.txt",
-            "schema": "research-graph-schema-v2.txt",
+            "extract": "research-graph-extract-v4.txt",
+            "review": "research-graph-review-v4.txt",
+            "schema": "research-graph-schema-v3.txt",
         }
         self.recipe = stable_id(
-            "reviewed-construction-v1",
+            "reviewed-construction-v2-source-span",
             builder.recipe,
             [
                 (
@@ -68,6 +69,7 @@ class GraphConstruction:
                     "focus": options.focus,
                     "feedback": "",
                 },
+                context={},
             )
         )
         manifest: dict[str, Any] = {
@@ -75,6 +77,7 @@ class GraphConstruction:
             "depth": "custom",
             "recipe": self.recipe,
             "model": self.runner.model,
+            "preflight": self._preflight_settings(),
             "budget_tokens": self.builder.config.max_budget,
             "options": options.model_dump(mode="json"),
             "papers": [
@@ -87,7 +90,19 @@ class GraphConstruction:
                 for p in sources
             ],
             "planned_windows": sum(map(len, windows.values())),
-            "estimate": estimate_cost(windows, options, self.runner.config, prompt_chars),
+            "estimate": estimate_cost(
+                windows,
+                options,
+                self.runner.config,
+                prompt_chars,
+                len(
+                    self.runner.build_prompt(
+                        "schema",
+                        self._schema_payload(windows),
+                        context={"focus": options.focus, "feedback": ""},
+                    )
+                ),
+            ),
         }
         return {
             "preview_id": stable_id("construction-plan", manifest),
@@ -115,6 +130,7 @@ class GraphConstruction:
                 "schema": None,
                 "samples": [],
                 "approved": False,
+                "sampling_summary": None,
                 "error": "",
             },
         )
@@ -147,7 +163,7 @@ class GraphConstruction:
         completed = (
             sum(p["completed_windows"] for p in row["report"])
             if draft["approved"]
-            else len(draft["samples"])
+            else sum(s.get("reason") != "processing_failed" for s in draft["samples"])
         )
         total = max(1, row["manifest"]["planned_windows"])
         usage = sum(
@@ -166,6 +182,9 @@ class GraphConstruction:
         return {
             **public,
             **draft,
+            "can_approve": bool(draft.get("sampling_summary", {}).get("can_approve"))
+            if draft.get("sampling_summary")
+            else False,
             "options": row["manifest"]["options"],
             "estimate": row["manifest"]["estimate"],
             "remaining_estimate": remaining,
@@ -191,6 +210,7 @@ class GraphConstruction:
                 feedback=feedback or "",
                 schema=None,
                 samples=[],
+                sampling_summary=None,
                 error="",
             )
         draft.update(phase="sampling", error="")
@@ -202,6 +222,8 @@ class GraphConstruction:
         self.repo.assert_current(identifier)
         manifest = self.repo.get(identifier)["manifest"]
         if manifest["recipe"] != self.recipe or manifest["model"] != self.runner.model:
+            raise ValueError("model or extraction configuration changed")
+        if manifest.get("preflight") != self._preflight_settings():
             raise ValueError("model or extraction configuration changed")
         expected = {p["paper_id"]: p["version"] for p in manifest["papers"]}
         if any(versions().get(key) != version for key, version in expected.items()):
@@ -218,6 +240,35 @@ class GraphConstruction:
         }:
             raise ValueError("frozen windows changed")
         return manifest, windows
+
+    def _preflight_settings(self) -> dict[str, Any]:
+        return self.builder.config.model_dump(
+            include={
+                "sample_windows",
+                "sample_attempts_per_paper",
+                "sample_min_success_ratio",
+                "sample_min_success_papers",
+                "schema_paper_chars",
+            }
+        )
+
+    def _schema_payload(self, windows: dict[str, list[KnowledgeWindow]]) -> dict[str, Any]:
+        return {
+            "vocabulary": vocabulary(),
+            "corpus": [
+                {
+                    "paper_id": key,
+                    "title": pool[0].title,
+                    "section": pool[0].section,
+                    "text": pool[0].text[: self.builder.config.schema_paper_chars],
+                }
+                for key, pool in windows.items()
+            ],
+            "windows": [
+                {"title": w.title, "section": w.section, "text": w.text}
+                for w in self._samples(windows)
+            ],
+        }
 
     async def execute(
         self,
@@ -237,20 +288,13 @@ class GraphConstruction:
             options = ConstructionOptions.model_validate(manifest["options"])
             self.runner.request_context = {"focus": options.focus, "feedback": draft["feedback"]}
             if sample and draft["schema"] is None:
-                representatives = self._samples(windows)
                 self.runner.calls = 0
                 result = await self.runner.request(
                     identifier,
                     stable_id("construction-schema", self.recipe, draft["revision"]),
                     "schema",
                     "",
-                    {
-                        "vocabulary": vocabulary(),
-                        "windows": [
-                            {"title": w.title, "section": w.section, "text": w.text}
-                            for w in representatives
-                        ],
-                    },
+                    self._schema_payload(windows),
                 )
                 draft["schema"] = GraphContract.model_validate(result).model_dump(mode="json")
                 self.save(identifier, draft)
@@ -270,20 +314,44 @@ class GraphConstruction:
             self.runner.recipe = semantics
             if sample:
                 samples = []
-                for window in self._samples(windows):
-                    claims = await self._extract(identifier, window, contract, semantics, options)
-                    samples.append(
-                        {
-                            "title": window.title,
-                            "paper_id": window.paper_id,
-                            "page": window.pages[0] if window.pages else None,
-                            "claims": [self._claim(c, window) for c in claims],
-                        }
-                    )
-                    draft["samples"] = samples
-                    self.save(identifier, draft)
-                if not any(s["claims"] for s in samples):
-                    raise ValueError("sample contains no verified scientific relation")
+                representatives = self._samples(windows)
+                for primary in representatives:
+                    rest = [
+                        w for w in windows[primary.paper_id] if w.window_id != primary.window_id
+                    ]
+                    rest.sort(key=lambda w: w.section == primary.section)
+                    attempts = [primary, *rest][: self.builder.config.sample_attempts_per_paper]
+                    for window in attempts:
+                        reason = ""
+                        try:
+                            claims = await self._extract(
+                                identifier, window, contract, semantics, options
+                            )
+                        except CampaignPaused as error:
+                            if "budget" in str(error) or "stopped" in str(error):
+                                raise
+                            claims, reason = [], "processing_failed"
+                        cached = self.repo.unit(window, semantics)
+                        diagnostics = (cached or {}).get("diagnostics") or {"accepted": len(claims)}
+                        samples.append(
+                            {
+                                "title": window.title,
+                                "paper_id": window.paper_id,
+                                "window_id": window.window_id,
+                                "section": window.section,
+                                "page": window.pages[0] if window.pages else None,
+                                "claims": [self._claim(c, window) for c in claims],
+                                "diagnostics": diagnostics,
+                                "reason": reason or sample_reason(diagnostics),
+                            }
+                        )
+                        draft["samples"] = samples
+                        self.save(identifier, draft)
+                        if claims:
+                            break
+                draft["sampling_summary"] = sampling_summary(
+                    samples, representatives, len(manifest["papers"]), self.builder.config
+                )
                 self._windows(identifier, papers, versions)
                 draft.update(phase="review", error="")
                 self.save(identifier, draft)
@@ -322,15 +390,7 @@ class GraphConstruction:
             self.runner.owner = None
 
     def _samples(self, windows: dict[str, list[KnowledgeWindow]]) -> list[KnowledgeWindow]:
-        pools = [value for value in windows.values() if value]
-        limit = self.builder.config.sample_windows
-        # 跨论文均匀取样；论文少时再轮转到各篇后续章节。
-        chosen = (
-            pools if len(pools) <= limit else [pools[i * len(pools) // limit] for i in range(limit)]
-        )
-        return [pool[depth] for depth in range(limit) for pool in chosen if depth < len(pool)][
-            :limit
-        ]
+        return representative_windows(windows, self.builder.config)
 
     async def _extract(
         self,
@@ -346,6 +406,11 @@ class GraphConstruction:
         if cached is not None:
             return [PublishedClaim.model_validate(c) for c in cached["claims"]]
         claims: dict[str, PublishedClaim] = {}
+        diagnostics: dict[str, int] = {
+            "candidates": 0,
+            "format_rejected": 0,
+            "contract_rejected": 0,
+        }
         for number in range(1 + options.extra_passes):
             self.runner.calls = 0
             key = stable_id("reviewed-extract", semantics, window.window_id, number)
@@ -364,20 +429,29 @@ class GraphConstruction:
                     else "Extract useful facts",
                 },
             )
+            diagnostics["candidates"] += len(result["claims"])
+            diagnostics["format_rejected"] += int(result.get("format_rejected", 0))
             accepted, _ = materialize(
                 window,
                 ClaimResponse.model_validate({"claims": result["claims"]}),
                 model=self.runner.model,
                 recipe=semantics,
                 min_confidence=self.runner.config.min_confidence,
+                diagnostics=diagnostics,
             )
             for claim in accepted:
                 if contract.accepts(claim):
                     claims[claim.claim_id] = claim
+                else:
+                    diagnostics["contract_rejected"] += 1
         candidates = list(claims.values())
         if candidates:
             candidates = await self._review(identifier, window, candidates, semantics)
-        self.repo.cache(window, semantics, candidates, [r.relation for r in contract.relations])
+        diagnostics["semantic_rejected"] = len(claims) - len(candidates)
+        diagnostics["accepted"] = len(candidates)
+        self.repo.cache(
+            window, semantics, candidates, [r.relation for r in contract.relations], diagnostics
+        )
         return candidates
 
     async def _review(

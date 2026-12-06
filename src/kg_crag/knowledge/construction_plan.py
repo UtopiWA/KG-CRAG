@@ -10,7 +10,7 @@ from pydantic import Field, model_validator
 
 from kg_crag.indexing.processed import ProcessedPaper
 from kg_crag.knowledge.models import KnowledgeConfig, KnowledgeWindow
-from kg_crag.knowledge.windows import select_windows
+from kg_crag.knowledge.windows import appendix_section, select_windows
 from kg_crag.models.domain import StrictModel
 
 Section = Literal["overview", "method", "experiment", "limitation", "table", "other"]
@@ -73,6 +73,7 @@ def selected_windows(
     result: dict[str, list[KnowledgeWindow]] = {}
     sources = [available[key] for key in sorted(selected)]
     for paper in sources:
+        title = paper.paper.title if paper.paper else paper.paper_id
         ordered = sorted(paper.chunks, key=lambda c: (c.ordinal, c.chunk_id))
         references = next(
             (
@@ -91,7 +92,7 @@ def selected_windows(
             section = chunk.section or chunk.text[:180]
             if re.match(r"^\s*(?:\d+[.\s]*)?(references|bibliography)\b", section, re.I):
                 continue
-            appendix = bool(re.match(r"^(?:(?i:appendix|supplement)|[A-Z](?:[.\s]|$))", section))
+            appendix = appendix_section(section, title)
             if not options.include_appendix and (
                 appendix or (references is not None and chunk.ordinal >= references)
             ):
@@ -107,11 +108,12 @@ def selected_windows(
             replace(paper, chunks=tuple(chunks)),
             configuration,
             quota if quota is not None else max_windows + 1,
+            exact_dedup=True,
         )
         if sum(map(len, result.values())) > max_windows:
             raise ValueError("selected source exceeds window limit")
-    if not any(result.values()):
-        raise ValueError("selected sections have no usable text")
+    if any(not value for value in result.values()):
+        raise ValueError("selected papers have no usable text in the chosen sections")
     return sources, result
 
 
@@ -120,6 +122,7 @@ def estimate_cost(
     options: ConstructionOptions,
     config: KnowledgeConfig,
     prompt_chars: int,
+    schema_chars: int = 0,
 ) -> dict[str, Any]:
     # 包含完整提示词、Schema预留、输出、复核、归一和有限重试；不是供应商精确分词。
     per_paper = []
@@ -140,4 +143,10 @@ def estimate_cost(
         total_low += low
         total_high += high
         per_paper.append({"paper_id": paper_id, "windows": len(selected), "low": low, "high": high})
-    return {"low": total_low + 3000, "high": total_high + 12000, "papers": per_paper}
+    schema = schema_chars / config.chars_per_token
+    return {
+        "low": total_low + max(3000, round(schema + config.max_output_tokens / 2)),
+        "high": total_high
+        + max(12000, round((schema + config.max_output_tokens) * config.max_attempts)),
+        "papers": per_paper,
+    }

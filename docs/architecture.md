@@ -51,6 +51,8 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 新增重要入口或变更模块职责时，同步更新此索引。
 
+图谱预审质量见[来源与样本](graph_preflight_quality.md)：`source_matching.py`保留格式等价对齐到原文的跨度，`preflight.py`组织代表性样本、拒收分类和确认质量；`construction_plan.py`拒绝无可用正文的选中范围并估算真实Schema输入。`construction.py`保留窗口诊断、同篇有界回退、跨范围规则上下文和冻结预审设置，API与Vue共用can_approve，未通过时仍展示可读原因。
+
 图实体身份门禁由knowledge/models.py的entity_has_identity统一维护，materialize、KnowledgeStore发布/读取和窗口复用共同执行；覆盖统计使用相同有效事实投影。预审Prompt为schema-v2/extract-v3/review-v3，量值保留限定信息，陈述节点必须有原文上下文。旧存储与账本不迁移，不合格旧事实在浏览/检索中排除，见[构建质量](reviewed_graph_construction.md)。
 
 文献和索引的移除是两个操作，`index_deleted.json` 只失效引用与维护回退，不隐藏原文。构建 stop_requested 在阶段和向量批次检查，候选回收复用安全 GC 并优先处理取消产物；EmbeddingService 缓存读取在线程中进行。公共 LibraryBuild 兼容增加 progress_percent、stop_requested 和 delete_index 操作，Vue 使用确定值进度和失效引用标记，详见[管理说明](application.md#pdf-文献库与构建)。

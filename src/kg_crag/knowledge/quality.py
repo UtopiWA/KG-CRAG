@@ -105,6 +105,21 @@ def normalize_contract(payload: dict[str, object]) -> GraphContract:
     return GraphContract(entities=definitions, relations=narrowed)
 
 
+def preflight_contract(payload: dict[str, object]) -> GraphContract:
+    contract = normalize_contract(payload)
+    kinds = {e.kind for e in contract.entities}
+    if "Paper" not in kinds:
+        raise ValueError("schema must retain Paper for source-work attribution")
+    for relation in contract.relations:
+        sources, targets = PATTERNS[relation.relation]
+        if set(relation.sources) != sources & kinds or set(relation.targets) != targets & kinds:
+            raise ValueError(
+                f"{relation.relation} must cover sources={sorted(sources & kinds)}, "
+                f"targets={sorted(targets & kinds)} among declared entity types"
+            )
+    return contract
+
+
 def reviewed_claims(
     claims: list[PublishedClaim], result: dict[str, object]
 ) -> list[PublishedClaim]:

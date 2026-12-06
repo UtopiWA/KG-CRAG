@@ -150,6 +150,7 @@ class GraphCampaign:
         if self.prompt_names.get("review") in {
             "research-graph-review-v2.txt",
             "research-graph-review-v3.txt",
+            "research-graph-review-v4.txt",
         }:
             flags = ("supported", "identifiable", "types_correct", "direction_correct")
         validate_auxiliary_response(phase, data, review_flags=flags)
@@ -168,12 +169,19 @@ class GraphCampaign:
         else:
             self._validate_auxiliary(phase, data)
             if phase == "schema":
-                from kg_crag.knowledge.quality import normalize_contract
+                from kg_crag.knowledge.quality import normalize_contract, preflight_contract
 
-                data = normalize_contract(data).model_dump(mode="json")
+                validator = (
+                    preflight_contract
+                    if self.prompt_names.get("schema") == "research-graph-schema-v3.txt"
+                    else normalize_contract
+                )
+                data = validator(data).model_dump(mode="json")
         return data
 
-    def build_prompt(self, phase: str, payload: dict[str, Any]) -> str:
+    def build_prompt(
+        self, phase: str, payload: dict[str, Any], *, context: dict[str, Any] | None = None
+    ) -> str:
         name = self.prompt_names.get(phase, f"research-graph-{phase}-v1.txt")
         prompt = (self.workspace / self.config.prompt_root / name).read_text(encoding="utf-8")
         if phase == "extract" and "relations" in payload:
@@ -183,7 +191,10 @@ class GraphCampaign:
         return (
             prompt
             + "\nSOURCE JSON:\n"
-            + json.dumps({**self.request_context, **payload}, ensure_ascii=False)
+            + json.dumps(
+                {**(self.request_context if context is None else context), **payload},
+                ensure_ascii=False,
+            )
         )
 
     async def _request_attempts(
@@ -247,12 +258,16 @@ class GraphCampaign:
                 if settled:
                     # 不重复拼接失败长响应，也不增加重试次数；仅强调原有格式契约。
                     attempt_prompt = (
-                        "FORMAT CORRECTION: The previous response failed JSON or stage schema "
-                        "validation. Return exactly one JSON object using the requested fields, "
-                        "supported types and explicit boolean judgments. Empty lists are valid "
-                        "only when there are genuinely no candidates; do not replace malformed "
-                        "candidates with an empty list. Do not add prose or invent facts.\n"
-                    ) + prompt
+                        (
+                            "FORMAT CORRECTION: The previous response failed JSON or stage schema "
+                            "validation. Return one JSON object using the requested fields, "
+                            "supported types and explicit boolean judgments. Empty lists are valid "
+                            "only when there are genuinely no candidates; do not replace malformed "
+                            "candidates with an empty list. Do not add prose or invent facts.\n"
+                        )
+                        + (str(error).splitlines()[0][:300] + "\n" if phase == "schema" else "")
+                        + prompt
+                    )
         raise CampaignPaused("task retry limit reached; inspect failed task before retry")
 
     async def run(

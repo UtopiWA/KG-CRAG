@@ -152,6 +152,10 @@ class KnowledgeApplication:
                 not draft["approved"] and draft["phase"] != "review"
             ):
                 raise ValueError("latest sample approval required")
+            if not draft["approved"] and not (draft.get("sampling_summary") or {}).get(
+                "can_approve"
+            ):
+                raise ValueError("sample coverage is insufficient; adjust extraction requirements")
             cost = construction.detail(identifier)
             if (
                 cost["remaining_estimate"]["high"] + cost["budget"]["accounted_tokens"]

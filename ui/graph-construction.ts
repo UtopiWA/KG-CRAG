@@ -27,13 +27,15 @@ export interface ConstructionDraft extends BuildReport {
   feedback: string
   approved: boolean
   error: string
+  can_approve?: boolean
+  sampling_summary?: { selected_papers: number; sampled_papers: number; successful_papers: number; attempted_windows: number; required_successful_papers: number; can_approve: boolean; reason: string } | null
   options: ConstructionOptions
   estimate: { low: number; high: number }
   schema?: {
     entities: { kind: string; description: string }[]
     relations: { relation: string; description: string; sources: string[]; targets: string[] }[]
   } | null
-  samples: { paper_id: string; title: string; page: number | null; claims: {
+  samples: { paper_id: string; title: string; page: number | null; section?: string; window_id?: string; reason?: string; diagnostics?: Record<string, number>; claims: {
     subject: { name: string; kind: string }; object: { name: string; kind: string }
     relation: string; quote: string; page: number | null; qualifiers: Record<string, string>
   }[] }[]
@@ -43,6 +45,15 @@ export function constructionSamplesReady(draft: ConstructionDraft | undefined, b
 }
 export function constructionSpent(draft: ConstructionDraft | undefined): number {
   return draft ? (draft.budget.settled_tokens ?? draft.budget.accounted_tokens) + (draft.budget.uncertain_tokens ?? 0) : 0
+}
+export function constructionCanApprove(draft: ConstructionDraft | undefined): boolean {
+  return !!draft && draft.phase === 'review' && draft.can_approve === true
+}
+export const sampleReasons: Record<string, string> = {
+  no_candidates: '该片段未发现可抽取关系', quote_rejected: '候选摘录未能对应原文',
+  entity_rejected: '候选实体未通过来源核对', confidence_rejected: '候选关系可靠性不足',
+  self_rejected: '候选关系指向同一实体', contract_rejected: '候选关系不符合本次抽取规则',
+  semantic_rejected: '候选关系未通过语义核查', processing_failed: '该片段处理未完成',
 }
 export const sectionLabels: Record<string, string> = { overview: '摘要与引言', method: '方法', experiment: '实验与结果', limitation: '讨论与局限', table: '表格与图注', other: '其他正文' }
 export const kindLabels: Record<string, string> = { Paper: '论文', Author: '作者', Method: '方法', Model: '模型', Dataset: '数据集', Task: '任务', Metric: '指标', Component: '组件', Benchmark: '基准', Experiment: '实验', Result: '结果', Limitation: '局限', Property: '特征' }

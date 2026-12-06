@@ -13,6 +13,7 @@ max_output_tokens: 1800
 batch_calls: 50
 max_attempts: 2
 min_confidence: 0.75
+min_sentence_words: 3
 review_fraction: 0.15
 ppr_iterations: 30
 ppr_restart: 0.2

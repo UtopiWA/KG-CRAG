@@ -23,7 +23,7 @@ export default async function graphConstructionRegression(page) {
       draft.feedback = body.feedback ?? draft.feedback
       draft.budget.accounted_tokens += 300
       if (sampleRequests.length === 1) { draft.phase = 'sampling'; draft.state = 'running'; draft.budget.running = true }
-      else { draft.phase = 'review'; draft.state = 'awaiting_approval'; draft.schema = schema; draft.samples = [sample]; draft.budget.running = false; draft.budget.stop_requested = false }
+      else { draft.phase = 'review'; draft.state = 'awaiting_approval'; draft.schema = schema; draft.samples = sampleRequests.length === 2 ? [{ ...sample, claims: [], reason: 'contract_rejected', section: 'Methods' }] : [sample]; draft.can_approve = sampleRequests.length > 2; draft.sampling_summary = { selected_papers: 1, sampled_papers: 1, successful_papers: draft.can_approve ? 1 : 0, attempted_windows: 1, required_successful_papers: 1, can_approve: draft.can_approve, reason: draft.can_approve ? '' : '有效样本覆盖不足，请调整抽取要求后重新试抽取。' }; draft.budget.running = false; draft.budget.stop_requested = false }
       data = draft
     } else if (path.endsWith('/approve')) {
       approvals++; check(route.request().postDataJSON().revision === draft.revision, 'Approved stale revision')
@@ -64,7 +64,9 @@ export default async function graphConstructionRegression(page) {
   await page.getByRole('button', { name: '继续处理', exact: true }).click()
   await page.getByRole('heading', { name: '待确认样本', exact: true }).waitFor()
   check(sampleRequests[1].feedback === null && approvals === 0 && stops === 1, 'Resume changed revision or sample auto-published')
-  check(await page.locator('.graph-sample-claim a').getAttribute('href').then(href => href.startsWith('#pdf?') && href.includes('page=3')), 'Sample has no source page')
+  check(await page.getByRole('button', { name: '确认样本并正式构建', exact: true }).isDisabled(), 'Insufficient samples allowed approval')
+  await page.getByText('候选关系不符合本次抽取规则', { exact: true }).waitFor()
+  check(await page.locator('.graph-sample-list section > a').getAttribute('href').then(href => href.startsWith('#pdf?') && href.includes('page=3')), 'Empty sample has no source page')
   await page.getByLabel('补充要求', { exact: true }).fill('只保留身份明确的实体')
   check(await page.getByRole('button', { name: '确认样本并正式构建', exact: true }).isDisabled(), 'Edited feedback could approve old sample')
   await page.getByRole('button', { name: '调整后重新试抽取', exact: true }).click()

@@ -49,6 +49,10 @@ class BuildConfig(StrictModel):
     min_budget: int = Field(default=10000, ge=1000, le=2000000)
     max_budget: int = Field(default=2000000, ge=1000, le=2000000)
     sample_windows: int = Field(default=6, ge=1, le=12)
+    sample_attempts_per_paper: int = Field(default=2, ge=1, le=3)
+    sample_min_success_ratio: float = Field(default=0.5, gt=0, le=1)
+    sample_min_success_papers: int = Field(default=2, ge=1, le=12)
+    schema_paper_chars: int = Field(default=400, ge=100, le=2000)
     test_target: int = Field(default=1000000, ge=10000, le=2000000)
     # 兼容旧部署配置；报告不再按数量自动回收。
     history_limit: int | None = Field(default=None, ge=1, le=100, exclude=True, deprecated=True)
@@ -159,11 +163,13 @@ class BuildRepository:
         semantics: str,
         claims: list[PublishedClaim],
         relations: list[str],
+        diagnostics: dict[str, int] | None = None,
     ) -> None:
         data = {
             "window": window.model_dump(mode="json"),
             "claims": [c.model_dump(mode="json") for c in {c.claim_id: c for c in claims}.values()],
             "relations": relations,
+            "diagnostics": diagnostics,
         }
         with self.store.connect() as db:
             db.execute(

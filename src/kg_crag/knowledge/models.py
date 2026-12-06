@@ -12,6 +12,7 @@ from typing import Literal
 import yaml  # type: ignore[import-untyped]
 from pydantic import Field, ValidationError, field_validator
 
+from kg_crag.knowledge.source_matching import source_span
 from kg_crag.models.domain import StrictModel
 
 Kind = Literal[
@@ -87,6 +88,7 @@ class KnowledgeConfig(StrictModel):
     window_chars: int = Field(default=3400, ge=500, le=8000)
     max_window_chunks: int = Field(default=3, ge=1, le=5)
     min_chunk_chars: int = Field(default=150, ge=1, le=1000)
+    min_sentence_words: int = Field(default=3, ge=3, le=30)
     max_output_tokens: int = Field(default=1800, ge=256, le=4000)
     max_attempts: int = Field(default=2, ge=1, le=3)
     timeout_seconds: float = Field(default=90, gt=0, le=120)
@@ -269,8 +271,9 @@ class KnowledgeWindow(StrictModel):
 
 
 def window_page(window: KnowledgeWindow, quote: str) -> int | None:
-    position = normalized(window.text).find(normalized(quote))
-    if position >= 0 and len(window.chunk_pages) == len(window.chunk_ends):
+    span = source_span(window.text, quote)
+    if span is not None and len(window.chunk_pages) == len(window.chunk_ends):
+        position = len(normalized(window.text[: span[0]]))
         for end, page in zip(window.chunk_ends, window.chunk_pages, strict=True):
             if position < end and page is not None:
                 return page
@@ -308,27 +311,47 @@ def materialize(
     model: str,
     recipe: str,
     min_confidence: float,
+    diagnostics: dict[str, int] | None = None,
 ) -> tuple[list[PublishedClaim], int]:
     accepted = []
     rejected = 0
-    text = normalized(window.text)
     for item in response.claims:
-        if normalized(item.quote) not in text or item.confidence < min_confidence:
-            rejected += 1
-            continue
-        if any(
+        reason = ""
+        span = source_span(window.text, item.quote)
+        if span is None:
+            reason = "quote_rejected"
+        elif item.confidence < min_confidence:
+            reason = "confidence_rejected"
+        elif any(
             not entity_has_identity(e)
             or not visible_name(e.name, window.text + " " + window.title)
             or (e.external_id is not None and not visible_name(e.external_id, window.text))
             or any(not visible_name(alias, window.text + " " + window.title) for alias in e.aliases)
             for e in [item.subject, item.object]
         ):
+            reason = "entity_rejected"
+        if reason:
             rejected += 1
+            if diagnostics is not None:
+                diagnostics[reason] = diagnostics.get(reason, 0) + 1
+            continue
+        assert span is not None
+        # 回填真实来源，不把模型排版作为持久事实或PDF定位文本。
+        try:
+            item = CandidateClaim.model_validate(
+                {**item.model_dump(), "quote": window.text[span[0] : span[1]]}
+            )
+        except ValidationError:
+            rejected += 1
+            if diagnostics is not None:
+                diagnostics["quote_rejected"] = diagnostics.get("quote_rejected", 0) + 1
             continue
         subject = entity_identity(item.subject, window.paper_id)
         target = entity_identity(item.object, window.paper_id)
         if subject == target:
             rejected += 1
+            if diagnostics is not None:
+                diagnostics["self_rejected"] = diagnostics.get("self_rejected", 0) + 1
             continue
         identifier = stable_id(
             "claim",

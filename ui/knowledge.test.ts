@@ -148,3 +148,14 @@ test('workbench routes restore selected records and coexist with PDF links', asy
   assert.deepEqual(readRoute('#/unknown'), { view: 'chat', conversationId: undefined })
   assert.deepEqual(readRoute('#/chat?conversation=%3Cbad%3E'), { view: 'chat', conversationId: undefined })
 })
+
+test('graph approval requires explicit backend quality acceptance', async () => {
+  const { constructionCanApprove, sampleReasons } = await import('./graph-construction.ts')
+  const draft = { phase: 'review', can_approve: false } as import('./graph-construction.ts').ConstructionDraft
+  assert.equal(constructionCanApprove(draft), false)
+  assert.equal(constructionCanApprove({ ...draft, can_approve: undefined }), false)
+  assert.equal(constructionCanApprove({ ...draft, can_approve: true }), true)
+  assert.equal(constructionCanApprove({ ...draft, phase: 'sampling', can_approve: true }), false)
+  assert.match(sampleReasons.quote_rejected, /原文/)
+  assert.match(sampleReasons.contract_rejected, /规则/)
+})

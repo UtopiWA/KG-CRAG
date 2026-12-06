@@ -73,6 +73,13 @@ def test_estimate_sample_feedback_approval_and_source_gate(
         active.clear()
         assert client.post(endpoint + "/approve", json={"revision": 2}).status_code == 422
         active["p"] = "v"
+        draft = construction.get(created.json()["id"])
+        summary = draft["sampling_summary"]
+        draft["sampling_summary"] = {**summary, "can_approve": False}
+        construction.save(created.json()["id"], draft)
+        assert client.post(endpoint + "/approve", json={"revision": 2}).status_code == 422
+        draft["sampling_summary"] = summary
+        construction.save(created.json()["id"], draft)
         calls = provider.calls
         assert client.post(endpoint + "/approve", json={"revision": 2}).status_code == 202
         for _ in range(50):

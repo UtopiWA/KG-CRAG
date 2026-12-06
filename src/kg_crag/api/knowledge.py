@@ -35,9 +35,24 @@ def create_knowledge_router(service: KnowledgeApplication) -> APIRouter:
     router = APIRouter(prefix="/v1/knowledge", tags=["科研图谱"])
 
     def invalid_plan(error: Exception) -> ApplicationServiceError:
+        message = "计划或来源已变化，请重新估算并确认样本。"
+        for code, text in (
+            (
+                "selected papers have no usable text",
+                "所选范围中有文献没有可用正文，请调整章节或检查索引。",
+            ),
+            ("sample coverage is insufficient", "有效样本覆盖不足，请调整抽取要求后重新试抽取。"),
+            (
+                "model or extraction configuration changed",
+                "构建规则或模型已更新，请新建计划并重新估算。",
+            ),
+        ):
+            if str(error).startswith(code):
+                message = text
+                break
         return ApplicationServiceError(
             ApplicationErrorCode.VALIDATION,
-            "计划或来源已变化，请重新估算并确认样本。",
+            message,
             status_code=422,
         )
 

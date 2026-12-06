@@ -40,6 +40,7 @@ python -m venv .venv
 | 检索基线与图谱 | [Dense](docs/dense_rag.md) · [Hybrid](docs/hybrid_retrieval.md) · [Graph](docs/graph_retrieval.md) |
 | 科研关系图 V2 | [覆盖与运行](docs/knowledge_graph_v2.md) · [用户增量构建、局部图及报告](docs/user_graph_builds.md) |
 | 预审后构建科研图 | [范围、成本估算、样本确认与重新测试](docs/reviewed_graph_construction.md) |
+| 图谱预审质量与空样本 | [来源对齐、代表性、原因与批准门禁](docs/graph_preflight_quality.md) |
 | 页面地址与图谱清除 | [浏览器历史、记录恢复与清图边界](docs/workbench_navigation.md) |
 | 证据纠错、回答和 Web | [纠错工作流](docs/corrective_workflow.md) · [回答与 Web](docs/grounded_answer.md) |
 | 评测流程与结果 | [统一评测](docs/evaluation_observability.md) · [实验记录](docs/experiments.md) |

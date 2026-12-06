@@ -18,6 +18,7 @@ from kg_crag.providers.base import LLMGeneration
 
 CONTRACT = {
     "entities": [
+        {"kind": "Paper", "description": "The source research work and its described setup"},
         {"kind": "Method", "description": "A source-defined scientific method"},
         {"kind": "Model", "description": "A concrete computational model"},
     ],
@@ -25,7 +26,7 @@ CONTRACT = {
         {
             "relation": "USES_MODEL",
             "description": "A method explicitly uses a model",
-            "sources": ["Method"],
+            "sources": ["Paper", "Method"],
             "targets": ["Model"],
         }
     ],
@@ -148,7 +149,7 @@ async def test_feedback_and_failed_reviews_never_reuse_old_approval(tmp_path: Pa
     construction.prepare_sample(identifier, "Require more specific entities")
     await construction.execute(identifier, papers, lambda: {"p": "v"}, sample=True)
     detail = construction.detail(identifier)
-    assert detail["revision"] == 2 and detail["phase"] == "paused"
+    assert detail["revision"] == 2 and detail["phase"] == "review" and not detail["can_approve"]
     assert not detail["approved"] and not detail["samples"][0]["claims"]
     assert detail["budget"]["accounted_tokens"] > before
     assert not construction.runner.store.claims({"p": "v"})
@@ -240,7 +241,7 @@ async def test_schema_dangling_types_are_narrowed_and_paid_response_recovered(
         }
     )
     valid = normalize_contract(raw)
-    assert len(valid.relations) == 1 and valid.relations[0].sources == ["Method"]
+    assert len(valid.relations) == 1 and valid.relations[0].sources == ["Paper", "Method"]
     invalid = json.loads(json.dumps(raw))
     invalid["relations"][0]["targets"] = ["Method"]
     with pytest.raises(ValueError):
