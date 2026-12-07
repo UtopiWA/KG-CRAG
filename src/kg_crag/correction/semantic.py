@@ -22,7 +22,7 @@ from kg_crag.models.research import SemanticAssessmentConfig
 from kg_crag.providers import LLMGeneration, LLMProvider, UsageAwareLLMProvider
 from kg_crag.providers.structured import json_body
 from kg_crag.retrieval.context_windows import query_windows, source_quote
-from kg_crag.retrieval.selection import graph_quote, ordered_sources
+from kg_crag.retrieval.selection import graph_quote, graph_relation, ordered_sources
 
 
 class SemanticSupport(StrictModel):
@@ -80,7 +80,7 @@ class SemanticEvidenceAssessor:
         base = build_coverage_matrix(
             facets,
             evidence,
-            rule_version="semantic-support-v6",
+            rule_version="semantic-support-v7",
             verifier=ExternalVerifier() if external else verifier,
         )
         valid_ids = {
@@ -107,6 +107,7 @@ class SemanticEvidenceAssessor:
                     "title": e.metadata.get("title"),
                     "url": str(e.location.url) if e.location.url else None,
                     "external": e.external,
+                    "graph_relation": graph_relation(e),
                     "text": query_windows(
                         e.content, question, self.config.source_window_chars, anchor=graph_quote(e)
                     ),
@@ -222,7 +223,7 @@ class SemanticEvidenceAssessor:
         matrix = CoverageMatrix(
             matrix_id="matrix-"
             + stable_digest([entry.model_dump(mode="json") for entry in entries])[:16],
-            rule_version="semantic-support-v6",
+            rule_version="semantic-support-v7",
             facet_ids=base.facet_ids,
             evidence_ids=base.evidence_ids,
             entries=entries,

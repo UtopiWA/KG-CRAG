@@ -4,6 +4,8 @@
 
 `retrieval/selection.py` 为原文整理及评估共享选源顺序，保留明确关系的真实证明并按论文轮转；`context_windows.py` 沿已核验摘录选择连续窗口，避免多次裁剪丢掉关系。空补查不重评，最终Critic使用有界12000字符上下文，修正候选仍消费尚未使用的首次核查。
 
+集合目标与检索任务解耦：intersection/union只以用户整体集合目标验收，检索各侧不等于要求分别列穷尽清单。科研关系携带归一节点身份、方向和限定，`graph_relation`由同一来源绑定贯穿评估、生成和核查；连接多篇来源的共同目标优先进入容量窗口，元数据本身不替代原文判断。
+
 工作台导航见[地址与清图](workbench_navigation.md)：ui/navigation.ts投影页面/记录到hash，App.vue在push/replace与浏览器历史恢复之间保持任务归属，LibraryView与GraphBuildView回传记录ID。图谱清除API在空闲保护下复用KnowledgeStore重置，不删文本来源和费用。
 
 最新链路见[可靠性说明](query_reliability.md)与[研究预算](research_budget.md)。`correction/semantic.py` 判断在线语义充分性，`retrieval/context_windows.py` 选择查询子窗口，`models/research.py` 定义请求级研究档位，`providers/usage.py` 汇集实际逐阶段用量。`application/conversation_memory.py` 在 SQLite 持久化滚动摘要，`answering/streaming.py` 解析正文、引用与段落，`ui/scrolling.ts` 管理用户优先的跟随状态。离线规则路径保持兼容。
@@ -63,11 +65,11 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 `application/search.py` 为文献与聊天提供字面搜索归一化。文献目录先过滤标题/编号再分页，聊天通过参数化 SQLite 查询标题、提问与回答正文，并独立返回全局运行会话。`ConversationStore` 兼容迁移 title_customized，PATCH 重命名不改变历史或被首轮自动标题覆盖。Vue 在上传同行与新对话上方提供搜索，以及行内标题编辑。
 
-回答正文由 `answering/context.py` 保留 Markdown 换行并按表达块附引用，`grounded-answer-v10.txt` 允许按问题组织表达并约束对象身份和完整公式边界。`ui/AnswerText.vue` 和 `ui/markdown.ts` 共用安全 Markdown/KaTeX 与引用 token 渲染；来源、语义充分性和最终 Critic 仍分属独立边界，详见[回答说明](grounded_answer.md)。
+回答正文由 `answering/context.py` 保留 Markdown 换行并按表达块附引用，`grounded-answer-v11.txt` 允许按问题组织表达并约束对象身份和完整公式边界。`ui/AnswerText.vue` 和 `ui/markdown.ts` 共用安全 Markdown/KaTeX 与引用 token 渲染；来源、语义充分性和最终 Critic 仍分属独立边界，详见[回答说明](grounded_answer.md)。
 
-`semantic-support-v6.txt` 在既有评估中判断完整对象身份和公式完整性，别名须由短原文支持；程序核验 ID、摘录及 direct/alias 结论。`workflow/answer.py` 区分 Web 候选、有效支持及评估失败，无有效支持不生成。`application/services.py` 从独立 Web Trace 投影补查动作、查询与覆盖数量，失败分类只输出安全标识；新增字段兼容旧会话。
+`semantic-support-v7.txt` 在既有评估中判断完整对象身份和公式完整性，别名须由短原文支持；程序核验 ID、摘录及 direct/alias 结论。`workflow/answer.py` 区分 Web 候选、有效支持及评估失败，无有效支持不生成。`application/services.py` 从独立 Web Trace 投影补查动作、查询与覆盖数量，失败分类只输出安全标识；新增字段兼容旧会话。
 
-最终缺口由 `answering/checker.py` 的阻断性发现与有效覆盖共同计算，决策和结果共享规则，不能被旧 Web 覆盖清除。`answering/critic.py` 按 BoundEvidence 为每个引用分配原文窗口，容量不足明确核查失败；默认 `answer-critic-v7.txt`。应用以 validation_codes 和要点原因解释最终核查，保留早期搜索成功的事实。
+最终缺口由 `answering/checker.py` 的阻断性发现与有效覆盖共同计算，决策和结果共享规则，不能被旧 Web 覆盖清除。`answering/critic.py` 按 BoundEvidence 为每个引用分配原文窗口，容量不足明确核查失败；默认 `answer-critic-v8.txt`。应用以 validation_codes 和要点原因解释最终核查，保留早期搜索成功的事实。
 
 `application/local_startup.py` 为本机启动提供默认 Qdrant 复用、Compose 启动及有界就绪等待，`scripts/start_workbench.py` 仅编排。远程/自定义服务与离线模式不自动管理 Docker，原有卷保留，不自动启动 Neo4j。
 

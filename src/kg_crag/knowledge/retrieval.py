@@ -306,7 +306,7 @@ class ResearchGraphTool(GraphTool):
             and request.graph_relations
         )
         if structured_query:
-            from kg_crag.knowledge.relation_sets import relation_facts
+            from kg_crag.knowledge.relation_sets import canonical_entity, relation_facts
 
             with self.store.connect() as db:
                 merges = dict(db.execute("SELECT source,target FROM merges"))
@@ -352,6 +352,9 @@ class ResearchGraphTool(GraphTool):
                             "title": paper.title if paper else fact.paper_id,
                             "subject": fact.candidate.subject.name,
                             "object": fact.candidate.object.name,
+                            "subject_id": canonical_entity(fact.subject_id, merges),
+                            "object_id": canonical_entity(fact.object_id, merges),
+                            "graph_direction": request.graph_direction,
                             "relation": fact.candidate.relation,
                             "support_quote": fact.candidate.quote,
                             "graph_operation": request.graph_operation,

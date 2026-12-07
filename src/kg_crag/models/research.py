@@ -39,7 +39,7 @@ class SemanticAssessmentConfig(StrictModel):
     source_window_chars: int = Field(default=3000, ge=500, le=12000)
     timeout_seconds: float = Field(default=25, gt=0, le=60)
     max_output_tokens: int = Field(default=2400, ge=512, le=4000)
-    prompt_path: str = "prompts/semantic-support-v6.txt"
+    prompt_path: str = "prompts/semantic-support-v7.txt"
 
     @field_validator("prompt_path")
     @classmethod

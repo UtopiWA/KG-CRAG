@@ -6,6 +6,14 @@ from kg_crag.knowledge.models import PublishedClaim, normalized, visible_name
 from kg_crag.knowledge.quality import PATTERNS
 
 
+def canonical_entity(key: str, merges: dict[str, str]) -> str:
+    visited: set[str] = set()
+    while key in merges and key not in visited:
+        visited.add(key)
+        key = merges[key]
+    return min(visited | {key}) if key in visited else key
+
+
 def relation_facts(
     facts: list[PublishedClaim],
     merges: dict[str, str],
@@ -24,11 +32,7 @@ def relation_facts(
         return []
 
     def canonical(key: str) -> str:
-        visited: set[str] = set()
-        while key in merges and key not in visited:
-            visited.add(key)
-            key = merges[key]
-        return min(visited | {key}) if key in visited else key
+        return canonical_entity(key, merges)
 
     groups: list[dict[str, list[PublishedClaim]]] = []
     for anchor in anchors:

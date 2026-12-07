@@ -12,7 +12,7 @@ from kg_crag.models import AnswerFinding, GroundedAnswerCandidate
 from kg_crag.models.domain import StrictModel
 from kg_crag.providers import LLMProvider
 from kg_crag.retrieval.context_windows import query_windows
-from kg_crag.retrieval.selection import graph_quote
+from kg_crag.retrieval.selection import graph_quote, graph_relation
 
 
 def _source_context(
@@ -35,6 +35,9 @@ def _source_context(
         header = (
             f"[{binding.citation_id}] title={title} source={source} page={item.location.page}\n"
         )
+        relation = graph_relation(item)
+        if relation:
+            header += "graph_relation=" + json.dumps(relation, ensure_ascii=False) + "\n"
         blocks.append((header, binding))
     if not blocks:
         return ""

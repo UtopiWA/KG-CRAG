@@ -259,6 +259,9 @@ async def test_research_graph_evidence_survives_shared_source_verifier(tmp_path:
     assert len(result.evidence) == 1
     assert result.evidence[0].metadata["support_quote"] in result.evidence[0].content
     assert PermissiveInternalVerifier().verify(result.evidence[0])[0]
+    assert result.evidence[0].metadata["subject_id"] == claims[0].subject_id
+    assert result.evidence[0].metadata["object_id"] == claims[0].object_id
+    assert result.evidence[0].metadata["graph_direction"] == "outgoing"
     propagated = tool.retrieve("Alpha models", (), top_k=1, max_hops=1)
     assert len(propagated) == 1 and PermissiveInternalVerifier().verify(propagated[0])[0]
 

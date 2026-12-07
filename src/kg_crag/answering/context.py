@@ -26,6 +26,7 @@ from kg_crag.models import (
     TraceEvent,
 )
 from kg_crag.models.domain import StrictModel
+from kg_crag.retrieval.selection import graph_relation
 
 _LIST_ITEM = re.compile(r"^(?:[-*•]\s+|\d+(?:\.(?!\d)|[)、]))")
 
@@ -187,6 +188,9 @@ def build_answer_context(
             f"facets={','.join(facets) or 'none'}{title_field} "
             f"section={section} page={item.location.page}\n"
         )
+        relation = graph_relation(item)
+        if relation:
+            header += "graph_relation=" + json.dumps(relation, ensure_ascii=False) + "\n"
         remaining = context_limit - used - len(header)
         if remaining <= 0:
             break

@@ -306,7 +306,12 @@ class LiveQueryRuntime:
             ):
                 preplanned = preplanned.model_copy(update={"tasks": []})
         if preplanned is not None and preplanned.tasks:
-            facets = task_requirements(question_id, preplanned.tasks, whole_question=question)
+            facets = task_requirements(
+                question_id,
+                preplanned.tasks,
+                whole_question=question,
+                operation=preplanned.graph_operation,
+            )
             facet_budget = plan_manager.ledger
         else:
             facets, facet_budget, _source = await generate_budgeted_requirements(
@@ -334,7 +339,9 @@ class LiveQueryRuntime:
             initial_queries = (queries.dense, queries.sparse)
             if queries.tasks:
                 tasks = queries.tasks[: config.actions.max_subquestions]
-                facets = task_requirements(question_id, tasks, whole_question=question)
+                facets = task_requirements(
+                    question_id, tasks, whole_question=question, operation=queries.graph_operation
+                )
                 batches = []
                 for task in tasks:
                     batch = await self.hybrid.retrieve(
