@@ -16,13 +16,14 @@ export default async function graphConstructionRegression(page) {
     } else if (path.endsWith('/construction') && method === 'POST') {
       const request = route.request().postDataJSON(); created++
       check(request.preview_id === 'plan-current', 'Start did not use estimate identity')
-      draft = { id: 'graph-test', kind: 'user-graph-v2', created: 1700000000, state: 'awaiting_sample', phase: 'draft', revision: 0, feedback: '', approved: false, error: '', schema: null, samples: [], options: request.options, estimate: cost, remaining_estimate: { expected: 50000, low: 30000, high: 60000, sample_windows: 1 }, planned_papers: 1, planned_windows: 2, budget: { running: false, accounted_tokens: 0, limit_tokens: 2000000, stop_requested: false, remaining_tokens: 2000000 }, report: [{ paper_id: 'p1', title: 'Beta paper', windows: 2, completed_windows: 0, reused_windows: 0, claims: 0, status: 'pending', reason: '' }] }
+      draft = { id: 'graph-test', kind: 'user-graph-v2', created: 1700000000, state: 'awaiting_sample', phase: 'draft', revision: 0, feedback: '', approved: false, error: '', schema: null, samples: [], options: request.options, estimate: cost, remaining_estimate: { expected: 50000, low: 30000, high: 60000, sample_windows: 1 }, planned_papers: 1, planned_windows: 2, budget: { running: false, settled_tokens: 0, uncertain_tokens: 700, reserved_tokens: 500, accounted_tokens: 1200, limit_tokens: 2000000, stop_requested: false, remaining_tokens: 1998800 }, report: [{ paper_id: 'p1', title: 'Beta paper', windows: 2, completed_windows: 0, reused_windows: 0, claims: 0, status: 'pending', reason: '' }] }
       data = draft
     } else if (path.endsWith('/sample')) {
       const body = route.request().postDataJSON(); sampleRequests.push(body)
       draft.revision += body.feedback === null ? 0 : 1
       draft.feedback = body.feedback ?? draft.feedback
       draft.budget.accounted_tokens += 300
+      draft.budget.settled_tokens += 300
       if (sampleRequests.length === 1) { draft.phase = 'sampling'; draft.state = 'running'; draft.budget.running = true }
       else { draft.phase = 'review'; draft.state = 'awaiting_approval'; draft.schema = schema; draft.samples = sampleRequests.length === 2 ? [{ ...sample, claims: [], reason: 'contract_rejected', section: 'Methods' }] : [sample]; draft.can_approve = sampleRequests.length > 2; draft.sampling_summary = { selected_papers: 1, sampled_papers: 1, successful_papers: draft.can_approve ? 1 : 0, attempted_windows: 1, required_successful_papers: 1, can_approve: draft.can_approve, reason: draft.can_approve ? '' : '有效样本覆盖不足，请调整抽取要求后重新试抽取。' }; draft.budget.running = false; draft.budget.stop_requested = false }
       data = draft
@@ -59,8 +60,7 @@ export default async function graphConstructionRegression(page) {
   await page.getByLabel('抽取重点', { exact: true }).fill('关注模型使用关系')
   await page.getByRole('button', { name: '估算成本', exact: true }).click()
   await page.getByText('预计约 60,000 Token', { exact: true }).waitFor()
-  await page.getByText('估算明细', { exact: true }).click()
-  await page.getByText('保守预算 120,000 Token', { exact: true }).waitFor()
+  check(await page.getByText('估算明细', { exact: true }).count() === 0, 'Estimate exposes developer breakdown')
   check(sampleRequests.length === 0 && created === 0 && estimated.paper_ids.join() === 'p1', 'Free estimate called model or selected wrong source')
   await page.getByRole('spinbutton', { name: '每篇片段上限', exact: true }).fill('3')
   await page.waitForFunction(() => !document.querySelector('.graph-estimate-card > strong'))
@@ -71,8 +71,10 @@ export default async function graphConstructionRegression(page) {
   await stop.click()
   await page.getByRole('button', { name: '继续处理', exact: true }).click()
   await page.getByRole('heading', { name: '待确认样本', exact: true }).waitFor()
-  await page.getByText('预计约 50,600 Token', { exact: true }).waitFor()
-  await page.getByText('已按 1 个样本校准', { exact: true }).waitFor()
+  await page.getByText('预计约 60,000 Token', { exact: true }).waitFor()
+  check(!await page.locator('.graph-estimate-card').textContent().then(t => t.includes('校准') || t.includes('已使用')), 'Estimate includes usage or calibration')
+  await page.getByText('600 Token 已使用', { exact: true }).waitFor()
+  await page.getByText('另有 700 Token 用量待确认', { exact: true }).waitFor()
   check(sampleRequests[1].feedback === null && approvals === 0 && stops === 1, 'Resume changed revision or sample auto-published')
   check(await page.getByRole('button', { name: '确认样本并正式构建', exact: true }).isDisabled(), 'Insufficient samples allowed approval')
   await page.getByText('候选关系不符合本次抽取规则', { exact: true }).waitFor()
@@ -81,17 +83,19 @@ export default async function graphConstructionRegression(page) {
   check(await page.getByRole('button', { name: '确认样本并正式构建', exact: true }).isDisabled(), 'Edited feedback could approve old sample')
   await page.getByRole('button', { name: '调整后重新试抽取', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.graph-construction-status')?.textContent?.includes('900 Token 已使用'))
+  await page.getByText('预计约 60,000 Token', { exact: true }).waitFor()
   await page.getByRole('button', { name: '确认样本并正式构建', exact: true }).click()
   await page.getByRole('heading', { name: '构建完成', exact: true }).waitFor()
+  check(await page.locator('.graph-estimate-card').count() === 0, 'Completed build still shows cost estimate')
+  check(!await page.locator('.graph-construction-status').textContent().then(t => t.includes('剩余预计')), 'Build still shows a moving forecast')
   check(created === 1 && approvals === 1 && draft.revision === 2 && sampleRequests.length === 3, 'Review workflow created duplicate budgets or skipped approval')
   await page.getByRole('button', { name: '查看科研图谱', exact: true }).click()
   await page.getByRole('button', { name: '构建记录', exact: true }).click()
   await page.locator('.graph-history-open').first().click()
   await page.getByRole('heading', { name: '构建完成', exact: true }).waitFor()
   check(await page.getByRole('spinbutton', { name: '每篇片段上限', exact: true }).inputValue() === '3', 'Saved plan did not restore options')
-  await page.getByText('估算明细', { exact: true }).click()
-  await page.getByText('保守预算 120,000 Token', { exact: true }).waitFor()
+  check(await page.locator('.graph-estimate-card').count() === 0, 'Restored completed build shows cost estimate')
   await page.setViewportSize({ width: 820, height: 900 })
   check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Construction page overflows narrow viewport')
-  return { indexedSelection: true, ungraphedSelection: true, separatedEstimates: true, sampleCalibration: true, estimateFree: true, estimateInvalidated: true, stoppedAndResumed: true, feedbackBudgetShared: true, explicitApproval: true, historyRestored: true, narrowLayout: true }
+  return { indexedSelection: true, ungraphedSelection: true, fixedEstimate: true, actualUsageSeparate: true, estimateHiddenAfterBuild: true, estimateFree: true, estimateInvalidated: true, stoppedAndResumed: true, feedbackBudgetShared: true, explicitApproval: true, historyRestored: true, narrowLayout: true }
 }

@@ -54,7 +54,8 @@ export function constructionSamplesReady(draft: ConstructionDraft | undefined, b
   return !!draft?.schema && !busy && !draft.budget.running && (draft.approved || draft.phase === 'review')
 }
 export function constructionSpent(draft: ConstructionDraft | undefined): number {
-  return draft ? (draft.budget.settled_tokens ?? draft.budget.accounted_tokens) + (draft.budget.uncertain_tokens ?? 0) : 0
+  if (!draft) return 0
+  return draft.budget.settled_tokens ?? Math.max(0, draft.budget.accounted_tokens - (draft.budget.reserved_tokens ?? 0) - (draft.budget.uncertain_tokens ?? 0))
 }
 export function constructionCanApprove(draft: ConstructionDraft | undefined): boolean {
   return !!draft && draft.phase === 'review' && draft.can_approve === true

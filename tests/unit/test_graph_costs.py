@@ -56,22 +56,24 @@ def estimate_fixture() -> tuple[dict[str, Any], dict[str, Any], list[dict[str, A
     )
 
 
-def test_sample_cost_normalizes_source_size_and_counts_completion_once() -> None:
+def test_remaining_safety_uses_frozen_prices_and_counts_completion_once() -> None:
     manifest, draft, report = estimate_fixture()
     draft["samples"] = [
         {"window_id": "b", "usage": {"calls": 2, "input_tokens": 70, "output_tokens": 30}}
     ]
     result = remaining_cost(manifest, draft, report)
-    assert result["expected"] == 250 and result["sample_windows"] == 1
+    assert result["expected"] == 450
     assert result["safety_high"] >= 800
+    draft["samples"][0]["usage"]["input_tokens"] = 99999
+    assert remaining_cost(manifest, draft, report) == result
     report[0]["completed_windows"] = 2
-    assert remaining_cost(manifest, draft, report)["expected"] == 200
+    assert remaining_cost(manifest, draft, report)["expected"] == 350
     report[0].update(status="completed", completed_windows=3)
     assert remaining_cost(manifest, draft, report)["expected"] == 0
     assert remaining_cost(manifest, draft, report)["safety_high"] == 0
 
 
-def test_unknown_failed_and_old_revision_measurements_do_not_calibrate() -> None:
+def test_failed_windows_still_need_budget_and_schema_is_counted_once() -> None:
     manifest, draft, report = estimate_fixture()
     draft["schema"] = None
     draft["samples"] = [
@@ -82,33 +84,37 @@ def test_unknown_failed_and_old_revision_measurements_do_not_calibrate() -> None
         }
     ]
     result = remaining_cost(manifest, draft, report)
-    assert result["expected"] == 750 and result["sample_windows"] == 0
+    assert result["expected"] == 750
     draft["schema"] = {}
     draft["samples"] = [{"window_id": "a", "usage": None}]
     result = remaining_cost(manifest, draft, report)
-    assert result["expected"] == 550 and result["sample_windows"] == 0
+    assert result["expected"] == 550
     draft["samples"] = []
     assert remaining_cost(manifest, draft, report)["expected"] == 650
 
 
-async def test_window_usage_reuse_completion_and_legacy_fallback(tmp_path: Path) -> None:
+async def test_fixed_estimate_survives_usage_reuse_completion_and_legacy_fallback(
+    tmp_path: Path,
+) -> None:
     construction, papers, provider = setup(tmp_path)
     plan = construction.plan(papers, ConstructionOptions())
     identifier = construction.create(plan)
     construction.prepare_sample(identifier, "")
     await construction.execute(identifier, papers, lambda: {"p": "v"}, sample=True)
     detail = construction.detail(identifier)
-    assert detail["samples"][0]["usage"] == {"calls": 2, "input_tokens": 400, "output_tokens": 200}
-    assert detail["remaining_estimate"]["sample_windows"] == 1
+    assert detail["samples"][0]["usage"] is None
+    assert detail["estimate"] == plan["estimate"]
     charged = detail["budget"]["settled_tokens"]
     construction.prepare_sample(identifier, None)
     await construction.execute(identifier, papers, lambda: {"p": "v"}, sample=True)
     assert construction.detail(identifier)["budget"]["settled_tokens"] == charged
+    assert construction.detail(identifier)["estimate"] == plan["estimate"]
     draft = construction.get(identifier)
     draft.update(approved=True, phase="building")
     construction.save(identifier, draft)
     await construction.execute(identifier, papers, lambda: {"p": "v"}, sample=False)
     assert construction.detail(identifier)["remaining_estimate"]["expected"] == 0
+    assert construction.detail(identifier)["estimate"] == plan["estimate"]
     assert provider.calls == 3
     row = construction.repo.get(identifier)
     row["manifest"]["estimate"] = {"low": 1000, "high": 2000}
@@ -120,24 +126,24 @@ async def test_window_usage_reuse_completion_and_legacy_fallback(tmp_path: Path)
     assert set(construction.detail(identifier)["remaining_estimate"]) == {"low", "high"}
 
 
-def test_unknown_usage_is_not_calibration_data_and_retries_are_counted(tmp_path: Path) -> None:
+def test_actual_usage_unknown_cost_and_call_reservations_stay_separate(tmp_path: Path) -> None:
     construction, papers, _ = setup(tmp_path)
     identifier = construction.create(construction.plan(papers, ConstructionOptions()))
     store = construction.runner.store
     first = store.reserve(identifier, "task", "extract", 1000)
     store.settle(first, 200, 100)
     second = store.reserve(identifier, "task", "extract", 1000)
-    assert store.task_usage(identifier, ["task"]) is None
+    pending = store.status(identifier)
+    assert pending["settled_tokens"] == 300 and pending["reserved_tokens"] == 1000
     store.settle(second, 300, 200)
-    assert store.task_usage(identifier, ["task"]) == {
-        "calls": 2,
-        "input_tokens": 500,
-        "output_tokens": 300,
-    }
+    settled = store.status(identifier)
+    assert settled["calls"] == 2 and settled["settled_tokens"] == 800
+    assert settled["input_tokens"] == 500 and settled["output_tokens"] == 300
     unknown = store.reserve(identifier, "task", "extract", 1000)
     store.settle(unknown, None, None)
-    assert store.task_usage(identifier, ["task"]) is None
-    assert store.task_usage(identifier, []) is None
+    uncertain = store.status(identifier)
+    assert uncertain["settled_tokens"] == 800 and uncertain["uncertain_tokens"] == 1000
+    assert uncertain["accounted_tokens"] == 1800
 
 
 async def test_coverage_excludes_samples_stale_versions_and_invalid_identities(

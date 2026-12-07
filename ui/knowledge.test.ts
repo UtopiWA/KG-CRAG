@@ -134,9 +134,13 @@ test('partial samples stay hidden until settled, editable review', async () => {
   draft.phase = 'review'
   assert.equal(constructionSamplesReady(draft, true), false)
   assert.equal(constructionSamplesReady(draft, false), true)
-  assert.equal(constructionSpent(draft), 1500)
+  assert.equal(constructionSpent(draft), 1000)
   draft.budget.accounted_tokens = 1500
-  assert.equal(constructionSpent(draft), 1500)
+  assert.equal(constructionSpent(draft), 1000)
+  delete draft.budget.settled_tokens
+  draft.budget.accounted_tokens = 3000
+  draft.budget.reserved_tokens = 1500
+  assert.equal(constructionSpent(draft), 1000)
 })
 
 

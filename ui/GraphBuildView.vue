@@ -22,13 +22,7 @@ const feedbackChanged = computed(() => !!draft.value && feedback.value !== draft
 let pollVersion = 0
 const samplesReady = computed(() => constructionSamplesReady(draft.value, busy.value))
 const spent = computed(() => constructionSpent(draft.value))
-const breakdown = computed(() => draft.value?.estimate ?? estimate.value?.estimate)
-const cost = computed(() => {
-  const remaining = draft.value?.remaining_estimate
-  return remaining?.expected !== undefined
-    ? { ...remaining, expected: remaining.expected + spent.value, low: remaining.low + spent.value, high: remaining.high + spent.value }
-    : estimate.value?.estimate ?? draft.value?.estimate
-})
+const cost = computed(() => draft.value?.estimate ?? estimate.value?.estimate)
 let timer: ReturnType<typeof setTimeout> | undefined, version = 0, restoring = false, loadedIdentifier: string | undefined
 const tokens = (n: number) => n.toLocaleString()
 function selectPaper(id: string, checked: boolean) {
@@ -122,16 +116,15 @@ async function stopOrResume(stop: boolean) {
           </details>
         </article>
       </fieldset>
-      <article class="graph-build-card graph-estimate-card"><div class="graph-heading"><h3>成本估算</h3><button class="secondary-button" :disabled="!valid || locked" @click="estimateNow"><Calculator :size="16" />估算成本</button></div>
-        <template v-if="cost"><strong v-if="cost.expected !== undefined">预计约 {{ tokens(cost.expected) }} Token</strong><strong v-else>{{ tokens(cost.low) }}～{{ tokens(cost.high) }} Token</strong><span v-if="cost.expected !== undefined">参考范围 {{ tokens(cost.low) }}～{{ tokens(cost.high) }} Token</span><span v-if="cost.sample_windows">已按 {{ cost.sample_windows }} 个样本校准</span></template>
-        <details v-if="breakdown?.safety_high"><summary>估算明细</summary><p>保守预算 {{ tokens(breakdown.safety_high) }} Token</p><p v-for="(label, stage) in { schema: '规则生成', extract: '片段抽取', review: '语义复核', publication: '逐篇整理' }" :key="stage">{{ label }}：{{ tokens(breakdown.stages?.[stage] ?? 0) }} Token</p></details>
+      <article v-if="!draft?.approved" class="graph-build-card graph-estimate-card"><div class="graph-heading"><h3>成本估算</h3><button class="secondary-button" :disabled="!valid || locked" @click="estimateNow"><Calculator :size="16" />估算成本</button></div>
+        <template v-if="cost"><strong v-if="cost.expected !== undefined">预计约 {{ tokens(cost.expected) }} Token</strong><strong v-else>{{ tokens(cost.low) }}～{{ tokens(cost.high) }} Token</strong><span v-if="cost.expected !== undefined">参考范围 {{ tokens(cost.low) }}～{{ tokens(cost.high) }} Token</span></template>
         <template v-if="estimate"><span>{{ estimate.papers.length }} 篇 · {{ estimate.windows }} 个片段</span><p v-if="constructionSafety(estimate.estimate) > hardLimit" class="error-message">所选范围超过安全上限，请减少论文或片段。</p><p v-else-if="estimate.estimate.high > target" class="muted">预计超过100万Token，建议适当减少论文或片段。</p><button class="primary-button" :disabled="busy || running || constructionSafety(estimate.estimate) > hardLimit" @click="sample"><FlaskConical :size="17" />生成试抽取样本</button></template>
         <span v-else-if="!draft" class="muted">估算成本不调用模型，试抽取会产生少量费用。</span>
         <template v-else><span>{{ draft.planned_papers }} 篇 · {{ draft.planned_windows }} 个片段</span></template>
       </article>
       <div v-if="action" class="graph-preview-pending" role="status"><LoaderCircle class="running-spinner" :size="18" />{{ action }}</div>
       <article v-if="draft" class="graph-build-card graph-construction-status"><div class="graph-heading"><h3>{{ constructionPhases[draft.phase] ?? '构建进度' }}</h3><span>{{ tokens(spent) }} Token 已使用</span></div><p v-if="draft.budget.reserved_tokens" class="muted">另有 {{ tokens(draft.budget.reserved_tokens) }} Token 调用预留，尚未结算</p><p v-if="draft.error" class="error-message" role="alert">{{ draft.error }}</p>
-        <p v-if="draft.remaining_estimate && draft.phase !== 'completed'" class="muted">剩余预计 {{ tokens(draft.remaining_estimate.low) }}～{{ tokens(draft.remaining_estimate.high) }} Token</p>
+        <p v-if="draft.budget.uncertain_tokens" class="muted">另有 {{ tokens(draft.budget.uncertain_tokens) }} Token 用量待确认</p>
         <div v-if="running" class="graph-preview-pending" role="status"><LoaderCircle :size="17" class="running-spinner" />{{ draft.phase === 'sampling' ? `正在生成样本 · 已完成 ${draft.samples.length} 组` : `已处理 ${progress} / ${draft.planned_windows} 个片段` }}</div>
         <progress v-if="draft.approved" :value="progress" :max="Math.max(1, draft.planned_windows)" aria-label="正式图谱构建进度"></progress>
         <div class="graph-dialog-actions"><button v-if="running" class="danger-button" :disabled="busy || draft.budget.stop_requested" @click="stopOrResume(true)"><Square :size="15" />停止</button><button v-else-if="['paused', 'completed_with_errors'].includes(draft.phase)" class="secondary-button" :disabled="busy" @click="stopOrResume(false)">继续处理</button></div>

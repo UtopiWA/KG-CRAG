@@ -56,6 +56,7 @@ def test_estimate_sample_feedback_approval_and_source_gate(
             if not detail["budget"]["running"]:
                 break
         assert detail["phase"] == "review" and detail["revision"] == 1
+        assert detail["estimate"] == plan["estimate"]
         assert provider.calls == 3 and client.get("/v1/knowledge/relations").json()["total"] == 0
         assert client.get(root + "/options").json()["papers"][0]["in_graph"] is False
         charged = detail["budget"]["accounted_tokens"]
@@ -70,6 +71,7 @@ def test_estimate_sample_feedback_approval_and_source_gate(
             if not detail["budget"]["running"]:
                 break
         assert detail["revision"] == 2 and detail["budget"]["accounted_tokens"] > charged
+        assert detail["estimate"] == plan["estimate"]
         assert client.post(endpoint + "/approve", json={"revision": 1}).status_code == 422
         active.clear()
         assert client.post(endpoint + "/approve", json={"revision": 2}).status_code == 422
@@ -88,6 +90,7 @@ def test_estimate_sample_feedback_approval_and_source_gate(
             if not detail["budget"]["running"]:
                 break
         assert detail["phase"] == "completed" and provider.calls == calls
+        assert detail["estimate"] == plan["estimate"]
         assert client.get("/v1/knowledge/relations").json()["total"] == 1
         assert client.get(root + "/options").json()["papers"][0]["in_graph"] is True
         assert (

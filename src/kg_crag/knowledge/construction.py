@@ -174,18 +174,9 @@ class GraphConstruction:
             else sum(s.get("reason") != "processing_failed" for s in draft["samples"])
         )
         total = max(1, row["manifest"]["planned_windows"])
-        usage = sum(
-            p["tokens"] for p in public["budget"]["phases"] if p["phase"] in {"extract", "review"}
-        )
         original = row["manifest"]["estimate"]
-        rate = (
-            max(0.5, min(2.5, usage / max(1, completed * original["low"] / total)))
-            if completed
-            else 1
-        )
         remaining = {
-            key: round(original[key] * max(0, total - completed) / total * rate)
-            for key in ("low", "high")
+            key: round(original[key] * max(0, total - completed) / total) for key in ("low", "high")
         }
         if original.get("version") == "stage-cost-v2":
             remaining = remaining_cost(row["manifest"], draft, row["report"])
@@ -417,7 +408,6 @@ class GraphConstruction:
         if cached is not None:
             return [PublishedClaim.model_validate(c) for c in cached["claims"]]
         claims: dict[str, PublishedClaim] = {}
-        tasks = []
         diagnostics: dict[str, int] = {
             "candidates": 0,
             "format_rejected": 0,
@@ -426,7 +416,6 @@ class GraphConstruction:
         for number in range(1 + options.extra_passes):
             self.runner.calls = 0
             key = stable_id("reviewed-extract", semantics, window.window_id, number)
-            tasks.append(key)
             result = await self.runner.request(
                 identifier,
                 key,
@@ -459,13 +448,6 @@ class GraphConstruction:
                     diagnostics["contract_rejected"] += 1
         candidates = list(claims.values())
         if candidates:
-            size = self.runner.config.max_facts_per_window
-            tasks.extend(
-                stable_id(
-                    "reviewed-review", semantics, [c.claim_id for c in candidates[i : i + size]]
-                )
-                for i in range(0, len(candidates), size)
-            )
             candidates = await self._review(identifier, window, candidates, semantics)
         diagnostics["semantic_rejected"] = len(claims) - len(candidates)
         diagnostics["accepted"] = len(candidates)
@@ -475,7 +457,6 @@ class GraphConstruction:
             candidates,
             [r.relation for r in contract.relations],
             diagnostics,
-            self.runner.store.task_usage(identifier, tasks),
         )
         return candidates
 

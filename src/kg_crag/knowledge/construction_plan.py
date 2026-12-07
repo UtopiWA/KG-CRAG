@@ -6,7 +6,6 @@ import json
 import math
 import re
 from dataclasses import replace
-from statistics import pstdev
 from typing import Any, Literal
 
 from pydantic import Field, model_validator
@@ -244,36 +243,26 @@ def estimate_cost(
 def remaining_cost(
     manifest: dict[str, Any], draft: dict[str, Any], report: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    """只用当前修订的已结算样本；已处理窗口不再计入剩余费用。"""
+    """后台按冻结单价扣除完成工作，不重估或校准用户看到的计划。"""
     original = manifest["estimate"]
     units = {w["window_id"]: w["expected"] for p in original["papers"] for w in p["units"]}
-    measurements = {}
     done = set()
     for sample in draft["samples"]:
         key = sample.get("window_id")
         if key not in units or sample.get("reason") == "processing_failed":
             continue
         done.add(key)
-        usage = sample.get("usage")
-        if usage and usage.get("calls", 0) > 0:
-            measurements[key] = usage["input_tokens"] + usage["output_tokens"]
     for record, summary in zip(manifest["papers"], report, strict=True):
         done.update(record["windows"][: summary["completed_windows"]])
-    measured_base = sum(units[key] for key in measurements)
-    rate = sum(measurements.values()) / measured_base if measured_base else 1.0
-    ratios = [cost / units[key] for key, cost in measurements.items()]
-    # 小样本保留较宽余量；离散大时放宽，而不是强行给一个窄区间。
-    margin = original["margin"] * (1 + 1 / len(ratios)) if ratios else original["margin"]
-    if ratios:
-        margin = max(margin, pstdev(ratios) / max(rate, 0.001))
-    work = sum(cost for key, cost in units.items() if key not in done) * rate
+    margin = original["margin"]
+    work = sum(cost for key, cost in units.items() if key not in done)
     unfinished = {p["paper_id"] for p in report if p["status"] not in {"completed", "empty"}}
     overhead = sum(p["publication"] for p in original["papers"] if p["paper_id"] in unfinished)
     if draft.get("schema") is None:
         overhead += original["schema"]
     expected = round(work + overhead)
     fraction = max(0, len(units) - len(done)) / max(1, len(units))
-    # 保守准入不因少量廉价样本降低，参考区间与硬限判断各自独立。
+    # 保守准入与前台固定估算各自独立，已做工作不重复占用剩余额度。
     safety = (
         max(
             math.ceil(original["safety_high"] * fraction),
@@ -288,5 +277,4 @@ def remaining_cost(
         "low": max(0, math.floor(work * (1 - margin) + overhead * (1 - original["margin"]))),
         "high": math.ceil(work * (1 + margin) + overhead * (1 + original["margin"])),
         "safety_high": safety,
-        "sample_windows": len(measurements),
     }

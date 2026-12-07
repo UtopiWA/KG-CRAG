@@ -341,20 +341,6 @@ class KnowledgeStore:
                         break
         return covered
 
-    def task_usage(self, campaign: str, keys: list[str]) -> dict[str, int] | None:
-        if not keys:
-            return None
-        with self.connect() as db:
-            placeholders = ",".join("?" for _ in keys)
-            row = db.execute(
-                "SELECT COUNT(*),SUM(input),SUM(output),SUM(status<>'actual') "
-                "FROM calls WHERE campaign=? AND task IN (" + placeholders + ")",
-                (campaign, *keys),
-            ).fetchone()
-        if not row[0] or row[3] or not row[1] + row[2]:
-            return None
-        return {"calls": row[0], "input_tokens": row[1], "output_tokens": row[2]}
-
     def create_campaign(self, identifier: str, manifest: dict[str, Any], limit: int) -> None:
         if not 1000 <= limit <= 2_000_000:
             raise ValueError("campaign budget outside approved bounds")

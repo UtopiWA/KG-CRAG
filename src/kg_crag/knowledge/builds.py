@@ -167,14 +167,12 @@ class BuildRepository:
         claims: list[PublishedClaim],
         relations: list[str],
         diagnostics: dict[str, int] | None = None,
-        usage: dict[str, int] | None = None,
     ) -> None:
         data = {
             "window": window.model_dump(mode="json"),
             "claims": [c.model_dump(mode="json") for c in {c.claim_id: c for c in claims}.values()],
             "relations": relations,
             "diagnostics": diagnostics,
-            "usage": usage,
         }
         with self.store.connect() as db:
             db.execute(
