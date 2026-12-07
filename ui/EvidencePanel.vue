@@ -100,8 +100,6 @@ function targets(ids: string[]) {
         <p v-if="validationLabel(code)" class="muted">{{ validationLabel(code) }}</p>
       </template>
       <p v-for="dimension in result.budget.exhausted_dimensions" :key="dimension" class="muted">{{ budgetLimitLabel(dimension) }}</p>
-      <h4>回答要点覆盖</h4>
-      <p class="muted">以下是回答需要覆盖的要点及最终证据状态，不是检索输入。</p>
       <p v-if="!result.facets.length" class="muted">暂无回答要点的覆盖记录。</p>
       <ul class="facet-list">
         <li v-for="facet in result.facets" :key="facet.facet_id">
