@@ -18,7 +18,7 @@ const locked = computed(() => busy.value || running.value || !!draft.value?.appr
 const selected = computed(() => options.value.paper_ids ?? papers.value.map(p => p.paper_id))
 const valid = computed(() => selected.value.length > 0 && options.value.sections.length > 0 && options.value.window_tokens >= 300 && options.value.window_tokens <= 2000 && (options.value.windows_per_paper === null || (options.value.windows_per_paper >= 1 && options.value.windows_per_paper <= 128)) && Object.values(options.value.paper_limits).every(n => Number.isInteger(n) && n >= 1 && n <= 128))
 const progress = computed(() => draft.value?.report.reduce((sum, p) => sum + p.completed_windows, 0) ?? 0)
-const feedbackChanged = computed(() => !!draft.value && feedback.value !== draft.value.feedback)
+const feedbackChanged = computed(() => feedback.value.trim().length > 0)
 let pollVersion = 0
 const samplesReady = computed(() => constructionSamplesReady(draft.value, busy.value))
 const spent = computed(() => constructionSpent(draft.value))
@@ -37,7 +37,7 @@ async function load() {
     const result = await constructionOptions(); papers.value = result.papers; hardLimit.value = result.hard_limit; target.value = result.test_target
     if (props.identifier && props.identifier !== loadedIdentifier) {
       const detail = await constructionDetail(props.identifier)
-      restoring = true; options.value = detail.options; draft.value = detail; feedback.value = detail.feedback; await nextTick(); restoring = false
+      restoring = true; options.value = detail.options; draft.value = detail; feedback.value = ''; await nextTick(); restoring = false
       loadedIdentifier = props.identifier
     } else if (!props.identifier && loadedIdentifier) { newPlan(); loadedIdentifier = undefined }
     await poll()
@@ -66,10 +66,14 @@ async function estimateNow() {
 async function sample() {
   if (busy.value || running.value) return
   if (!window.confirm('试抽取将调用模型并计入本次用量，是否继续？')) return
+  const submitted = feedback.value
+  // 输入框只放未提交的新要求；清空输入不撤销后端已应用的修订。
+  const nextFeedback = submitted.trim() ? submitted : (draft.value?.feedback ?? '')
   pollVersion++; busy.value = true; action.value = '正在创建试抽取任务…'; error.value = ''
   try {
     if (!draft.value) { if (!estimate.value) return; draft.value = await createConstruction(options.value, estimate.value.preview_id) }
-    draft.value = await sampleConstruction(draft.value.id, feedback.value)
+    draft.value = await sampleConstruction(draft.value.id, nextFeedback)
+    if (feedback.value === submitted) feedback.value = ''
     await poll()
   } catch (e) { error.value = e instanceof Error ? e.message : '试抽取未开始。' }
   finally { busy.value = false; action.value = ''; if (draft.value) { loadedIdentifier = draft.value.id; emit('identified', draft.value.id) } }

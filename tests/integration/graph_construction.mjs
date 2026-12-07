@@ -3,7 +3,7 @@ export default async function graphConstructionRegression(page) {
   const check = (value, message) => { if (!value) throw new Error(message) }
   const papers = ['Alpha', 'Beta', 'Gamma'].map((title, i) => ({ paper_id: `p${i}`, title: `${title} paper`, in_graph: i === 0 }))
   const cost = { expected: 60000, low: 45000, high: 75000, safety_high: 120000, stages: { schema: 10000, extract: 30000, review: 15000, publication: 5000 } }
-  let draft, estimated, sampleRequests = [], created = 0, approvals = 0, stops = 0
+  let draft, estimated, sampleRequests = [], created = 0, approvals = 0, stops = 0, failNextSample = false, rejectedSamples = 0
   const schema = { entities: [{ kind: 'Method', description: '原文定义的方法' }, { kind: 'Model', description: '具有独立身份的计算模型' }], relations: [{ relation: 'USES_MODEL', description: '方法实际使用模型', sources: ['Method'], targets: ['Model'] }] }
   const sample = { paper_id: 'p1', title: 'Beta paper', page: 3, claims: [{ subject: { name: 'Beta', kind: 'Method' }, object: { name: 'Gamma', kind: 'Model' }, relation: 'USES_MODEL', quote: 'Beta explicitly uses Gamma as its language model.', page: 3, qualifiers: {} }] }
   await page.route('**/v1/**', async route => {
@@ -19,6 +19,11 @@ export default async function graphConstructionRegression(page) {
       draft = { id: 'graph-test', kind: 'user-graph-v2', created: 1700000000, state: 'awaiting_sample', phase: 'draft', revision: 0, feedback: '', approved: false, error: '', schema: null, samples: [], options: request.options, estimate: cost, remaining_estimate: { expected: 50000, low: 30000, high: 60000, sample_windows: 1 }, planned_papers: 1, planned_windows: 2, budget: { running: false, settled_tokens: 0, uncertain_tokens: 0, reserved_tokens: 500, accounted_tokens: 500, limit_tokens: 2000000, stop_requested: false, remaining_tokens: 1999500 }, report: [{ paper_id: 'p1', title: 'Beta paper', windows: 2, completed_windows: 0, reused_windows: 0, claims: 0, status: 'pending', reason: '' }] }
       data = draft
     } else if (path.endsWith('/sample')) {
+      if (failNextSample) {
+        failNextSample = false; rejectedSamples++
+        await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'dependency_unavailable', message: 'Service unavailable' } }) })
+        return
+      }
       const body = route.request().postDataJSON(); sampleRequests.push(body)
       draft.revision += body.feedback === null ? 0 : 1
       draft.feedback = body.feedback ?? draft.feedback
@@ -88,11 +93,36 @@ export default async function graphConstructionRegression(page) {
   await page.getByRole('button', { name: '调整后重新试抽取', exact: true }).click()
   await page.getByText('部分调用未返回用量，至少900 Token已使用', { exact: true }).waitFor()
   await page.getByText('预计约 60,000 Token', { exact: true }).waitFor()
+  const feedback = page.getByLabel('补充要求', { exact: true })
+  const approve = page.getByRole('button', { name: '确认样本并正式构建', exact: true })
+  check(await feedback.inputValue() === '', 'Submitted feedback remains in editor')
+  check(await approve.isEnabled(), 'Applied feedback blocks current sample approval')
+  check(draft.feedback === '只保留身份明确的实体', 'Clearing editor removed applied backend feedback')
+  await feedback.fill('另一个尚未提交的要求')
+  check(await approve.isDisabled(), 'Unsubmitted feedback can approve stale sample')
+  await feedback.fill('')
+  check(await approve.isEnabled(), 'Discarding pending feedback invalidated current sample')
+  failNextSample = true
+  await feedback.fill('失败时保留这条新要求')
+  await page.getByRole('button', { name: '调整后重新试抽取', exact: true }).click()
+  await page.getByRole('alert').first().waitFor()
+  check(await feedback.inputValue() === '失败时保留这条新要求', 'Rejected request lost pending feedback')
+  check(await approve.isDisabled() && draft.revision === 2, 'Rejected feedback changed approval revision')
+  await feedback.fill('')
+  check(await approve.isEnabled(), 'Discarding rejected feedback cannot approve saved sample')
+  await page.getByRole('button', { name: '调整后重新试抽取', exact: true }).click()
+  await page.getByText('部分调用未返回用量，至少1,200 Token已使用', { exact: true }).waitFor()
+  check(sampleRequests.at(-1).feedback === '只保留身份明确的实体', 'Empty retry discarded applied feedback')
+  check(await feedback.inputValue() === '' && await approve.isEnabled(), 'Empty retry blocked latest sample')
+  await page.reload()
+  await page.getByRole('heading', { name: '待确认样本', exact: true }).waitFor()
+  check(await feedback.inputValue() === '' && await approve.isEnabled(), 'Restored applied feedback became pending input')
+  check(draft.feedback === '只保留身份明确的实体', 'Record restore changed applied feedback')
   await page.getByRole('button', { name: '确认样本并正式构建', exact: true }).click()
   await page.getByRole('heading', { name: '构建完成', exact: true }).waitFor()
   check(await page.locator('.graph-estimate-card').count() === 0, 'Completed build still shows cost estimate')
   check(!await page.locator('.graph-construction-status').textContent().then(t => t.includes('剩余预计')), 'Build still shows a moving forecast')
-  check(created === 1 && approvals === 1 && draft.revision === 2 && sampleRequests.length === 3, 'Review workflow created duplicate budgets or skipped approval')
+  check(created === 1 && approvals === 1 && draft.revision === 3 && sampleRequests.length === 4 && rejectedSamples === 1, 'Review workflow created duplicate budgets or skipped approval')
   await page.getByRole('button', { name: '查看科研图谱', exact: true }).click()
   await page.getByRole('button', { name: '构建记录', exact: true }).click()
   await page.locator('.graph-history-open').first().click()
@@ -101,5 +131,5 @@ export default async function graphConstructionRegression(page) {
   check(await page.locator('.graph-estimate-card').count() === 0, 'Restored completed build shows cost estimate')
   await page.setViewportSize({ width: 820, height: 900 })
   check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Construction page overflows narrow viewport')
-  return { indexedSelection: true, ungraphedSelection: true, fixedEstimate: true, actualUsageSeparate: true, estimateHiddenAfterBuild: true, estimateFree: true, estimateInvalidated: true, stoppedAndResumed: true, feedbackBudgetShared: true, explicitApproval: true, historyRestored: true, narrowLayout: true }
+  return { indexedSelection: true, ungraphedSelection: true, fixedEstimate: true, actualUsageSeparate: true, estimateHiddenAfterBuild: true, estimateFree: true, estimateInvalidated: true, stoppedAndResumed: true, feedbackBudgetShared: true, submittedFeedbackCleared: true, discardedFeedbackRestoresApproval: true, failedFeedbackPreserved: true, appliedFeedbackRetained: true, reviewRestored: true, explicitApproval: true, historyRestored: true, narrowLayout: true }
 }
