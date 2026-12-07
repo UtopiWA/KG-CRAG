@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from pydantic import Field, model_validator
@@ -22,6 +22,26 @@ BASELINE_FIELDS = {
     "estimate_consistency_fraction",
     "schema_paper_chars",
 }
+COST_STAGES = ("schema", "extract", "review", "publication")
+
+
+@dataclass(frozen=True)
+class CostHistory:
+    factors: dict[str, float]
+    counts: dict[str, int]
+    margin: float
+    samples: int = 0
+
+
+def cost_basis(config: KnowledgeConfig) -> dict[str, Any]:
+    return {
+        "version": "stage-work-v1",
+        "max_output_tokens": config.max_output_tokens,
+        "chars_per_token": config.chars_per_token,
+        "max_facts_per_window": config.max_facts_per_window,
+    }
+
+
 SECTIONS = {
     "method": r"method|approach|architecture|framework|implementation|design|方法",
     "experiment": r"experiment|evaluat|result|ablation|benchmark|实验|评估",
@@ -170,7 +190,7 @@ def estimate_cost(
     review_prompt_chars: int = 0,
     normalize_prompt_chars: int = 0,
     build_config: BuildConfig | None = None,
-    history: tuple[float, float, int] | None = None,
+    history: CostHistory | None = None,
 ) -> dict[str, Any]:
     settings = build_config or BuildConfig()
     conservative = _conservative_cost(windows, options, config, prompt_chars, schema_chars)
@@ -209,7 +229,14 @@ def estimate_cost(
             )
             stages["extract"] += round(extraction)
             stages["review"] += round(review)
-            units.append({"window_id": window.window_id, "expected": round(extraction + review)})
+            units.append(
+                {
+                    "window_id": window.window_id,
+                    "expected": round(extraction) + round(review),
+                    "baseline_extract": round(extraction),
+                    "baseline_review": round(review),
+                }
+            )
         publication = round(
             normalize_prompt_chars / config.chars_per_token
             + output
@@ -231,36 +258,45 @@ def estimate_cost(
                 "publication": publication,
             }
         )
-    baseline_expected = sum(stages.values())
-    baseline_schema = round(schema)
-    factor, margin, samples = history or (1.0, settings.estimate_margin, 0)
-    # 修正仅影响预计量；原保守准入仍由原始结构估算计算。
+    baseline_stages = dict(stages)
+    baseline_expected = sum(baseline_stages.values())
+    history = history or CostHistory(
+        dict.fromkeys(COST_STAGES, 1.0), dict.fromkeys(COST_STAGES, 0), settings.estimate_margin
+    )
+    factors, margin = history.factors, history.margin
+    # 分阶段修正显示价格，保留原单价，安全准入不能使用历史折扣。
+    stages = dict.fromkeys(COST_STAGES, 0)
+    stages["schema"] = round(baseline_stages["schema"] * factors["schema"])
     for paper in papers:
         paper["baseline_publication"] = paper["publication"]
-    if factor != 1:
-        stages = {key: round(value * factor) for key, value in stages.items()}
-        schema = stages["schema"]
-        for paper in papers:
-            for unit in paper["units"]:
-                unit["expected"] = max(1, round(unit["expected"] * factor))
-            paper["publication"] = round(paper["publication"] * factor)
-    for paper in papers:
+        for unit in paper["units"]:
+            adjusted_extract = round(float(unit["baseline_extract"]) * factors["extract"])
+            adjusted_review = round(float(unit["baseline_review"]) * factors["review"])
+            unit["expected"] = adjusted_extract + adjusted_review
+            stages["extract"] += adjusted_extract
+            stages["review"] += adjusted_review
+        paper["publication"] = round(paper["publication"] * factors["publication"])
+        stages["publication"] += paper["publication"]
         subtotal = sum(w["expected"] for w in paper["units"]) + paper["publication"]
         paper["low"] = max(0, math.floor(subtotal * (1 - margin)))
         paper["high"] = math.ceil(subtotal * (1 + margin))
     expected = sum(stages.values())
     return {
-        "version": "stage-cost-v3-history",
+        "version": "stage-cost-v4-units",
         "baseline_expected": baseline_expected,
+        "baseline_stages": baseline_stages,
         "baseline_settings": settings.model_dump(include=BASELINE_FIELDS),
-        "baseline_schema": baseline_schema,
-        "history_factor": factor,
-        "history_samples": samples,
+        "baseline_schema": baseline_stages["schema"],
+        "cost_profile": cost_basis(config),
+        "history_factor": expected / baseline_expected,
+        "history_factors": factors,
+        "history_samples": history.samples,
+        "history_stage_samples": history.counts,
         "expected": expected,
         "low": max(0, math.floor(expected * (1 - margin))),
         "high": math.ceil(expected * (1 + margin)),
         "safety_high": max(conservative["high"], math.ceil(expected * (1 + margin))),
-        "schema": round(schema),
+        "schema": stages["schema"],
         "stages": stages,
         "papers": papers,
         "margin": margin,

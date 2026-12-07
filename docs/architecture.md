@@ -83,7 +83,7 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 construction/options通过KnowledgeStore.covered_papers判断当前有效发布覆盖，Vue可快捷勾选未入图。construction_plan分离典型阶段估价和原保守预算；前台只在正式构建前展示manifest中的固定预估。remaining_cost仅按冻结单价扣除完成工作供后台准入，不做样本校准；实际usage由provider写入调用账本，Vue进度只显示结算量，未知时显示至少已使用的下界，普通界面隐藏预留。详见[增量选择与成本](graph_preflight_quality.md#增量选文与成本显示)。
 
 
-cost_history.py只读现有完成记录，以兼容任务的实际/原始估价比率中位数修正新预估，construction_plan保留baseline与系数避免复利，原保守准入不打折。GraphConstruction只在plan读取历史，保存后不重估；构建接口配置仅保存来源指纹，旧v2估价兼容默认基线参数。
+cost_history.py只读现有完成账本，将多次试抽及自动重试按阶段实际工作量归一，每个构建每阶段均权取有界中位数；construction_plan保留原始阶段/单价和费用口径，冷启动或阶段缺历史回退结构公式，安全预算不打折。GraphConstruction只在plan读取历史，保存后不重估；v2/v3记录只读近似兼容，不迁移calls或放松语义缓存。详见[阶段成本校准](graph_preflight_quality.md#按阶段工作量校准)。
 
 
 [索引故障恢复](index_build_reliability.md)：file_io.py为原稿元数据、索引清单/检查点及任务提供唯一暂存、原子替换与短暂文件占用恢复。QdrantVectorStore解包SDK网络错误，仅对幂等调用有限重试；SparseIndexPipeline把同步和检查点归入单一逐篇结果。LibraryService合并任务进度/候选/停止并保护终态，LibraryIndexer保留索引层安全诊断，不让失败候选替换活动索引。

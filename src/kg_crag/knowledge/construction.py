@@ -13,11 +13,12 @@ from kg_crag.knowledge.builds import UserGraphBuilder
 from kg_crag.knowledge.campaign import CampaignPaused
 from kg_crag.knowledge.construction_plan import (
     ConstructionOptions,
+    cost_basis,
     estimate_cost,
     remaining_cost,
     selected_windows,
 )
-from kg_crag.knowledge.cost_history import historical_cost_factor
+from kg_crag.knowledge.cost_history import historical_cost_profile
 from kg_crag.knowledge.models import (
     ClaimResponse,
     KnowledgeWindow,
@@ -113,12 +114,13 @@ class GraphConstruction:
                 review_prompt_chars=len(self.runner.build_prompt("review", {}, context={})),
                 normalize_prompt_chars=len(self.runner.build_prompt("resolve", {}, context={})),
                 build_config=self.builder.config,
-                history=historical_cost_factor(
+                history=historical_cost_profile(
                     self.runner.store,
                     model=self.runner.model,
                     recipe=self.recipe,
                     options=options,
                     config=self.builder.config,
+                    profile=cost_basis(self.runner.config),
                     origin=self.cost_origin,
                 ),
             ),
@@ -189,7 +191,11 @@ class GraphConstruction:
         remaining = {
             key: round(original[key] * max(0, total - completed) / total) for key in ("low", "high")
         }
-        if original.get("version") in {"stage-cost-v2", "stage-cost-v3-history"}:
+        if original.get("version") in {
+            "stage-cost-v2",
+            "stage-cost-v3-history",
+            "stage-cost-v4-units",
+        }:
             remaining = remaining_cost(row["manifest"], draft, row["report"])
         return {
             **public,
