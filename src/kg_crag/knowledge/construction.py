@@ -17,6 +17,7 @@ from kg_crag.knowledge.construction_plan import (
     remaining_cost,
     selected_windows,
 )
+from kg_crag.knowledge.cost_history import historical_cost_factor
 from kg_crag.knowledge.models import (
     ClaimResponse,
     KnowledgeWindow,
@@ -31,8 +32,9 @@ from kg_crag.knowledge.quality import GraphContract, reviewed_claims, vocabulary
 
 
 class GraphConstruction:
-    def __init__(self, builder: UserGraphBuilder) -> None:
+    def __init__(self, builder: UserGraphBuilder, *, cost_origin: str | None = None) -> None:
         self.builder, self.runner, self.repo = builder, builder.runner, builder.repo
+        self.cost_origin = cost_origin
         self.runner.prompt_names = {
             "extract": "research-graph-extract-v4.txt",
             "review": "research-graph-review-v4.txt",
@@ -82,6 +84,7 @@ class GraphConstruction:
             "depth": "custom",
             "recipe": self.recipe,
             "model": self.runner.model,
+            "cost_origin": self.cost_origin,
             "preflight": self._preflight_settings(),
             "budget_tokens": self.builder.config.max_budget,
             "options": options.model_dump(mode="json"),
@@ -110,6 +113,14 @@ class GraphConstruction:
                 review_prompt_chars=len(self.runner.build_prompt("review", {}, context={})),
                 normalize_prompt_chars=len(self.runner.build_prompt("resolve", {}, context={})),
                 build_config=self.builder.config,
+                history=historical_cost_factor(
+                    self.runner.store,
+                    model=self.runner.model,
+                    recipe=self.recipe,
+                    options=options,
+                    config=self.builder.config,
+                    origin=self.cost_origin,
+                ),
             ),
         }
         return {
@@ -178,7 +189,7 @@ class GraphConstruction:
         remaining = {
             key: round(original[key] * max(0, total - completed) / total) for key in ("low", "high")
         }
-        if original.get("version") == "stage-cost-v2":
+        if original.get("version") in {"stage-cost-v2", "stage-cost-v3-history"}:
             remaining = remaining_cost(row["manifest"], draft, row["report"])
         return {
             **public,

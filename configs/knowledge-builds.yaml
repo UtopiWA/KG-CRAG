@@ -12,6 +12,10 @@ schema_paper_chars: 400
 estimate_output_fraction: 0.5
 estimate_margin: 0.25
 estimate_consistency_fraction: 0.2
+estimate_history_limit: 10
+estimate_history_min_windows: 8
+estimate_factor_min: 0.5
+estimate_factor_max: 1.5
 depths:
   quick: 6
   standard: 10

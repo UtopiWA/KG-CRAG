@@ -114,7 +114,9 @@ class KnowledgeApplication:
         return {key: value for key, value in result.items() if key != "manifest"}
 
     def construction(self) -> GraphConstruction:
-        return GraphConstruction(self.builder())
+        settings = self.library.settings
+        origin = stable_id("cost-origin", settings.llm_provider, settings.llm_base_url)
+        return GraphConstruction(self.builder(), cost_origin=origin)
 
     async def clear_graph(self) -> dict[str, Any]:
         # 与索引发布/删除串行，图谱事务还会检查跨进程租约。

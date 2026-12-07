@@ -80,4 +80,7 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 工作台的运行槽与会话浏览选择独立；SQLite 会话准入保持全局单任务。`ui/conversation.ts` 处理提问时间分组；会话列表返回运行标记。引用短预览与完整定位文本分离，`POST /v1/library/documents/by-id/locate` 接收长定位文本。在线要点由原问片段组成，查询与补查反馈由 `retrieval/planning.py` 管理。
 
 
-construction/options通过KnowledgeStore.covered_papers判断当前有效发布覆盖，Vue可快捷勾选未入图。construction_plan分离典型阶段估价和原保守预算；前台只在正式构建前展示manifest中的固定预估。remaining_cost仅按冻结单价扣除完成工作供后台准入，不做样本校准；实际usage由provider写入调用账本，Vue进度分开展示结算、未知和预留。详见[增量选择与成本](graph_preflight_quality.md#增量选文与成本显示)。
+construction/options通过KnowledgeStore.covered_papers判断当前有效发布覆盖，Vue可快捷勾选未入图。construction_plan分离典型阶段估价和原保守预算；前台只在正式构建前展示manifest中的固定预估。remaining_cost仅按冻结单价扣除完成工作供后台准入，不做样本校准；实际usage由provider写入调用账本，Vue进度只显示结算量，未知时显示至少已使用的下界，普通界面隐藏预留。详见[增量选择与成本](graph_preflight_quality.md#增量选文与成本显示)。
+
+
+cost_history.py只读现有完成记录，以兼容任务的实际/原始估价比率中位数修正新预估，construction_plan保留baseline与系数避免复利，原保守准入不打折。GraphConstruction只在plan读取历史，保存后不重估；构建接口配置仅保存来源指纹，旧v2估价兼容默认基线参数。

@@ -123,8 +123,8 @@ async function stopOrResume(stop: boolean) {
         <template v-else><span>{{ draft.planned_papers }} 篇 · {{ draft.planned_windows }} 个片段</span></template>
       </article>
       <div v-if="action" class="graph-preview-pending" role="status"><LoaderCircle class="running-spinner" :size="18" />{{ action }}</div>
-      <article v-if="draft" class="graph-build-card graph-construction-status"><div class="graph-heading"><h3>{{ constructionPhases[draft.phase] ?? '构建进度' }}</h3><span>{{ tokens(spent) }} Token 已使用</span></div><p v-if="draft.budget.reserved_tokens" class="muted">另有 {{ tokens(draft.budget.reserved_tokens) }} Token 调用预留，尚未结算</p><p v-if="draft.error" class="error-message" role="alert">{{ draft.error }}</p>
-        <p v-if="draft.budget.uncertain_tokens" class="muted">另有 {{ tokens(draft.budget.uncertain_tokens) }} Token 用量待确认</p>
+      <article v-if="draft" class="graph-build-card graph-construction-status"><div class="graph-heading"><h3>{{ constructionPhases[draft.phase] ?? '构建进度' }}</h3><span v-if="!draft.budget.uncertain_tokens">{{ tokens(spent) }} Token 已使用</span></div><p v-if="draft.error" class="error-message" role="alert">{{ draft.error }}</p>
+        <p v-if="draft.budget.uncertain_tokens" class="muted">部分调用未返回用量，至少{{ tokens(spent) }} Token已使用</p>
         <div v-if="running" class="graph-preview-pending" role="status"><LoaderCircle :size="17" class="running-spinner" />{{ draft.phase === 'sampling' ? `正在生成样本 · 已完成 ${draft.samples.length} 组` : `已处理 ${progress} / ${draft.planned_windows} 个片段` }}</div>
         <progress v-if="draft.approved" :value="progress" :max="Math.max(1, draft.planned_windows)" aria-label="正式图谱构建进度"></progress>
         <div class="graph-dialog-actions"><button v-if="running" class="danger-button" :disabled="busy || draft.budget.stop_requested" @click="stopOrResume(true)"><Square :size="15" />停止</button><button v-else-if="['paused', 'completed_with_errors'].includes(draft.phase)" class="secondary-button" :disabled="busy" @click="stopOrResume(false)">继续处理</button></div>

@@ -56,6 +56,10 @@ class BuildConfig(StrictModel):
     estimate_output_fraction: float = Field(default=0.5, gt=0, le=1)
     estimate_margin: float = Field(default=0.25, ge=0.1, le=0.75)
     estimate_consistency_fraction: float = Field(default=0.2, ge=0, le=1)
+    estimate_history_limit: int = Field(default=10, ge=1, le=50)
+    estimate_history_min_windows: int = Field(default=8, ge=1, le=128)
+    estimate_factor_min: float = Field(default=0.5, gt=0, le=1)
+    estimate_factor_max: float = Field(default=1.5, ge=1, le=3)
     test_target: int = Field(default=1000000, ge=10000, le=2000000)
     # 兼容旧部署配置；报告不再按数量自动回收。
     history_limit: int | None = Field(default=None, ge=1, le=100, exclude=True, deprecated=True)

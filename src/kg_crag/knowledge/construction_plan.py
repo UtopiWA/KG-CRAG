@@ -17,6 +17,11 @@ from kg_crag.knowledge.windows import appendix_section, select_windows
 from kg_crag.models.domain import StrictModel
 
 Section = Literal["overview", "method", "experiment", "limitation", "table", "other"]
+BASELINE_FIELDS = {
+    "estimate_output_fraction",
+    "estimate_consistency_fraction",
+    "schema_paper_chars",
+}
 SECTIONS = {
     "method": r"method|approach|architecture|framework|implementation|design|方法",
     "experiment": r"experiment|evaluat|result|ablation|benchmark|实验|评估",
@@ -165,12 +170,13 @@ def estimate_cost(
     review_prompt_chars: int = 0,
     normalize_prompt_chars: int = 0,
     build_config: BuildConfig | None = None,
+    history: tuple[float, float, int] | None = None,
 ) -> dict[str, Any]:
     settings = build_config or BuildConfig()
     conservative = _conservative_cost(windows, options, config, prompt_chars, schema_chars)
     output = config.max_output_tokens * settings.estimate_output_fraction
     schema = schema_chars / config.chars_per_token + output
-    papers = []
+    papers: list[dict[str, Any]] = []
     stages = {"schema": round(schema), "extract": 0, "review": 0, "publication": 0}
     decision_chars = len(
         json.dumps(
@@ -225,12 +231,33 @@ def estimate_cost(
                 "publication": publication,
             }
         )
+    baseline_expected = sum(stages.values())
+    baseline_schema = round(schema)
+    factor, margin, samples = history or (1.0, settings.estimate_margin, 0)
+    # 修正仅影响预计量；原保守准入仍由原始结构估算计算。
+    for paper in papers:
+        paper["baseline_publication"] = paper["publication"]
+    if factor != 1:
+        stages = {key: round(value * factor) for key, value in stages.items()}
+        schema = stages["schema"]
+        for paper in papers:
+            for unit in paper["units"]:
+                unit["expected"] = max(1, round(unit["expected"] * factor))
+            paper["publication"] = round(paper["publication"] * factor)
+    for paper in papers:
+        subtotal = sum(w["expected"] for w in paper["units"]) + paper["publication"]
+        paper["low"] = max(0, math.floor(subtotal * (1 - margin)))
+        paper["high"] = math.ceil(subtotal * (1 + margin))
     expected = sum(stages.values())
-    margin = settings.estimate_margin
     return {
-        "version": "stage-cost-v2",
+        "version": "stage-cost-v3-history",
+        "baseline_expected": baseline_expected,
+        "baseline_settings": settings.model_dump(include=BASELINE_FIELDS),
+        "baseline_schema": baseline_schema,
+        "history_factor": factor,
+        "history_samples": samples,
         "expected": expected,
-        "low": math.floor(expected * (1 - margin)),
+        "low": max(0, math.floor(expected * (1 - margin))),
         "high": math.ceil(expected * (1 + margin)),
         "safety_high": max(conservative["high"], math.ceil(expected * (1 + margin))),
         "schema": round(schema),
@@ -258,15 +285,21 @@ def remaining_cost(
     work = sum(cost for key, cost in units.items() if key not in done)
     unfinished = {p["paper_id"] for p in report if p["status"] not in {"completed", "empty"}}
     overhead = sum(p["publication"] for p in original["papers"] if p["paper_id"] in unfinished)
+    safety_overhead = sum(
+        p.get("baseline_publication", p["publication"])
+        for p in original["papers"]
+        if p["paper_id"] in unfinished
+    )
     if draft.get("schema") is None:
         overhead += original["schema"]
+        safety_overhead += original.get("baseline_schema", original["schema"])
     expected = round(work + overhead)
     fraction = max(0, len(units) - len(done)) / max(1, len(units))
     # 保守准入与前台固定估算各自独立，已做工作不重复占用剩余额度。
     safety = (
         max(
             math.ceil(original["safety_high"] * fraction),
-            overhead,
+            safety_overhead,
             math.ceil(expected * (1 + margin)),
         )
         if expected
