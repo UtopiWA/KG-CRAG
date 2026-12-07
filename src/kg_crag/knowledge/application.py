@@ -79,7 +79,10 @@ class KnowledgeApplication:
                 "title": p.paper.title if p.paper else p.paper_id,
                 "in_graph": p.paper_id in covered,
             }
-            for p in sources
+            for p in sorted(
+                sources,
+                key=lambda p: ((p.paper.title if p.paper else p.paper_id).casefold(), p.paper_id),
+            )
         ]
 
     def builder(self) -> UserGraphBuilder:

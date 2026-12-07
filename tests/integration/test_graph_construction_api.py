@@ -1,5 +1,6 @@
 """预审与批准HTTP边界，模型调用使用离线Provider。"""
 
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -10,6 +11,31 @@ from tests.unit.test_graph_construction import setup
 from kg_crag.api.app import create_app
 from kg_crag.knowledge.application import KnowledgeApplication
 from kg_crag.knowledge.construction_plan import ConstructionOptions
+
+
+def test_construction_options_sort_by_title_then_id(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    construction, papers, _ = setup(tmp_path / "sources")
+    library = _library(tmp_path)
+    base = papers[0]
+    assert base.paper
+    sources = [
+        replace(
+            base,
+            paper_id=identifier,
+            paper=base.paper.model_copy(update={"paper_id": identifier, "title": title}),
+        )
+        for identifier, title in [("a", "Zulu"), ("c", "alpha"), ("b", "Alpha")]
+    ]
+    monkeypatch.setattr(KnowledgeApplication, "sources", lambda _, versions=None: sources)
+    monkeypatch.setattr(KnowledgeApplication, "store", lambda _: construction.runner.store)
+    app = create_app(settings=library.settings, service=library.application, library=library)
+    with TestClient(app) as client:
+        result = client.get("/v1/knowledge/construction/options")
+        assert result.status_code == 200
+        assert [p["paper_id"] for p in result.json()["papers"]] == ["b", "c", "a"]
+    assert [p.paper_id for p in sources] == ["a", "c", "b"]
 
 
 def test_estimate_sample_feedback_approval_and_source_gate(

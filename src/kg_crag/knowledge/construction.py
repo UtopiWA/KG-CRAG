@@ -38,7 +38,7 @@ class GraphConstruction:
         self.runner.prompt_names = {
             "extract": "research-graph-extract-v4.txt",
             "review": "research-graph-review-v4.txt",
-            "schema": "research-graph-schema-v3.txt",
+            "schema": "research-graph-schema-v4.txt",
         }
         self.recipe = stable_id(
             "reviewed-construction-v2-source-span",
@@ -291,6 +291,7 @@ class GraphConstruction:
         sample: bool,
     ) -> None:
         store, draft = self.runner.store, self.get(identifier)
+        step = "sources"
         try:
             store.lease("knowledge-build", identifier, self.runner.config.timeout_seconds * 3 + 30)
             self.runner.owner, self.runner.lease_key = identifier, "knowledge-build"
@@ -300,6 +301,7 @@ class GraphConstruction:
             options = ConstructionOptions.model_validate(manifest["options"])
             self.runner.request_context = {"focus": options.focus, "feedback": draft["feedback"]}
             if sample and draft["schema"] is None:
+                step = "schema"
                 self.runner.calls = 0
                 result = await self.runner.request(
                     identifier,
@@ -310,6 +312,7 @@ class GraphConstruction:
                 )
                 draft["schema"] = GraphContract.model_validate(result).model_dump(mode="json")
                 self.save(identifier, draft)
+            step = "extraction"
             contract = GraphContract.model_validate(draft["schema"])
             self.runner.request_context["contract"] = contract.model_dump(mode="json")
             semantics = stable_id(
@@ -387,6 +390,8 @@ class GraphConstruction:
                     else "处理未完成，请检查来源或调整抽取要求后重试。"
                 )
             )
+            if step == "schema" and not any(word in str(error) for word in ("budget", "stopped")):
+                reason = "抽取规则生成未完成，请重新试抽取或调整抽取重点。"
             draft.update(phase="paused", error=reason)
             self.save(identifier, draft)
             row = self.repo.get(identifier)

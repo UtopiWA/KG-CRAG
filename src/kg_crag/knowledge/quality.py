@@ -120,6 +120,48 @@ def preflight_contract(payload: dict[str, object]) -> GraphContract:
     return contract
 
 
+class _RelationChoice(StrictModel):
+    relation: Relation
+    description: str = Field(min_length=8, max_length=400)
+    sources: list[Kind] | None = Field(default=None, min_length=1, max_length=13)
+    targets: list[Kind] | None = Field(default=None, min_length=1, max_length=13)
+
+
+class _ContractChoice(StrictModel):
+    entities: list[EntityDefinition] = Field(min_length=1, max_length=13)
+    relations: list[_RelationChoice] = Field(min_length=1, max_length=11)
+
+
+def compile_contract(payload: dict[str, object]) -> GraphContract:
+    """v4只让模型选类型和定义，静态连接角色由既有词汇表确定。"""
+    choice = _ContractChoice.model_validate(payload)
+    kinds = [entity.kind for entity in choice.entities]
+    if "Paper" not in kinds:
+        raise ValueError("schema must retain Paper for source-work attribution")
+    if len({r.relation for r in choice.relations}) != len(choice.relations):
+        raise ValueError("duplicate schema types")
+    relations = []
+    for item in choice.relations:
+        sources, targets = PATTERNS[item.relation]
+        # 兼容模型额外枚举合法角色，但不能把非法角色纠正成合法关系。
+        if (item.sources is not None and not set(item.sources) <= sources) or (
+            item.targets is not None and not set(item.targets) <= targets
+        ):
+            raise ValueError("schema violates scientific relation roles")
+        left = [kind for kind in kinds if kind in sources]
+        right = [kind for kind in kinds if kind in targets]
+        if left and right:
+            relations.append(
+                RelationDefinition(
+                    relation=item.relation,
+                    description=item.description,
+                    sources=left,
+                    targets=right,
+                )
+            )
+    return GraphContract(entities=choice.entities, relations=relations)
+
+
 def reviewed_claims(
     claims: list[PublishedClaim], result: dict[str, object]
 ) -> list[PublishedClaim]:

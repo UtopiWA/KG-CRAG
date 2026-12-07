@@ -195,6 +195,7 @@ async def test_budget_and_invalid_schema_pause_without_publishing(tmp_path: Path
     construction.prepare_sample(second, "")
     await construction.execute(second, papers, lambda: {"p": "v"}, sample=True)
     assert provider.calls == 2 and construction.detail(second)["schema"] is None
+    assert "抽取规则" in construction.detail(second)["error"]
     assert not construction.runner.store.claims({"p": "v"})
 
 

@@ -87,3 +87,5 @@ cost_history.py只读现有完成记录，以兼容任务的实际/原始估价�
 
 
 [索引故障恢复](index_build_reliability.md)：file_io.py为原稿元数据、索引清单/检查点及任务提供唯一暂存、原子替换与短暂文件占用恢复。QdrantVectorStore解包SDK网络错误，仅对幂等调用有限重试；SparseIndexPipeline把同步和检查点归入单一逐篇结果。LibraryService合并任务进度/候选/停止并保护终态，LibraryIndexer保留索引层安全诊断，不让失败候选替换活动索引。
+
+Schema-v4将类型/定义的模型选择与quality.compile_contract的静态连接角色推导分开，GraphCampaign按版本分派解析器，旧版不迁移；construction.py识别规则生成阶段失败。construction_sources按标题casefold与ID排序，展示次序不进入冻结计划身份。根因及恢复边界见[规则预审](graph_preflight_quality.md#规则生成阶段失败与新版编译)。

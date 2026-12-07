@@ -169,13 +169,16 @@ class GraphCampaign:
         else:
             self._validate_auxiliary(phase, data)
             if phase == "schema":
-                from kg_crag.knowledge.quality import normalize_contract, preflight_contract
-
-                validator = (
-                    preflight_contract
-                    if self.prompt_names.get("schema") == "research-graph-schema-v3.txt"
-                    else normalize_contract
+                from kg_crag.knowledge.quality import (
+                    compile_contract,
+                    normalize_contract,
+                    preflight_contract,
                 )
+
+                validator = {
+                    "research-graph-schema-v3.txt": preflight_contract,
+                    "research-graph-schema-v4.txt": compile_contract,
+                }.get(self.prompt_names.get("schema", ""), normalize_contract)
                 data = validator(data).model_dump(mode="json")
         return data
 
