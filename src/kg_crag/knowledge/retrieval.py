@@ -284,6 +284,8 @@ class ResearchGraphTool(GraphTool):
                         metadata={
                             "title": paper.title if paper else fact.paper_id,
                             "claim_id": fact.claim_id,
+                            "path_id": fact.claim_id,
+                            "hop_count": 1,
                             "graph_version": self.version,
                             "relation": fact.candidate.relation,
                             "subject": fact.candidate.subject.name,
@@ -298,13 +300,77 @@ class ResearchGraphTool(GraphTool):
         return evidence
 
     async def execute(self, request: ActionRequest, estimate: ActionEstimate) -> ActionResult:
-        evidence = await asyncio.to_thread(
-            self.retrieve,
-            request.query,
-            _SEEDS.get(),
-            top_k=request.top_k,
-            max_hops=request.max_hops,
+        structured_query = bool(
+            request.graph_operation != "related"
+            and request.graph_entities
+            and request.graph_relations
         )
+        if structured_query:
+            from kg_crag.knowledge.relation_sets import relation_facts
+
+            with self.store.connect() as db:
+                merges = dict(db.execute("SELECT source,target FROM merges"))
+            facts = relation_facts(
+                [
+                    fact
+                    for fact in self.facts
+                    if any(
+                        key in self.chunks
+                        and normalized(fact.candidate.quote) in normalized(self.chunks[key].text)
+                        for key in fact.chunk_ids
+                    )
+                ],
+                merges,
+                request.graph_entities,
+                request.graph_relations,
+                request.graph_operation,
+                request.graph_direction,
+                min(request.top_k, self.config.max_query_evidence),
+            )
+            evidence = []
+            for fact in facts:
+                chunks = [
+                    self.chunks[k]
+                    for k in fact.chunk_ids
+                    if k in self.chunks
+                    and normalized(fact.candidate.quote) in normalized(self.chunks[k].text)
+                ]
+                if not chunks:
+                    continue
+                chunk = chunks[0]
+                paper = self.papers[fact.paper_id].paper
+                evidence.append(
+                    Evidence(
+                        evidence_id="graph-set:" + fact.claim_id,
+                        source_id=chunk.chunk_id,
+                        source_type=EvidenceSourceType.GRAPH,
+                        paper_id=fact.paper_id,
+                        content=chunk.text,
+                        location=EvidenceLocation(page=chunk.page_start, section=chunk.section),
+                        scores=EvidenceScores(graph=fact.candidate.confidence),
+                        metadata={
+                            "title": paper.title if paper else fact.paper_id,
+                            "subject": fact.candidate.subject.name,
+                            "object": fact.candidate.object.name,
+                            "relation": fact.candidate.relation,
+                            "support_quote": fact.candidate.quote,
+                            "graph_operation": request.graph_operation,
+                            "graph_version": self.version,
+                            "qualifiers": json.dumps(fact.candidate.qualifiers, ensure_ascii=False),
+                            "claim_id": fact.claim_id,
+                            "path_id": fact.claim_id,
+                            "hop_count": 1,
+                        },
+                    )
+                )
+        else:
+            evidence = await asyncio.to_thread(
+                self.retrieve,
+                request.query,
+                _SEEDS.get(),
+                top_k=request.top_k,
+                max_hops=request.max_hops,
+            )
         if not self.facts and self.fallback:
             return await self.fallback.execute(request, estimate)
         from kg_crag.retrieval.diagnostics import query_diagnostics, query_record
@@ -322,7 +388,18 @@ class ResearchGraphTool(GraphTool):
                     [
                         query_record(
                             "graph",
-                            request.query,
+                            json.dumps(
+                                {
+                                    "question": request.query,
+                                    "entities": request.graph_entities,
+                                    "relations": request.graph_relations,
+                                    "operation": request.graph_operation,
+                                    "direction": request.graph_direction,
+                                },
+                                ensure_ascii=False,
+                            )
+                            if structured_query
+                            else request.query,
                             "succeeded" if evidence else "empty",
                             len(evidence),
                         )

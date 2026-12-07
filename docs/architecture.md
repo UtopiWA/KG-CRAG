@@ -1,5 +1,7 @@
 # 架构索引
 
+多意图查询链路见[任务、缺口与图集合检索](query_reasoning.md)：`retrieval/planning.py` 一次生成有原问锚点的任务及渠道表达，`retrieval/tasks.py` 生成需求并公平合并候选；`workflow/nodes/corrective.py` 保留已验证支持、只整理新增来源，`correction/semantic.py` 输出具体缺口；`knowledge/relation_sets.py` 在已发布事实和别名上执行有方向的分组、并集与交集，并返回各侧真实来源。
+
 工作台导航见[地址与清图](workbench_navigation.md)：ui/navigation.ts投影页面/记录到hash，App.vue在push/replace与浏览器历史恢复之间保持任务归属，LibraryView与GraphBuildView回传记录ID。图谱清除API在空闲保护下复用KnowledgeStore重置，不删文本来源和费用。
 
 最新链路见[可靠性说明](query_reliability.md)与[研究预算](research_budget.md)。`correction/semantic.py` 判断在线语义充分性，`retrieval/context_windows.py` 选择查询子窗口，`models/research.py` 定义请求级研究档位，`providers/usage.py` 汇集实际逐阶段用量。`application/conversation_memory.py` 在 SQLite 持久化滚动摘要，`answering/streaming.py` 解析正文、引用与段落，`ui/scrolling.ts` 管理用户优先的跟随状态。离线规则路径保持兼容。
@@ -61,7 +63,7 @@ PDF → parser → Paper / Chunk → Dense / Sparse 索引与可选 Graph
 
 回答正文由 `answering/context.py` 保留 Markdown 换行并按表达块附引用，`grounded-answer-v10.txt` 允许按问题组织表达并约束对象身份和完整公式边界。`ui/AnswerText.vue` 和 `ui/markdown.ts` 共用安全 Markdown/KaTeX 与引用 token 渲染；来源、语义充分性和最终 Critic 仍分属独立边界，详见[回答说明](grounded_answer.md)。
 
-`semantic-support-v4.txt` 在既有评估中判断完整对象身份和公式完整性，别名须由短原文支持；程序核验 ID、摘录及 direct/alias 结论。`workflow/answer.py` 区分 Web 候选、有效支持及评估失败，无有效支持不生成。`application/services.py` 从独立 Web Trace 投影补查动作、查询与覆盖数量，失败分类只输出安全标识；新增字段兼容旧会话。
+`semantic-support-v5.txt` 在既有评估中判断完整对象身份和公式完整性，别名须由短原文支持；程序核验 ID、摘录及 direct/alias 结论。`workflow/answer.py` 区分 Web 候选、有效支持及评估失败，无有效支持不生成。`application/services.py` 从独立 Web Trace 投影补查动作、查询与覆盖数量，失败分类只输出安全标识；新增字段兼容旧会话。
 
 最终缺口由 `answering/checker.py` 的阻断性发现与有效覆盖共同计算，决策和结果共享规则，不能被旧 Web 覆盖清除。`answering/critic.py` 按 BoundEvidence 为每个引用分配原文窗口，容量不足明确核查失败；默认 `answer-critic-v7.txt`。应用以 validation_codes 和要点原因解释最终核查，保留早期搜索成功的事实。
 

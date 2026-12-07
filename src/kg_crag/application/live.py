@@ -59,6 +59,7 @@ from kg_crag.models import (
     SparseIndexIdentity,
     TraceSummary,
 )
+from kg_crag.models.foundation import ScalarValue
 from kg_crag.models.research import ResearchConfig
 from kg_crag.providers import (
     EmbeddingService,
@@ -81,6 +82,7 @@ from kg_crag.retrieval import (
 from kg_crag.retrieval.dense import DenseRetriever
 from kg_crag.retrieval.diagnostics import execution_queries, query_record
 from kg_crag.retrieval.planning import QueryPlanner
+from kg_crag.retrieval.tasks import balanced_evidence, task_requirements
 from kg_crag.runtime import build_embedding_service, build_vector_store
 from kg_crag.settings import Settings
 from kg_crag.sparse_store import SparseStore, SQLiteSparseStore, load_sqlite_index_identity
@@ -293,30 +295,75 @@ class LiveQueryRuntime:
                 ),
             }
         )
-        facets, facet_budget, _source = await generate_budgeted_requirements(
-            question_id,
-            question,
-            config.facets,
-            BudgetLedger(limit=config.budget),
-            provider=self.requirement_provider,
-            system_prompt=self.requirement_prompt,
-            cache=self.requirement_cache,
-        )
+        planner = self.correction_dependencies.query_planner
+        plan_manager = BudgetManager(BudgetLedger(limit=config.budget))
+        preplanned = None
+        preplanned_source = "disabled"
+        if planner is not None:
+            preplanned, preplanned_source = await planner.plan(question, plan_manager)
+            if len(preplanned.tasks) > min(
+                config.actions.max_subquestions, config.budget.subquestions
+            ):
+                preplanned = preplanned.model_copy(update={"tasks": []})
+        if preplanned is not None and preplanned.tasks:
+            facets = task_requirements(question_id, preplanned.tasks, whole_question=question)
+            facet_budget = plan_manager.ledger
+        else:
+            facets, facet_budget, _source = await generate_budgeted_requirements(
+                question_id,
+                question,
+                config.facets,
+                plan_manager.ledger,
+                provider=self.requirement_provider,
+                system_prompt=self.requirement_prompt,
+                cache=self.requirement_cache,
+            )
         report_query_stage("retrieving")
         manager = BudgetManager(facet_budget)
         planner = self.correction_dependencies.query_planner
         initial_queries: tuple[str, ...] = ()
         planning_source = "disabled"
         graph_question = question
+        queries = None
+        task_records: list[dict[str, ScalarValue]] = []
         if planner is None:
             retrieval = await self.hybrid.retrieve(question)
         else:
-            queries, planning_source = await planner.plan(question, manager)
+            assert preplanned is not None
+            queries, planning_source = preplanned, preplanned_source
             initial_queries = (queries.dense, queries.sparse)
-            graph_question = (" ".join(queries.graph_entities) or question)[:2000]
-            retrieval = await self.hybrid.retrieve(
-                question, dense_query=queries.dense, sparse_query=queries.sparse
-            )
+            if queries.tasks:
+                tasks = queries.tasks[: config.actions.max_subquestions]
+                facets = task_requirements(question_id, tasks, whole_question=question)
+                batches = []
+                for task in tasks:
+                    batch = await self.hybrid.retrieve(
+                        task.question, dense_query=task.dense, sparse_query=task.sparse
+                    )
+                    batches.append(batch)
+                    task_records.extend(
+                        query_record(
+                            stage.stage,
+                            task.dense if stage.stage == "dense" else task.sparse,
+                            stage.status.value,
+                            stage.output_candidates,
+                        )
+                        for stage in batch.stages
+                        if stage.stage in {"dense", "sparse"} and stage.call_count
+                    )
+                retrieval = batches[0].model_copy(
+                    update={
+                        "query": question,
+                        "evidence": balanced_evidence(
+                            [b.evidence for b in batches], config.actions.max_candidates_per_action
+                        ),
+                    }
+                )
+                initial_queries = tuple(q for t in tasks for q in (t.dense, t.sparse))
+            else:
+                retrieval = await self.hybrid.retrieve(
+                    question, dense_query=queries.dense, sparse_query=queries.sparse
+                )
         facet_budget = manager.ledger
         initial_evidence = [
             item.model_copy(
@@ -344,6 +391,7 @@ class LiveQueryRuntime:
             for stage in retrieval.stages
             if stage.stage in {"dense", "sparse"} and stage.call_count
         ]
+        initial_records = task_records or initial_records
         if graph_tool is not None and facets:
             graph_request = build_action_request(
                 CorrectionAction.GRAPH,
@@ -351,6 +399,15 @@ class LiveQueryRuntime:
                 facets,
                 config.actions,
             )
+            if queries is not None:
+                graph_request = graph_request.model_copy(
+                    update={
+                        "graph_entities": queries.graph_entities,
+                        "graph_relations": queries.graph_relations,
+                        "graph_operation": queries.graph_operation,
+                        "graph_direction": queries.graph_direction,
+                    }
+                )
             from kg_crag.knowledge.retrieval import evidence_seeds
 
             with evidence_seeds(initial_evidence):
@@ -361,7 +418,9 @@ class LiveQueryRuntime:
             known_ids = {e.evidence_id for e in initial_evidence}
             graph_evidence = [e for e in graph_result.evidence if e.evidence_id not in known_ids]
             graph_count = len(graph_evidence)
-            initial_evidence.extend(graph_evidence)
+            initial_evidence = balanced_evidence(
+                [initial_evidence, graph_evidence], config.actions.max_candidates_per_action
+            )
             initial_records.extend(execution_queries(graph_result.diagnostics))
         initial_evidence, research_details = await refine(question, initial_evidence)
         identity = build_run_identity(
@@ -396,6 +455,7 @@ class LiveQueryRuntime:
                     "dense_query": (initial_queries[0] if initial_queries else question)[:300],
                     "sparse_query": (initial_queries[1] if initial_queries else question)[:300],
                     "graph_evidence": graph_count,
+                    "atomic_tasks": len(queries.tasks) if queries else 0,
                     **research_details,
                 },
             ),
@@ -404,6 +464,7 @@ class LiveQueryRuntime:
             self.correction_dependencies,
             initial_evidence=tuple(initial_evidence),
             initial_queries=initial_queries,
+            initial_subquestions=len(queries.tasks) if queries else 0,
             executor=executor,
             evidence_refiner=refine if self.research_assistant is not None else None,
             semantic_assessor=semantic,

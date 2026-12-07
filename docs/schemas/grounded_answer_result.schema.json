@@ -113,6 +113,43 @@
           "title": "Filters",
           "type": "object"
         },
+        "graph_direction": {
+          "default": "outgoing",
+          "enum": [
+            "outgoing",
+            "incoming",
+            "either"
+          ],
+          "title": "Graph Direction",
+          "type": "string"
+        },
+        "graph_entities": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "title": "Graph Entities",
+          "type": "array"
+        },
+        "graph_operation": {
+          "default": "related",
+          "enum": [
+            "related",
+            "group",
+            "union",
+            "intersection"
+          ],
+          "title": "Graph Operation",
+          "type": "string"
+        },
+        "graph_relations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 11,
+          "title": "Graph Relations",
+          "type": "array"
+        },
         "max_candidates": {
           "default": 20,
           "maximum": 100,

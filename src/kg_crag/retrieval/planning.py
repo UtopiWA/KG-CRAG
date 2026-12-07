@@ -7,6 +7,7 @@ import json
 import re
 import time
 from collections.abc import Sequence
+from typing import Literal
 
 from pydantic import Field, field_validator
 
@@ -20,10 +21,10 @@ from kg_crag.retrieval.context_windows import query_windows
 
 class QueryPlanningConfig(StrictModel):
     enabled: bool = True
-    prompt_path: str = "prompts/retrieval-query-v6.txt"
+    prompt_path: str = "prompts/retrieval-query-v7.txt"
     max_query_chars: int = Field(default=600, ge=100, le=1000)
     max_input_chars: int = Field(default=6000, ge=2000, le=8000)
-    max_output_tokens: int = Field(default=768, ge=256, le=1000)
+    max_output_tokens: int = Field(default=1600, ge=256, le=2000)
     timeout_seconds: float = Field(default=12, gt=0, le=30)
 
     @field_validator("prompt_path")
@@ -37,11 +38,22 @@ class QueryPlanningConfig(StrictModel):
         return path.as_posix()
 
 
+class RetrievalTask(StrictModel):
+    question: str = Field(min_length=1, max_length=500)
+    question_spans: list[str] = Field(min_length=1, max_length=12)
+    dense: str = Field(min_length=1, max_length=600)
+    sparse: str = Field(min_length=1, max_length=600)
+
+
 class RetrievalQueries(StrictModel):
     dense: str = Field(min_length=1, max_length=2000)
     sparse: str = Field(min_length=1, max_length=2000)
     web: str = Field(min_length=1, max_length=2000)
     graph_entities: list[str] = Field(default_factory=list, max_length=12)
+    tasks: list[RetrievalTask] = Field(default_factory=list, max_length=3)
+    graph_operation: Literal["related", "group", "union", "intersection"] = "related"
+    graph_direction: Literal["outgoing", "incoming", "either"] = "outgoing"
+    graph_relations: list[str] = Field(default_factory=list, max_length=11)
 
     @field_validator("graph_entities")
     @classmethod
@@ -111,6 +123,8 @@ class QueryPlanner:
         # 降级时完整保留原问题，剩余空间用于缺口词，避免截掉末尾的否定或条件。
         remaining = max(0, 2000 - len(question) - 1)
         fallback = (question + " " + focus[:remaining]).strip()
+        if facets and all(f.source.value == "llm" for f in facets):
+            fallback = " ".join(f.description for f in facets)[:2000]
         default = RetrievalQueries(dense=fallback, sparse=fallback, web=fallback)
         feedback: dict[str, list[str | dict[str, str]]] = {
             "missing_requirements": [
@@ -199,7 +213,7 @@ class QueryPlanner:
                 )
                 input_tokens = None
                 output_tokens = None
-            if len(raw) > self.config.max_query_chars * 3 + 1600:
+            if len(raw) > self.config.max_query_chars * 12 + 2400:
                 raise ValueError("query plan exceeds response limit")
             queries = RetrievalQueries.model_validate_json(json_body(raw))
             if any(
@@ -209,7 +223,24 @@ class QueryPlanner:
                 raise ValueError("query exceeds configured limit")
             used = {normalized_query(q) for q in previous}
             source_text = " ".join(str(value) for value in feedback["retrieved_excerpts"])
+            tasks = [
+                task
+                for task in queries.tasks
+                if all(span.strip() and span in question for span in task.question_spans)
+                and all(len(q) <= self.config.max_query_chars for q in (task.dense, task.sparse))
+                and all(
+                    query_is_grounded(q, question, source_text)
+                    for q in (task.question, task.dense, task.sparse)
+                )
+            ]
+            if len(tasks) != len(queries.tasks):
+                tasks = []
+            tasks = list({normalized_query(task.question): task for task in tasks}.values())
             queries = RetrievalQueries(
+                tasks=tasks,
+                graph_operation=queries.graph_operation,
+                graph_direction=queries.graph_direction,
+                graph_relations=queries.graph_relations,
                 **{
                     channel: fallback
                     if normalized_query(query) in used

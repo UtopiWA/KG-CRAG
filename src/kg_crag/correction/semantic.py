@@ -35,6 +35,7 @@ class SemanticSupport(StrictModel):
 
 
 class SupportPlan(StrictModel):
+    gaps: dict[str, str] = Field(default_factory=dict, max_length=40)
     supports: list[SemanticSupport] = Field(default_factory=list, max_length=100)
     sufficient_facet_ids: list[str] = Field(
         default_factory=list,
@@ -78,7 +79,7 @@ class SemanticEvidenceAssessor:
         base = build_coverage_matrix(
             facets,
             evidence,
-            rule_version="semantic-support-v4",
+            rule_version="semantic-support-v5",
             verifier=ExternalVerifier() if external else verifier,
         )
         valid_ids = {
@@ -119,6 +120,7 @@ class SemanticEvidenceAssessor:
         status, rejected = "input_limit" if sources and not payload["evidence"] else "no_sources", 0
         supports: dict[tuple[str, str], SemanticSupport] = {}
         sufficient_ids: set[str] = set()
+        gaps: dict[str, str] = {}
         if (
             facets
             and payload["evidence"]
@@ -155,6 +157,7 @@ class SemanticEvidenceAssessor:
                 by_id = {e["evidence_id"]: e["text"] for e in payload["evidence"]}
                 facet_ids = {f.facet_id for f in facets}
                 sufficient_ids = set(plan.sufficient_facet_ids) & facet_ids
+                gaps = {k: v[:300] for k, v in plan.gaps.items() if k in facet_ids}
                 for item in plan.supports:
                     if (
                         item.facet_id not in facet_ids
@@ -184,21 +187,31 @@ class SemanticEvidenceAssessor:
             if entry.status in {CoverageStatus.INVALID_SOURCE, CoverageStatus.EXTERNAL_EXCLUDED}:
                 entries.append(entry)
                 continue
-            support = (
-                supports.get((entry.facet_id, entry.evidence_id))
-                if entry.facet_id in sufficient_ids
-                else None
-            )
+            partial = supports.get((entry.facet_id, entry.evidence_id))
+            support = partial if entry.facet_id in sufficient_ids else None
             entries.append(
                 entry.model_copy(
                     update={
-                        "status": CoverageStatus.MATCHED if support else CoverageStatus.NOT_MATCHED,
+                        "status": CoverageStatus.MATCHED
+                        if support
+                        else CoverageStatus.REVIEW_REQUIRED
+                        if partial
+                        else CoverageStatus.NOT_MATCHED,
                         "matched": support is not None,
-                        "support_strength": support.strength if support else None,
-                        "basis": ["semantic_model", "verified_input_source"] if support else [],
+                        "support_strength": partial.strength if partial else None,
+                        "basis": ["semantic_model", "verified_input_source"]
+                        if support
+                        else ["semantic_partial"]
+                        if partial
+                        else ["semantic_gap"]
+                        if entry.facet_id in gaps
+                        else [],
                         "reason": support.reason
                         if support
-                        else "semantic_" + status + "_unsupported",
+                        else gaps.get(
+                            entry.facet_id,
+                            partial.reason if partial else "semantic_" + status + "_unsupported",
+                        ),
                         "conflict": False,
                     }
                 )
@@ -206,7 +219,7 @@ class SemanticEvidenceAssessor:
         matrix = CoverageMatrix(
             matrix_id="matrix-"
             + stable_digest([entry.model_dump(mode="json") for entry in entries])[:16],
-            rule_version="semantic-support-v4",
+            rule_version="semantic-support-v5",
             facet_ids=base.facet_ids,
             evidence_ids=base.evidence_ids,
             entries=entries,

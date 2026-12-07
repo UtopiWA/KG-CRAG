@@ -124,7 +124,7 @@ def rewrite_query(question: str, facet: EvidenceRequirement) -> str:
 def decompose_question(
     question: str, facets: Sequence[EvidenceRequirement], *, max_subquestions: int
 ) -> list[str]:
-    values = [rewrite_query(question, item) for item in sorted(facets, key=lambda x: x.facet_id)]
+    values = [item.description for item in sorted(facets, key=lambda x: x.facet_id)]
     return list(dict.fromkeys(values))[: min(3, max_subquestions)]
 
 

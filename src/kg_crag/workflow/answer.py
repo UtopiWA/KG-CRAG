@@ -356,13 +356,24 @@ async def _reretrieve(
     state = charged
     by_id = {item.facet_id: item for item in state.correction.state.facets}
     targets = [by_id[item] for item in decision.target_facet_ids if item in by_id]
+    action = (
+        CorrectionAction.DECOMPOSE
+        if deps.query_planner is not None
+        and len(targets) > 1
+        and CorrectionAction.DECOMPOSE in config.actions.enabled
+        and state.correction.state.budget.limit.subquestions
+        - state.correction.state.budget.used.subquestions
+        - state.correction.state.budget.reserved.subquestions
+        >= config.actions.max_subquestions
+        else CorrectionAction.HYBRID
+    )
     request = build_action_request(
-        CorrectionAction.HYBRID,
+        action,
         state.correction.state.question,
         targets,
         config.actions,
     )
-    estimate = action_catalog(config.actions)[CorrectionAction.HYBRID].worst_case
+    estimate = action_catalog(config.actions)[action].worst_case
     manager = BudgetManager(state.correction.state.budget)
     token = manager.reserve(estimate)
     if token is None:
@@ -387,8 +398,14 @@ async def _reretrieve(
         )
         request = request.model_copy(
             update={
-                "dense_query": queries.dense,
-                "sparse_query": queries.sparse,
+                "dense_query": queries.tasks[0].dense if queries.tasks else queries.dense,
+                "sparse_query": queries.tasks[0].sparse if queries.tasks else queries.sparse,
+                "subqueries": list(dict.fromkeys(t.dense for t in queries.tasks))[
+                    : config.actions.max_subquestions
+                ]
+                or request.subqueries
+                if action is CorrectionAction.DECOMPOSE
+                else [],
             }
         )
     result = await executor.execute(request, estimate)
@@ -409,9 +426,10 @@ async def _reretrieve(
     if result.error is not None:
         errors.append(result.error)
     candidates = deduplicate_evidence(
-        [*current.candidates, *result.evidence],
+        [*current.selected_evidence, *result.evidence, *current.candidates],
         limit=config.max_total_evidence,
         max_content_chars=config.coverage.max_evidence_chars,
+        preserve_order=deps.query_planner is not None,
     )
     if result.status is ActionStatus.FAILED:
         new_stop = StopResult(
@@ -498,7 +516,9 @@ async def _reretrieve(
         "internal_reretrieval_completed",
         status=result.status.value,
         retrieval_rounds=manager.ledger.used.retrieval_rounds,
-        new_evidence=len(result.evidence),
+        new_evidence=len(
+            {e.evidence_id for e in result.evidence} - {e.evidence_id for e in current.candidates}
+        ),
     )
 
 

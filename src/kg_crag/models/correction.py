@@ -271,6 +271,10 @@ class ActionRequest(StrictModel):
     max_candidates: int = Field(default=20, ge=1, le=100)
     max_hops: int = Field(default=1, ge=1, le=3)
     subqueries: list[str] = Field(default_factory=list, max_length=3)
+    graph_entities: list[str] = Field(default_factory=list, max_length=12)
+    graph_relations: list[str] = Field(default_factory=list, max_length=11)
+    graph_operation: Literal["related", "group", "union", "intersection"] = "related"
+    graph_direction: Literal["outgoing", "incoming", "either"] = "outgoing"
     filters: dict[str, str | int | bool] = Field(default_factory=dict, max_length=10)
 
     @field_validator("target_facet_ids", "subqueries")

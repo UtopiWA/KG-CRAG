@@ -43,13 +43,13 @@ corrective_workflow:
     source_window_chars: 3000
     timeout_seconds: 25
     max_output_tokens: 2400
-    prompt_path: prompts/semantic-support-v4.txt
+    prompt_path: prompts/semantic-support-v5.txt
   queries:
     enabled: true
-    prompt_path: prompts/retrieval-query-v6.txt
+    prompt_path: prompts/retrieval-query-v7.txt
     max_query_chars: 600
     max_input_chars: 6000
-    max_output_tokens: 768
+    max_output_tokens: 1600
     timeout_seconds: 12
   facets:
     version: facet-rules-v4

@@ -291,10 +291,12 @@ def deduplicate_evidence(
     limit: int,
     verifier: SourceVerifier | None = None,
     max_content_chars: int = 10_000,
+    preserve_order: bool = False,
 ) -> list[Evidence]:
     selected_verifier = verifier or PermissiveInternalVerifier()
     selected: dict[str, Evidence] = {}
-    for item in sorted(evidence, key=lambda value: value.evidence_id):
+    ordered = evidence if preserve_order else sorted(evidence, key=lambda value: value.evidence_id)
+    for item in ordered:
         valid, _reason = selected_verifier.verify(item)
         if not valid or item.external or item.source_type is EvidenceSourceType.WEB:
             continue

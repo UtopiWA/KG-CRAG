@@ -152,6 +152,16 @@ def assess_sufficiency(
             if satisfied
             else "insufficient_internal_sources"
         )
+        if not satisfied and not blocking:
+            reasons = [
+                e.reason
+                for e in matrix.entries
+                if e.facet_id == facet.facet_id
+                and e.reason
+                and ("semantic_partial" in e.basis or "semantic_gap" in e.basis)
+            ]
+            if reasons:
+                reason = reasons[0]
         facet_assessments.append(
             FacetAssessment(
                 facet_id=facet.facet_id,

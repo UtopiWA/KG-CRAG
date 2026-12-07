@@ -58,6 +58,7 @@ class WorkflowDependencies:
     semantic_assessor: SemanticEvidenceAssessor | None = None
     query_planner: QueryPlanner | None = None
     initial_queries: tuple[str, ...] = ()
+    initial_subquestions: int = 0
     evidence_refiner: (
         Callable[[str, list[Evidence]], Awaitable[tuple[list[Evidence], dict[str, object]]]] | None
     ) = None
@@ -137,9 +138,12 @@ async def initial_retrieve_node(state: AgentState, deps: WorkflowDependencies) -
         deps.initial_evidence,
         limit=deps.config.max_total_evidence,
         max_content_chars=deps.config.coverage.max_evidence_chars,
+        preserve_order=deps.query_planner is not None,
     )
     manager = BudgetManager(current.budget)
-    usage = BudgetUsage(retrieval_rounds=1, candidates=len(evidence))
+    usage = BudgetUsage(
+        retrieval_rounds=1, subquestions=deps.initial_subquestions, candidates=len(evidence)
+    )
     reservation = manager.reserve(usage)
     if reservation is None:
         return finalize_invalid(current, "initial retrieval exceeds remaining budget")
@@ -206,6 +210,19 @@ def assess_node(
             "actions": [item.request.action_id for item in current.action_history],
         }
     )
+    old_supports = (
+        {
+            (entry.facet_id, entry.evidence_id): entry.support_strength or 0
+            for entry in current.coverage_matrix.entries
+        }
+        if current.coverage_matrix
+        else {}
+    )
+    new_supports = sum(
+        (entry.support_strength or 0) > old_supports.get((entry.facet_id, entry.evidence_id), 0)
+        for entry in matrix.entries
+        if entry.matched or "semantic_partial" in entry.basis
+    )
     return _validated_update(
         current,
         coverage_matrix=matrix,
@@ -221,6 +238,12 @@ def assess_node(
                 "missing": len(assessment.missing_required_facet_ids),
                 "sufficient": assessment.sufficient,
                 "cache_hit": cache_hit,
+                "newly_covered": len(
+                    set(assessment.covered_facet_ids)
+                    - set(current.sufficiency.covered_facet_ids if current.sufficiency else [])
+                ),
+                "partial_supports": sum("semantic_partial" in e.basis for e in matrix.entries),
+                "new_supports": new_supports,
             },
         ),
     )
@@ -347,7 +370,7 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
         return _validated_update(current, decision=decision)
     request = current.decision.selected
     planning_source = "disabled"
-    if deps.query_planner is not None and request.action.value != "graph":
+    if deps.query_planner is not None:
         targets = [f for f in current.facets if f.facet_id in request.target_facet_ids]
         previous = [
             *deps.initial_queries,
@@ -377,9 +400,18 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
         request = request.model_copy(
             update={
                 "query": current.question,
-                "dense_query": queries.dense,
-                "sparse_query": queries.sparse,
-                "subqueries": [],
+                "dense_query": queries.tasks[0].dense if queries.tasks else queries.dense,
+                "sparse_query": queries.tasks[0].sparse if queries.tasks else queries.sparse,
+                "graph_entities": queries.graph_entities,
+                "graph_relations": queries.graph_relations,
+                "graph_operation": queries.graph_operation,
+                "graph_direction": queries.graph_direction,
+                "subqueries": list(dict.fromkeys(t.dense for t in queries.tasks))[
+                    : deps.config.actions.max_subquestions
+                ]
+                or request.subqueries
+                if request.action.value == "decompose"
+                else [],
             }
         )
     used = {" ".join(q.split()).casefold() for q in deps.initial_queries}
@@ -391,15 +423,20 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
             item.request.sparse_query or item.request.query,
         )
     )
-    planned = {
+    planned_by_action: dict[str, list[str | None]] = {
         "sparse": [request.sparse_query],
         "adjust": [request.sparse_query],
         "dense": [request.dense_query],
         "rewrite": [request.dense_query],
-        "decompose": [request.dense_query],
-    }.get(request.action.value, [request.dense_query, request.sparse_query])
-    if deps.query_planner is not None and all(
-        q and " ".join(q.split()).casefold() in used for q in planned
+        "decompose": [*request.subqueries] or [request.dense_query],
+    }
+    planned = planned_by_action.get(
+        request.action.value, [request.dense_query, request.sparse_query]
+    )
+    if (
+        deps.query_planner is not None
+        and request.action.value != "graph"
+        and all(q and " ".join(q.split()).casefold() in used for q in planned)
     ):
         result = ActionResult(
             request=request,
@@ -411,20 +448,12 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
     else:
         result = await deps.executor.execute(request, current.decision.estimate)
     manager.settle(token, result.actual_usage, failed=result.status is ActionStatus.FAILED)
-    merged = deduplicate_evidence(
-        [*current.candidates, *result.evidence],
-        limit=deps.config.max_total_evidence,
-        max_content_chars=deps.config.coverage.max_evidence_chars,
-    )
+    previous_ids = {e.evidence_id for e in current.candidates}
+    fresh = [e for e in result.evidence if e.evidence_id not in previous_ids]
     trace = current.trace
-    if result.evidence and deps.evidence_refiner is not None:
-        # 补查的新片段同样进入语义筛选和原始表格整理，再统一重评充分性。
-        refined, details = await deps.evidence_refiner(current.question, merged)
-        merged = deduplicate_evidence(
-            refined,
-            limit=deps.config.max_total_evidence,
-            max_content_chars=deps.config.coverage.max_evidence_chars,
-        )
+    if fresh and deps.evidence_refiner is not None:
+        # 只整理新增来源，避免再次裁剪、重命名或丢弃上一轮已验证的窗口。
+        fresh, details = await deps.evidence_refiner(current.question, fresh)
         trace = append_trace(
             trace,
             trace_id=current.identity.run_id,
@@ -433,6 +462,24 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
             details=details,
             max_events=100,
         )
+    protected_ids: set[str] = set()
+    if current.coverage_matrix is not None:
+        for facet in current.facets:
+            supports = [
+                e
+                for e in current.coverage_matrix.entries
+                if e.facet_id == facet.facet_id and (e.matched or "semantic_partial" in e.basis)
+            ]
+            if supports:
+                best = max(supports, key=lambda e: (e.support_strength or 0, e.source_quality))
+                protected_ids.add(best.evidence_id)
+    protected = [e for e in current.candidates if e.evidence_id in protected_ids]
+    merged = deduplicate_evidence(
+        [*protected, *fresh, *current.candidates],
+        limit=deps.config.max_total_evidence,
+        max_content_chars=deps.config.coverage.max_evidence_chars,
+        preserve_order=deps.query_planner is not None or deps.semantic_assessor is not None,
+    )
     errors = list(current.errors)
     if result.error is not None:
         errors.append(result.error)
@@ -460,7 +507,7 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
                 "dense_query": (result.request.dense_query or "")[:300],
                 "sparse_query": (result.request.sparse_query or "")[:300],
                 "status": result.status.value,
-                "new_evidence": len(result.evidence),
+                "new_evidence": len({e.evidence_id for e in result.evidence} - previous_ids),
                 "retrieval_rounds": manager.ledger.used.retrieval_rounds,
                 "candidates": manager.ledger.used.candidates,
                 "error_code": result.error.code.value if result.error else "none",
