@@ -45,7 +45,7 @@ python -m venv .venv
 | 页面地址与图谱清除 | [浏览器历史、记录恢复与清图边界](docs/workbench_navigation.md) |
 | 证据纠错、回答和 Web | [纠错工作流](docs/corrective_workflow.md) · [回答与 Web](docs/grounded_answer.md) |
 | 评测流程与结果 | [统一评测](docs/evaluation_observability.md) · [实验记录](docs/experiments.md) |
-| 公共行为与数据模型 | [OpenSpec 规格](openspec/specs/) · [变更](openspec/changes/) · [Schema 快照](docs/schemas/) |
+| 公共行为与数据模型 | [OpenSpec 规格](openspec/specs/) · [变更](openspec/changes/) · [Schema 快照](docs/schemas/) · [本批归档记录](docs/spec_archive_2026-12-07.md) |
 
 ## 开发检查
 
