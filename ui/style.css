@@ -359,6 +359,8 @@ textarea:disabled { opacity: .5; cursor: not-allowed; }
 .graph-preview { display: grid; gap: 8px; margin-top: 22px; padding: 16px; background: #f3f8ff; border-radius: 10px; font-size: .87rem; color: #46638c; }
 .graph-preview strong { color: var(--blue-strong); }
 .graph-report-dialog { width: min(690px, calc(100vw - 36px)); }
+.graph-history-dialog { max-height: calc(100dvh - 32px); }
+@media (min-width: 701px) and (max-height: 820px) { .graph-history-dialog { padding-block: 18px; } .graph-history-dialog .graph-history-row { padding-block: 9px; } }
 .graph-history-row { display: flex; align-items: center; width: 100%; gap: 14px; padding: 13px 5px; border-bottom: 1px solid var(--line); }
 .graph-history-open { display: flex; flex: 1; min-width: 0; flex-wrap: wrap; justify-content: space-between; gap: 10px; padding: 4px 0; border: 0; background: white; color: inherit; font-size: .85rem; text-align: left; }
 .graph-history-open:hover { color: var(--blue); }

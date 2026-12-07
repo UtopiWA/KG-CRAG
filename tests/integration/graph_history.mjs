@@ -26,13 +26,22 @@ export default async function graphHistoryRegression(page) {
     await route.fulfill({ status, contentType: 'application/json', ...(status === 204 ? {} : { body: JSON.stringify(data) }) })
   })
   await page.route('**/ready', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ available_modes: ['live'], components: [] }) }))
-  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('http://127.0.0.1:8765')
   await page.getByRole('button', { name: '科研图谱', exact: true }).click()
   await page.getByRole('button', { name: '构建记录', exact: true }).click()
   const history = page.getByRole('dialog', { name: '构建记录', exact: true })
   await history.waitFor(); await page.waitForFunction(() => document.querySelectorAll('.graph-history-row').length === 10)
   check(await history.locator('.graph-history-row').count() === 10, 'First page must show ten records')
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 1366, height: 768 }]) {
+    await page.setViewportSize(viewport)
+    const layout = await history.evaluate(dialog => {
+      const bounds = dialog.getBoundingClientRect(), footer = dialog.querySelector('.pagination').getBoundingClientRect()
+      return { fits: dialog.scrollHeight <= dialog.clientHeight + 1, inside: bounds.top >= 0 && bounds.bottom <= innerHeight, footerVisible: footer.bottom <= bounds.bottom }
+    })
+    check(layout.fits && layout.inside && layout.footerVisible, `Ten records need scrolling at ${viewport.width}x${viewport.height}`)
+  }
+  await page.setViewportSize({ width: 1440, height: 900 })
   check(await history.locator('.danger-button').first().isDisabled(), 'Running build must stop before deletion')
   const second = history.locator('.danger-button').nth(1)
   await page.evaluate(() => { window.confirm = () => false }); await second.click()
@@ -55,5 +64,7 @@ export default async function graphHistoryRegression(page) {
   check(items.length === 19 && deletes === 3 && !items.some(r => r.id === 'graph-10'), 'Detail deletion did not refresh history')
   await page.setViewportSize({ width: 820, height: 900 })
   check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'History overflows narrow window')
-  return { paginationOver20: true, confirmation: true, runningProtected: true, failurePreserved: true, lastPageClamped: true, detailDeletion: true, narrowLayout: true }
+  await page.setViewportSize({ width: 375, height: 600 })
+  check(await history.evaluate(dialog => dialog.getBoundingClientRect().bottom <= innerHeight && getComputedStyle(dialog).overflowY === 'auto'), 'Small-screen history must remain bounded and scrollable')
+  return { paginationOver20: true, desktopTenWithoutScroll: true, shortDesktopTenWithoutScroll: true, smallScreenScrollAccessible: true, confirmation: true, runningProtected: true, failurePreserved: true, lastPageClamped: true, detailDeletion: true, narrowLayout: true }
 }
