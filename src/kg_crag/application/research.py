@@ -33,6 +33,7 @@ from kg_crag.retrieval.context_windows import (
     broad_question,
     query_windows,
 )
+from kg_crag.retrieval.selection import graph_quote, ordered_sources
 
 
 class ResearchPlan(StrictModel):
@@ -92,7 +93,11 @@ class ResearchAssistant:
         return tables
 
     def expand_sources(self, evidence: list[Evidence]) -> list[Evidence]:
-        selected = {e.source_id: e for e in evidence}
+        selected: dict[str, Evidence] = {}
+        for item in evidence:
+            previous = selected.get(item.source_id)
+            if previous is None or (graph_quote(item) and not graph_quote(previous)):
+                selected[item.source_id] = item
         for item in evidence:
             paper = self.papers.get(item.paper_id or "")
             if paper is None:
@@ -117,7 +122,7 @@ class ResearchAssistant:
                         metadata={"title": paper.paper.title if paper.paper else ""},
                     ),
                 )
-        return list(selected.values())[: self.config.max_sources]
+        return ordered_sources(list(selected.values()))[: self.config.max_sources]
 
     def collect_tables(self, evidence: list[Evidence]) -> dict[str, tuple[Evidence, PageStructure]]:
         tables: dict[str, tuple[Evidence, PageStructure]] = {}
@@ -191,7 +196,12 @@ class ResearchAssistant:
         sources = self.expand_sources(evidence)[:count]
         prepared: list[Evidence] = []
         for source in sources:
-            text = query_windows(source.content, question, self.config.source_window_chars)
+            text = query_windows(
+                source.content,
+                question,
+                self.config.source_window_chars,
+                anchor=graph_quote(source),
+            )
             identity = (
                 "window-" + hashlib.sha256((source.source_id + text).encode()).hexdigest()[:24]
             )

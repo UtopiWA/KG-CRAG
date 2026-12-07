@@ -12,6 +12,7 @@ from kg_crag.models import AnswerFinding, GroundedAnswerCandidate
 from kg_crag.models.domain import StrictModel
 from kg_crag.providers import LLMProvider
 from kg_crag.retrieval.context_windows import query_windows
+from kg_crag.retrieval.selection import graph_quote
 
 
 def _source_context(
@@ -46,7 +47,12 @@ def _source_context(
         claims = "\n".join(
             claim.text for claim in candidate.claims if binding.citation_id in claim.citation_ids
         )
-        content = query_windows(binding.rendered_content, question + "\n" + claims, per_source)
+        content = query_windows(
+            binding.rendered_content,
+            question + "\n" + claims,
+            per_source,
+            anchor=graph_quote(binding.evidence),
+        )
         if not content.strip():
             raise ValueError("critic cited source has no readable text")
         packed.append(header + content)

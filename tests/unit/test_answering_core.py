@@ -721,3 +721,67 @@ def test_decision_table_and_conservative_answer_are_bounded() -> None:
     )
     assert unanswered.answer == "现有证据不足，暂时无法确认结论。"
     assert unanswered.citations == []
+
+
+async def test_default_critic_capacity_preserves_five_cited_sources() -> None:
+    from pathlib import Path
+
+    from kg_crag.answering.config import CriticConfig
+    from kg_crag.answering.context import BoundEvidence
+
+    candidate, _, original, facets, _ = _candidate()
+    bindings, claims, citations = [], [], []
+    for i in range(1, 6):
+        quote = f"Verified mechanism {i} is implemented by the agents."
+        text = "Generic introductory context. " * 100 + quote + " Later context." * 100
+        item = original[0].evidence.model_copy(
+            update={
+                "evidence_id": f"ev-{i}",
+                "source_id": f"c{i}",
+                "source_type": EvidenceSourceType.GRAPH,
+                "content": text,
+                "metadata": {"support_quote": quote, "graph_operation": "group"},
+            }
+        )
+        bindings.append(BoundEvidence(f"E{i}", item, original[0].facet_ids, text))
+        claims.append(
+            candidate.claims[0].model_copy(
+                update={
+                    "claim_id": f"claim-{i:016x}",
+                    "citation_ids": [f"E{i}"],
+                    "text": "角色通过明确的机制组织协作并传递信息。" * 20,
+                }
+            )
+        )
+        citations.append(
+            candidate.citations[0].model_copy(
+                update={"citation_id": f"E{i}", "evidence_id": item.evidence_id}
+            )
+        )
+    candidate = candidate.model_copy(update={"claims": claims, "citations": citations})
+    provider = MockLLMProvider('{"findings":[]}')
+    critic = SemanticCritic(
+        provider,
+        load_structured_prompt(
+            Path("prompts/answer-critic-v7.txt"),
+            placeholders={"question", "claims", "evidence_context", "facets", "conflicts"},
+        ),
+        max_prompt_chars=CriticConfig().max_context_chars,
+        max_response_chars=2000,
+    )
+    args = dict(
+        question="How are agents organized?",
+        candidate=candidate,
+        evidence_context="",
+        facets=facets[0].description,
+        conflicts="none",
+        evidence_bindings=bindings,
+    )
+    assert await critic.evaluate(**args) == []
+    prompt = str(provider.calls[0]["prompt"])
+    assert len(prompt) <= CriticConfig().max_context_chars
+    assert all(f"Verified mechanism {i}" in prompt for i in range(1, 6))
+    critic.max_prompt_chars = 4000
+    with pytest.raises(ValueError):
+        await critic.evaluate(**args)
+    assert len(provider.calls) == 1

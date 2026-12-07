@@ -22,6 +22,7 @@ from kg_crag.models.research import SemanticAssessmentConfig
 from kg_crag.providers import LLMGeneration, LLMProvider, UsageAwareLLMProvider
 from kg_crag.providers.structured import json_body
 from kg_crag.retrieval.context_windows import query_windows, source_quote
+from kg_crag.retrieval.selection import graph_quote, ordered_sources
 
 
 class SemanticSupport(StrictModel):
@@ -79,7 +80,7 @@ class SemanticEvidenceAssessor:
         base = build_coverage_matrix(
             facets,
             evidence,
-            rule_version="semantic-support-v5",
+            rule_version="semantic-support-v6",
             verifier=ExternalVerifier() if external else verifier,
         )
         valid_ids = {
@@ -91,7 +92,7 @@ class SemanticEvidenceAssessor:
                 CoverageStatus.EXTERNAL_EXCLUDED,
             }
         }
-        sources = [item for item in evidence if item.evidence_id in valid_ids][
+        sources = ordered_sources([item for item in evidence if item.evidence_id in valid_ids])[
             : self.config.max_sources
         ]
         payload: dict[str, Any] = {
@@ -106,7 +107,9 @@ class SemanticEvidenceAssessor:
                     "title": e.metadata.get("title"),
                     "url": str(e.location.url) if e.location.url else None,
                     "external": e.external,
-                    "text": query_windows(e.content, question, self.config.source_window_chars),
+                    "text": query_windows(
+                        e.content, question, self.config.source_window_chars, anchor=graph_quote(e)
+                    ),
                 }
                 for e in sources
             ],
@@ -219,7 +222,7 @@ class SemanticEvidenceAssessor:
         matrix = CoverageMatrix(
             matrix_id="matrix-"
             + stable_digest([entry.model_dump(mode="json") for entry in entries])[:16],
-            rule_version="semantic-support-v5",
+            rule_version="semantic-support-v6",
             facet_ids=base.facet_ids,
             evidence_ids=base.evidence_ids,
             entries=entries,

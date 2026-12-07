@@ -686,9 +686,8 @@ async def _complete_decision(
     state = await check_answer_node(
         state,
         deps,
-        # 若首轮 Critic 已消费唯一语义检查预算，Web 后只执行确定性检查；
-        # 初始内部不足直接走 Web 时，仍把 Critic 留给最终外部回答。
-        use_critic=(action is ReflectionAction.WEB_SEARCH and state.budget.used.critic_calls == 0),
+        # 首稿未通过确定性检查时尚未使用 Critic，修正后的候选仍需首次语义核查。
+        use_critic=state.budget.used.critic_calls == 0,
     )
     sequence = _checkpoint(checkpoint_store, state, sequence)
     if _can_rewrite_remediation_answer(state):
@@ -720,9 +719,7 @@ async def _complete_decision(
             state = await check_answer_node(
                 state,
                 deps,
-                use_critic=(
-                    action is ReflectionAction.WEB_SEARCH and state.budget.used.critic_calls == 0
-                ),
+                use_critic=state.budget.used.critic_calls == 0,
             )
             sequence = _checkpoint(checkpoint_store, state, sequence)
     state = decide_answer_node(
@@ -843,9 +840,7 @@ async def run_grounded_answer_workflow(
             }
             and state.candidate is not None
         ):
-            use_critic = bool(
-                state.decision is None or state.decision.action is ReflectionAction.WEB_SEARCH
-            )
+            use_critic = state.budget.used.critic_calls == 0
             state = _update(state, stage=AnswerWorkflowStage.CHECK)
             sequence = _checkpoint(checkpoint_store, state, sequence)
             state = await check_answer_node(state, deps, use_critic=use_critic)

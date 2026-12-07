@@ -54,7 +54,7 @@ class AnswerGenerationConfig(StrictModel):
 
 class CriticConfig(StrictModel):
     enabled: bool = True
-    max_context_chars: int = Field(default=4000, ge=500, le=12_000)
+    max_context_chars: int = Field(default=12_000, ge=500, le=12_000)
     max_response_chars: int = Field(default=2000, ge=500, le=6000)
 
 

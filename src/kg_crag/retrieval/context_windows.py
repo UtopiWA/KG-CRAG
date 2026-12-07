@@ -25,9 +25,15 @@ def source_quote(text: str, quote: str) -> str | None:
     return text[positions[offset] : positions[offset + len(needle) - 1] + 1]
 
 
-def query_windows(text: str, question: str, limit: int) -> str:
+def query_windows(text: str, question: str, limit: int, *, anchor: str | None = None) -> str:
     if len(text) <= limit:
         return text
+    if anchor:
+        matched = source_quote(text, anchor)
+        if matched and len(matched) <= limit:
+            offset = text.index(matched)
+            start = max(0, min(offset - (limit - len(matched)) // 2, len(text) - limit))
+            return text[start : start + limit]
     terms = set(re.findall(r"[a-zA-Z][a-zA-Z0-9_-]{2,}|[\u4e00-\u9fff]{2,6}", question.casefold()))
     spans = [
         match.span()

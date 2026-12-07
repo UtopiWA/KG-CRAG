@@ -24,7 +24,7 @@ def route_after_execute(state: AgentState) -> Literal["reassess", "finalize"]:
     validated = correction_state_from_agent(state)
     if not validated.action_history:
         return "finalize"
-    if validated.action_history[-1].status is ActionStatus.FAILED:
+    if validated.action_history[-1].status in {ActionStatus.FAILED, ActionStatus.EMPTY}:
         return "finalize"
     return "reassess"
 

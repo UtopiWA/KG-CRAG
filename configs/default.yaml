@@ -43,7 +43,7 @@ corrective_workflow:
     source_window_chars: 3000
     timeout_seconds: 25
     max_output_tokens: 2400
-    prompt_path: prompts/semantic-support-v5.txt
+    prompt_path: prompts/semantic-support-v6.txt
   queries:
     enabled: true
     prompt_path: prompts/retrieval-query-v7.txt
@@ -114,7 +114,7 @@ grounded_answer:
     max_claims: 30
   critic:
     enabled: true
-    max_context_chars: 4000
+    max_context_chars: 12000
     max_response_chars: 2000
   web:
     enabled: false

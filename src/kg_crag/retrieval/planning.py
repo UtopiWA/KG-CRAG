@@ -263,6 +263,25 @@ class QueryPlanner:
                     )
                 ],
             )
+            if previous and len(queries.tasks) == 1:
+                task = queries.tasks[0]
+                queries = queries.model_copy(
+                    update={
+                        "tasks": [
+                            RetrievalTask.model_validate(
+                                {
+                                    **task.model_dump(),
+                                    **{
+                                        channel: getattr(queries, channel)
+                                        if normalized_query(getattr(task, channel)) in used
+                                        else getattr(task, channel)
+                                        for channel in ("dense", "sparse")
+                                    },
+                                }
+                            )
+                        ]
+                    }
+                )
         except Exception:
             # 结构无效也可能已有可信 usage，不把最坏预留冒充实际开销。
             if input_tokens is not None and output_tokens is not None:
