@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 import uuid
 from dataclasses import dataclass
@@ -11,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from kg_crag.errors import KGCRAGError
+from kg_crag.file_io import atomic_write_bytes
 from kg_crag.indexing.processed import ProcessedPaper
 from kg_crag.ingestion.storage import stable_json_bytes
 from kg_crag.models import (
@@ -109,19 +109,13 @@ class SparseIndexPipeline:
         results: list[SparseIndexItemResult] = []
         for paper, item_plan in zip(papers, plan.items, strict=True):
             item_started = time.perf_counter()
-            if item_plan.status is IndexItemStatus.SKIPPED:
-                results.append(
-                    item_plan.model_copy(
-                        update={"latency_ms": (time.perf_counter() - item_started) * 1000}
-                    )
-                )
-                completed.add(paper.paper_id)
-                self._write_checkpoint(checkpoint_path, completed)
-                continue
+            operation = "paper_sync"
             try:
-                synced = await self.store.sync_paper(paper.paper_id, list(paper.chunks))
-                results.append(
-                    SparseIndexItemResult(
+                if item_plan.status is IndexItemStatus.SKIPPED:
+                    result = item_plan.model_copy()
+                else:
+                    synced = await self.store.sync_paper(paper.paper_id, list(paper.chunks))
+                    result = SparseIndexItemResult(
                         paper_id=paper.paper_id,
                         status=IndexItemStatus.SUCCEEDED,
                         chunk_count=len(paper.chunks),
@@ -131,9 +125,15 @@ class SparseIndexPipeline:
                         deleted=synced.deleted,
                         latency_ms=(time.perf_counter() - item_started) * 1000,
                     )
+                operation = "checkpoint_write"
+                proposed = completed | {paper.paper_id}
+                self._write_checkpoint(checkpoint_path, proposed)
+                completed = proposed
+                results.append(
+                    result.model_copy(
+                        update={"latency_ms": (time.perf_counter() - item_started) * 1000}
+                    )
                 )
-                completed.add(paper.paper_id)
-                self._write_checkpoint(checkpoint_path, completed)
             except Exception as error:
                 results.append(
                     SparseIndexItemResult(
@@ -141,7 +141,7 @@ class SparseIndexPipeline:
                         status=IndexItemStatus.FAILED,
                         chunk_count=len(paper.chunks),
                         latency_ms=(time.perf_counter() - item_started) * 1000,
-                        error=self._safe_error(error),
+                        error=self._safe_error(error, operation=operation),
                     )
                 )
 
@@ -230,23 +230,20 @@ class SparseIndexPipeline:
 
     @staticmethod
     def _write_bytes(destination: Path, data: bytes) -> None:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        temporary = destination.with_suffix(f"{destination.suffix}.tmp")
-        try:
-            temporary.write_bytes(data)
-            if temporary.read_bytes() != data:
-                raise OSError("sparse output staging verification failed")
-            os.replace(temporary, destination)
-        finally:
-            temporary.unlink(missing_ok=True)
+        atomic_write_bytes(destination, data)
 
     @staticmethod
-    def _safe_error(error: Exception) -> ErrorDetail:
+    def _safe_error(error: Exception, *, operation: str = "paper_sync") -> ErrorDetail:
         if isinstance(error, KGCRAGError):
             return error.detail
         return ErrorDetail(
             code=ErrorCode.INTERNAL,
             message="paper sparse indexing failed",
-            retryable=False,
-            context={"error_type": type(error).__name__},
+            retryable=isinstance(error, PermissionError),
+            context={
+                "error_type": type(error).__name__,
+                "operation": operation,
+                "errno": getattr(error, "errno", None),
+                "winerror": getattr(error, "winerror", None),
+            },
         )

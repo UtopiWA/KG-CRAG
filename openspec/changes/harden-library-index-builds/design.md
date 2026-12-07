@@ -1,0 +1,9 @@
+Qdrant异常只展开已知SDK ResponseHandlingException.source，识别真实httpx网络/超时/远端协议错误及429/5xx。幂等的存在查询、scroll、retrieve、query_points、固定ID upsert和delete允许有限指数退避，默认总3次；建集合/重建删除不盲目重放。Settings提供有界次数/间隔，runtime装配；错误只保留安全操作、类型、状态码，不复制响应或URL。身份和payload不合法仍不可重试，CancelledError立即传播。
+
+共享file_io.atomic_write_bytes在目标同目录生成独占唯一临时文件，写完验证后原子替换。仅PermissionError允许默认3次短退避，保留旧目标，失败清理本次临时文件；参数严格有界。arxiv.atomic_write保留原入口转调，Dense/Sparse清单与Sparse Store manifest复用，避免固定.tmp/.part碰撞。失败不删除运行索引、PDF或模型缓存。不能把事务/建集合盲目整段重放。
+
+Sparse每篇把同步和检查点写入置于同一结果分支，检查点成功后才追加成功/跳过；失败追加唯一失败项。跳过篇的检查点写入同样隔离，完成集合只在写入成功后前进。诊断区分checkpoint_write与paper_sync，保留PermissionError类型/errno/winerror，单篇失败后继续，重跑按SQLite实际状态恢复。
+
+LibraryService用本地RLock序列化任务写入，合并进度最大值、候选和停止请求，迟到的非终态写不能覆盖终态。失败分支沿用最新记录，通过KGCRAGError保留索引层安全错误，用户看到明确Qdrant/文件写入提示；日志仅记build/stage/异常类型，不打印原始异常字符串。保持既有公共模型和候选发布门禁，不引入UI技术细节。
+
+旧日志只保留status=null，不能断言当时具体网络/系统进程；现已确认分类与重试缺陷。验证用本地故障注入与实际服务只读健康检查，真实索引写入另在现有互斥下有界执行，不能启动第二个不受保护的维护进程。

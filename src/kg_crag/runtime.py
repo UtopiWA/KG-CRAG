@@ -52,6 +52,8 @@ def build_vector_store(config: DenseRAGConfig, settings: Settings) -> QdrantVect
         api_key=settings.qdrant_api_key,
         allowed_filters=set(config.collection.allowed_filters),
         default_segment_number=config.collection.default_segment_number,
+        max_attempts=settings.qdrant_max_attempts,
+        retry_delay_seconds=settings.qdrant_retry_delay_seconds,
     )
 
 

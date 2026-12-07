@@ -77,6 +77,8 @@ class Settings(BaseSettings):
     application_memory_hard_limit_mb: int = Field(default=12_288, ge=1024, le=12_288)
     qdrant_url: str = Field(default="http://localhost:6333", min_length=1)
     qdrant_api_key: str | None = None
+    qdrant_max_attempts: int = Field(default=3, ge=1, le=5)
+    qdrant_retry_delay_seconds: float = Field(default=0.2, ge=0, le=2)
     neo4j_uri: str = Field(default="bolt://localhost:7687", min_length=1)
     neo4j_user: str = Field(default="neo4j", min_length=1)
     neo4j_password: str = ""

@@ -16,7 +16,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import Lock
+from threading import Lock, RLock
 
 import pymupdf
 from pydantic import Field
@@ -28,6 +28,7 @@ from kg_crag.application.live import build_live_query_service
 from kg_crag.application.search import search_terms, search_text
 from kg_crag.application.services import ApplicationServiceError, DefaultApplicationService
 from kg_crag.errors import KGCRAGError
+from kg_crag.file_io import read_bytes
 from kg_crag.ingestion.arxiv import atomic_write
 from kg_crag.ingestion.config import load_ingestion_config
 from kg_crag.ingestion.metadata import canonical_paper_id, normalize_text
@@ -105,6 +106,7 @@ class LibraryService:
         self._catalog_generation = 0
         self._queue_documents: dict[str, LibraryDocument] = {}
         self._deleted_lock = Lock()
+        self._job_lock = RLock()
         self._raw_path_cache: tuple[tuple[str, int, int], Path] | None = None
         self._cleanup_task: asyncio.Task[None] | None = None
         self._cleanup_wakeup = asyncio.Event()
@@ -316,14 +318,29 @@ class LibraryService:
 
     def _jobs(self) -> list[LibraryBuild]:
         jobs = [
-            LibraryBuild.model_validate_json(path.read_bytes())
+            LibraryBuild.model_validate_json(read_bytes(path))
             for path in (self.root / "jobs").glob("*.json")
         ]
         return sorted(jobs, key=lambda job: job.created_at, reverse=True)
 
     def _write_job(self, job: LibraryBuild) -> None:
-        atomic_write(self.root / "jobs" / f"{job.build_id}.json", stable_json_bytes(job))
-        self._invalidate_catalog()
+        path = self.root / "jobs" / f"{job.build_id}.json"
+        with self._job_lock:
+            previous = (
+                LibraryBuild.model_validate_json(read_bytes(path)) if path.is_file() else None
+            )
+            if previous:
+                if previous.stage in _TERMINAL and job.stage not in _TERMINAL:
+                    return
+                job = job.model_copy(
+                    update={
+                        "progress_percent": max(previous.progress_percent, job.progress_percent),
+                        "candidate_snapshot": job.candidate_snapshot or previous.candidate_snapshot,
+                        "stop_requested": previous.stop_requested or job.stop_requested,
+                    }
+                )
+            atomic_write(path, stable_json_bytes(job))
+            self._invalidate_catalog()
 
     def _overview(self) -> LibraryOverview:
         active = None
@@ -626,7 +643,7 @@ class LibraryService:
         path = self.root / "jobs" / f"{build_id}.json"
         if not path.is_file():
             raise _error(ApplicationErrorCode.NOT_FOUND, "构建任务不存在。", 404)
-        return LibraryBuild.model_validate_json(path.read_bytes())
+        return LibraryBuild.model_validate_json(read_bytes(path))
 
     async def create_build(self, paper_id: str, *, auto_activate: bool = False) -> LibraryBuild:
         if not self.settings.enable_live_query:
@@ -1079,6 +1096,20 @@ class LibraryService:
                 message = "构建已达到时间上限。"
             elif isinstance(exc, ApplicationServiceError):
                 message = exc.message
+            elif isinstance(exc, PermissionError):
+                message = "索引状态文件写入失败，文件可能被占用，请重试。"
+            elif isinstance(exc, KGCRAGError):
+                if exc.detail.context.get("operation") == "checkpoint_write":
+                    message = "索引检查点写入失败，文件可能被占用，请重试。"
+                elif exc.detail.retryable and stage == "dense":
+                    message = "向量服务请求暂时失败，自动重试后仍未恢复，请重试。"
+            _LOGGER.warning(
+                "Library build failed build=%s stage=%s error_type=%s source_type=%s",
+                job.build_id,
+                stage,
+                type(exc).__name__,
+                type(exc.__cause__).__name__ if exc.__cause__ else "none",
+            )
             self._write_job(
                 job.model_copy(
                     update={

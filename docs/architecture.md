@@ -84,3 +84,6 @@ construction/options通过KnowledgeStore.covered_papers判断当前有效发布�
 
 
 cost_history.py只读现有完成记录，以兼容任务的实际/原始估价比率中位数修正新预估，construction_plan保留baseline与系数避免复利，原保守准入不打折。GraphConstruction只在plan读取历史，保存后不重估；构建接口配置仅保存来源指纹，旧v2估价兼容默认基线参数。
+
+
+[索引故障恢复](index_build_reliability.md)：file_io.py为原稿元数据、索引清单/检查点及任务提供唯一暂存、原子替换与短暂文件占用恢复。QdrantVectorStore解包SDK网络错误，仅对幂等调用有限重试；SparseIndexPipeline把同步和检查点归入单一逐篇结果。LibraryService合并任务进度/候选/停止并保护终态，LibraryIndexer保留索引层安全诊断，不让失败候选替换活动索引。

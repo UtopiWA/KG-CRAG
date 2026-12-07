@@ -15,6 +15,7 @@ from kg_crag.application.live import (
     _select_sparse_identity,
     indexed_paper_versions,
 )
+from kg_crag.errors import KGCRAGError
 from kg_crag.indexing.pipeline import DenseIndexPipeline
 from kg_crag.indexing.processed import ProcessedPaper, discover_processed
 from kg_crag.indexing.sparse import SparseIndexPipeline
@@ -266,12 +267,18 @@ class LibraryIndexer:
                     ),
                 )
                 if any(item.status.value == "failed" for item in dense_run.items):
+                    failure = next((item.error for item in dense_run.items if item.error), None)
+                    if failure:
+                        raise KGCRAGError(failure)
                     raise ValueError("dense candidate contains failed papers")
                 stage("sparse")
                 sparse_run = await SparseIndexPipeline(
                     config, sparse, workspace_root=self.workspace
                 ).run(papers, dry_run=False)
                 if any(item.status.value == "failed" for item in sparse_run.items):
+                    failure = next((item.error for item in sparse_run.items if item.error), None)
+                    if failure:
+                        raise KGCRAGError(failure)
                     raise ValueError("sparse candidate contains failed papers")
                 stage("validating")
                 if dense_run.corpus_snapshot_hash != sparse_run.corpus_snapshot_hash:

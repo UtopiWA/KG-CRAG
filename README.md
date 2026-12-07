@@ -34,6 +34,7 @@ python -m venv .venv
 | 主题 | 文档 |
 |---|---|
 | 本地与 Compose 运行、PDF 文献库 | [工作台手册](docs/application.md) |
+| 索引构建失败与恢复 | [有限重试、原子写与任务状态](docs/index_build_reliability.md) |
 | 索引保留、Docker 与开发缓存 | [存储生命周期](docs/storage_lifecycle.md) |
 | 模块、数据与依赖 | [架构索引](docs/architecture.md) · [数据契约](docs/data_schema.md) · [依赖说明](docs/dependencies.md) |
 | 论文获取、解析和切分 | [语料获取](data/raw/README.md) · [摄取手册](docs/ingestion.md) |

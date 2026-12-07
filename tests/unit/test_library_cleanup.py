@@ -23,7 +23,7 @@ from kg_crag.application.library_index import LibrarySnapshot
 from kg_crag.application.services import build_default_application_service
 from kg_crag.ingestion.storage import stable_json_bytes
 from kg_crag.models import ApplicationMode, QueryRequest
-from kg_crag.models.library import LibraryBuild
+from kg_crag.models.library import BuildStage, LibraryBuild
 from kg_crag.retrieval.config import load_dense_rag_config
 from kg_crag.settings import Settings
 from kg_crag.vector_store import QdrantVectorStore, collection_identity
@@ -185,8 +185,9 @@ async def test_segment_target_does_not_change_identity(tmp_path: Path) -> None:
         assert create.call_args.kwargs["optimizers_config"].default_segment_number == 2
 
 
+@pytest.mark.parametrize("stage", ["ready", "dense", "failed"])
 async def test_maintenance_candidates_and_running_jobs_are_protected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: BuildStage
 ) -> None:
     shutil.copytree(ROOT / "configs", tmp_path / "configs")
     settings = Settings(_env_file=None)
@@ -200,7 +201,7 @@ async def test_maintenance_candidates_and_running_jobs_are_protected(
         job = LibraryBuild(
             build_id="c" * 32,
             paper_id="demo",
-            stage="ready",
+            stage=stage,
             created_at=datetime.now(UTC),
             configuration_hash=service.indexer.configuration_hash(),
             base_snapshot=current.snapshot_id,
@@ -210,14 +211,16 @@ async def test_maintenance_candidates_and_running_jobs_are_protected(
         proxy = AsyncMock(wraps=client)
         proxy.close = AsyncMock()
         monkeypatch.setattr("kg_crag.application.library.AsyncQdrantClient", lambda **_: proxy)
-        assert not (await service.cleanup_snapshots(apply=True)).candidates
-        service._write_job(job.model_copy(update={"stage": "dense"}))
-        assert (await service.cleanup_snapshots(apply=True)).deferred
-        service._write_job(job.model_copy(update={"stage": "failed"}))
-        proxy.delete_collection.return_value = False
-        failed = await service.cleanup_snapshots(apply=True)
-        assert failed.errors and not failed.removed
-        assert (service.root / "snapshots" / f"{candidate.snapshot_id}.json").exists()
+        # 各状态独立构造，不能经生产入口将已完成任务复活为运行中。
+        if stage == "ready":
+            assert not (await service.cleanup_snapshots(apply=True)).candidates
+        elif stage == "dense":
+            assert (await service.cleanup_snapshots(apply=True)).deferred
+        else:
+            proxy.delete_collection.return_value = False
+            failed = await service.cleanup_snapshots(apply=True)
+            assert failed.errors and not failed.removed
+            assert (service.root / "snapshots" / f"{candidate.snapshot_id}.json").exists()
 
 
 async def test_active_query_barrier_is_released_on_cancellation() -> None:

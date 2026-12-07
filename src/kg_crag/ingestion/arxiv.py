@@ -17,6 +17,8 @@ from http.client import HTTPResponse
 from pathlib import Path
 from typing import Any, cast
 
+from kg_crag.file_io import atomic_write_bytes
+
 ARXIV_API_BASE = "https://export.arxiv.org/api/query"
 ARXIV_PDF_BASE = "https://arxiv.org/pdf"
 ATOM = {"atom": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
@@ -298,10 +300,7 @@ class ArxivHttpClient:
 def atomic_write(path: Path, data: bytes) -> None:
     """先把完整内容写入同目录临时文件，再替换目标文件。"""
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".part")
-    temporary.write_bytes(data)
-    temporary.replace(path)
+    atomic_write_bytes(path, data)
 
 
 def write_json(path: Path, payload: object) -> None:

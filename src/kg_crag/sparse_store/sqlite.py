@@ -13,6 +13,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from kg_crag.errors import KGCRAGError
+from kg_crag.file_io import atomic_write_bytes
 from kg_crag.models import (
     Chunk,
     ErrorCode,
@@ -406,16 +407,10 @@ def _identity_json(identity: SparseIndexIdentity) -> str:
 
 
 def _write_manifest_atomically(path: Path, identity: SparseIndexIdentity) -> None:
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     payload = {"schema_version": "v1", "identity": identity.model_dump(mode="json")}
-    try:
-        temporary.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomic_write_bytes(
+        path, (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
+    )
 
 
 def _read_manifest(path: Path) -> SparseIndexIdentity:

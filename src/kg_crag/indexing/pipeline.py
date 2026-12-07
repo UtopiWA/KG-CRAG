@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 import uuid
 from collections.abc import Callable
@@ -11,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from kg_crag.errors import KGCRAGError
+from kg_crag.file_io import atomic_write_bytes
 from kg_crag.indexing.processed import ProcessedPaper
 from kg_crag.ingestion.storage import stable_json_bytes
 from kg_crag.models import (
@@ -221,15 +221,7 @@ class DenseIndexPipeline:
         if not destination.is_relative_to(self.workspace_root):
             raise ValueError("index manifest destination escapes the workspace")
         destination.parent.mkdir(parents=True, exist_ok=False)
-        temporary = destination.with_suffix(".json.tmp")
-        try:
-            data = stable_json_bytes(manifest)
-            temporary.write_bytes(data)
-            if temporary.read_bytes() != data:
-                raise OSError("index manifest staging verification failed")
-            os.replace(temporary, destination)
-        finally:
-            temporary.unlink(missing_ok=True)
+        atomic_write_bytes(destination, stable_json_bytes(manifest))
 
     @staticmethod
     def _safe_error(error: Exception) -> ErrorDetail:
