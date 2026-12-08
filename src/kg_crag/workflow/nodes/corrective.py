@@ -404,6 +404,7 @@ async def execute_node(state: AgentState, deps: WorkflowDependencies) -> AgentSt
                 "sparse_query": queries.tasks[0].sparse if queries.tasks else queries.sparse,
                 "graph_entities": queries.graph_entities,
                 "graph_relations": queries.graph_relations,
+                "graph_path": queries.graph_path,
                 "graph_operation": queries.graph_operation,
                 "graph_direction": queries.graph_direction,
                 "subqueries": list(dict.fromkeys(t.dense for t in queries.tasks))[

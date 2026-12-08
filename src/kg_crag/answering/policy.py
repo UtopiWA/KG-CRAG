@@ -96,6 +96,15 @@ def decide_reflection(
         # 避免把一次格式正确但语义拒答的输出误当成检索缺失。
         action, reason = ReflectionAction.REGENERATE, "abstention_must_be_rewritten"
         estimate = AnswerBudgetUsage(reflection_rounds=1)
+    elif (
+        internal_stop is StopReason.SUFFICIENT
+        and candidate is not None
+        and evaluation is not None
+        and any(item.code is AnswerCheckCode.INCOMPLETE for item in evaluation.findings)
+        and not any(item.code in _SEMANTIC_EVIDENCE_GAPS for item in evaluation.findings)
+    ):
+        action, reason = ReflectionAction.REGENERATE, "incomplete_answer_must_be_rewritten"
+        estimate = AnswerBudgetUsage(reflection_rounds=1)
     elif missing_facet_ids and internal_can_retrieve:
         action, reason = ReflectionAction.RERETRIEVE, "required_facet_missing"
         estimate = AnswerBudgetUsage(reflection_rounds=1)

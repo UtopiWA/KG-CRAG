@@ -8,11 +8,11 @@ from pydantic import Field, ValidationError
 
 from kg_crag.answering.context import BoundEvidence
 from kg_crag.answering.prompt import StructuredPrompt
-from kg_crag.models import AnswerFinding, GroundedAnswerCandidate
+from kg_crag.models import AnswerFinding, Evidence, GroundedAnswerCandidate
 from kg_crag.models.domain import StrictModel
 from kg_crag.providers import LLMProvider
 from kg_crag.retrieval.context_windows import query_windows
-from kg_crag.retrieval.selection import graph_quote, graph_relation
+from kg_crag.retrieval.selection import graph_quote, graph_relation, graph_set_context
 
 
 def _source_context(
@@ -24,11 +24,24 @@ def _source_context(
     """均分引用来源的正文额度，不能让前一来源挤掉后续引用。"""
 
     by_id = {binding.citation_id: binding for binding in bindings}
+    selected: list[BoundEvidence] = []
     blocks: list[tuple[str, BoundEvidence]] = []
     for citation in candidate.citations:
         binding = by_id.get(citation.citation_id)
         if binding is None or binding.evidence.evidence_id != citation.evidence_id:
             raise ValueError("critic is missing a cited source binding")
+        selected.append(binding)
+    facets = {facet for claim in candidate.claims for facet in claim.facet_ids}
+    selected_ids = {binding.citation_id for binding in selected}
+    selected.extend(
+        binding
+        for binding in bindings
+        if binding.citation_id not in selected_ids
+        and facets.intersection(binding.facet_ids)
+        and binding.evidence.metadata.get("graph_operation") in {"intersection", "union", "group"}
+        and graph_relation(binding.evidence)
+    )
+    for binding in selected:
         item = binding.evidence
         title = json.dumps(str(item.metadata.get("title", ""))[:300], ensure_ascii=False)
         source = str(item.location.url) if item.external else item.paper_id or item.source_id
@@ -41,11 +54,18 @@ def _source_context(
         blocks.append((header, binding))
     if not blocks:
         return ""
-    free = limit - sum(len(header) for header, _ in blocks) - 2 * (len(blocks) - 1)
+    summary = graph_set_context(
+        [
+            (b.citation_id, b.evidence.model_copy(update={"content": b.rendered_content}))
+            for b in selected
+        ]
+    )
+    free = limit - len(summary) - sum(len(header) for header, _ in blocks) - 2 * (len(blocks) - 1)
     per_source = free // len(blocks)
     if per_source < 120:
         raise ValueError("critic capacity cannot fit all cited sources")
     packed: list[str] = []
+    visible: list[tuple[str, Evidence]] = []
     for header, binding in blocks:
         claims = "\n".join(
             claim.text for claim in candidate.claims if binding.citation_id in claim.citation_ids
@@ -59,7 +79,10 @@ def _source_context(
         if not content.strip():
             raise ValueError("critic cited source has no readable text")
         packed.append(header + content)
-    return "\n\n".join(packed)
+        visible.append(
+            (binding.citation_id, binding.evidence.model_copy(update={"content": content}))
+        )
+    return graph_set_context(visible) + "\n\n".join(packed)
 
 
 class _CriticPayload(StrictModel):
@@ -135,6 +158,8 @@ class SemanticCritic:
             raise ValueError("critic response is not valid structured output") from error
         claim_ids = {item.claim_id for item in candidate.claims}
         citation_ids = {item.citation_id for item in candidate.citations}
+        if evidence_bindings is not None:
+            citation_ids.update(binding.citation_id for binding in evidence_bindings)
         facet_ids = {value for item in candidate.claims for value in item.facet_ids}
         for finding in payload.findings:
             if set(finding.claim_ids) - claim_ids:

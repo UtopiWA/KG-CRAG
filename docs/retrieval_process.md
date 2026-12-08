@@ -8,7 +8,7 @@
 
 ## 提示词与程序分别负责什么
 
-- 渠道规划：`prompts/retrieval-query-v7.txt`，由 `retrieval/planning.py` 的 QueryPlanner 使用。Dense 是中性语义问句，Sparse 是实体与属性关键词，Web 是短搜索词；保留对象、否定和条件，初检不预填角色扮演、SOP、模型名单或实验结论。
+- 渠道规划：`prompts/retrieval-query-v8.txt`，由 `retrieval/planning.py` 的 QueryPlanner 使用。Dense 是中性语义问句，Sparse 是实体与属性关键词，Web 是短搜索词；保留对象、否定和条件，初检不预填角色扮演、SOP、模型名单或实验结论。
 - 要点分解：`prompts/facet-requirements-v4.txt`。`correction/requirements.py` 的 LLMRequirementProvider 要求 question_spans 逐字存在于原问，再由程序重建 description；模型自由生成的描述不会直接显示。非法锚点整批回退原问。中性翻译仍由提示词约束。
 - 补查依据：目标 facet、带 ID 的不足原因、已用查询及最多六段各 300 字符的原文窗口；窗口按问题相关性抽取。Web 与回答补救入口也传递这些反馈及最终核查代码，不额外调用审查模型。
 

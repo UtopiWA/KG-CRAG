@@ -785,3 +785,37 @@ async def test_default_critic_capacity_preserves_five_cited_sources() -> None:
     with pytest.raises(ValueError):
         await critic.evaluate(**args)
     assert len(provider.calls) == 1
+
+
+def test_known_evidence_omission_rewrites_before_requesting_more_evidence() -> None:
+    candidate, *_ = _candidate()
+    from kg_crag.models import AnswerEvaluation
+
+    evaluation = AnswerEvaluation(
+        acceptable=False,
+        complete=False,
+        faithful=True,
+        citations_supported=True,
+        conflicts_handled=True,
+        attribution_correct=True,
+        required_facets_covered=False,
+        findings=[
+            AnswerFinding(
+                code=AnswerCheckCode.INCOMPLETE,
+                severity=FindingSeverity.ERROR,
+                reason="known member omitted",
+                facet_ids=candidate.claims[0].facet_ids,
+            )
+        ],
+    )
+    decision = decide_reflection(
+        internal_stop=StopReason.SUFFICIENT,
+        evaluation=evaluation,
+        candidate=candidate,
+        missing_facet_ids=candidate.claims[0].facet_ids,
+        web_allowed=False,
+        web_ready=False,
+        internal_can_retrieve=True,
+        remediation_used=False,
+    )
+    assert decision.action is ReflectionAction.REGENERATE

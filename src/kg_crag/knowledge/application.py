@@ -374,9 +374,13 @@ class KnowledgeApplication:
             records = db.execute(
                 "SELECT id,version,title,profile FROM papers ORDER BY title"
             ).fetchall()
+            from kg_crag.knowledge.identity import identity_view
+
             counts = Counter(
                 c.paper_id
-                for c in store.claims({row["id"]: row["version"] for row in records}, limit=20000)
+                for c in identity_view(
+                    store, store.claims({row["id"]: row["version"] for row in records}, limit=20000)
+                ).facts
             )
             for row in records:
                 active = versions.get(row["id"]) == row["version"]
@@ -402,7 +406,10 @@ class KnowledgeApplication:
                 "SELECT id,manifest FROM campaigns ORDER BY created DESC LIMIT 5"
             ):
                 manifest = json.loads(row["manifest"])
-                if manifest.get("kind", "").startswith("user-graph-"):
+                if (
+                    manifest.get("kind", "").startswith("user-graph-")
+                    or manifest.get("kind") == "entity-quality-v1"
+                ):
                     continue
                 status = store.status(row["id"])
                 # 仅计算当前冻结计划的窗口，不把试点修订前的废弃工作算进进度。
@@ -443,10 +450,10 @@ class KnowledgeApplication:
                 campaigns.append(status)
         return {
             "revision": stable_id(
-                "graph-view", "contextual-statements-v1", store.revision(), versions
+                "graph-view", "research-identities-v1", store.revision(), versions
             ),
             "indexed_papers": len(versions),
-            "covered_papers": sum(p["active"] for p in papers),
+            "covered_papers": sum(p["active"] and p["claims"] > 0 for p in papers),
             "claims": total_claims,
             "windows": total_windows,
             "papers": papers,
@@ -465,15 +472,11 @@ class KnowledgeApplication:
     ) -> dict[str, Any]:
         store = self.store()
         facts = store.claims(self.versions(), limit=20000)
-        with store.connect() as db:
-            aliases = {r[0]: r[1] for r in db.execute("SELECT source,target FROM merges")}
+        from kg_crag.knowledge.identity import identity_view
 
-        def canonical(identifier: str) -> str:
-            seen = set()
-            while identifier in aliases and identifier not in seen:
-                seen.add(identifier)
-                identifier = aliases[identifier]
-            return identifier
+        view = identity_view(store, facts)
+        facts = view.facts
+        canonical = view.canonical
 
         selected = []
         needle = normalized(query)

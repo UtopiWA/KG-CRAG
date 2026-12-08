@@ -33,6 +33,16 @@ def validate_auxiliary_response(
     *,
     review_flags: tuple[str, ...] = ("supported",),
 ) -> None:
+    if phase == "identity":
+        rows = data.get("decisions")
+        if not isinstance(rows, list) or not any(
+            isinstance(row, dict)
+            and isinstance(row.get("id"), str)
+            and isinstance(row.get("identifiable"), bool)
+            for row in rows
+        ):
+            raise ValueError("invalid entity quality response")
+        return
     if phase == "profile":
         if not isinstance(data.get("overview"), str) or not isinstance(data.get("claim_ids"), list):
             raise ValueError("invalid paper profile")
@@ -151,6 +161,7 @@ class GraphCampaign:
             "research-graph-review-v2.txt",
             "research-graph-review-v3.txt",
             "research-graph-review-v4.txt",
+            "research-graph-review-v5.txt",
         }:
             flags = ("supported", "identifiable", "types_correct", "direction_correct")
         validate_auxiliary_response(phase, data, review_flags=flags)
@@ -527,6 +538,9 @@ class GraphCampaign:
     ) -> list[tuple[str, str, str, str]]:
         from difflib import SequenceMatcher
 
+        from kg_crag.knowledge.identity import compatible
+        from kg_crag.knowledge.models import EntityMention
+
         own = {c.subject_id: c.candidate.subject for c in claims}
         own.update({c.object_id: c.candidate.object for c in claims})
         with self.store.connect() as db:
@@ -549,7 +563,9 @@ class GraphCampaign:
         for identifier, entity in own.items():
             candidates = []
             for other in others:
-                if other["id"] == identifier or other["kind"] != entity.kind:
+                if other["id"] == identifier:
+                    continue
+                if not compatible(entity, EntityMention(kind=other["kind"], name=other["name"])):
                     continue
                 score = SequenceMatcher(
                     None, entity.name.casefold(), other["name"].casefold()

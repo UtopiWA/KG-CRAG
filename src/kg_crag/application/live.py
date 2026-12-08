@@ -411,6 +411,7 @@ class LiveQueryRuntime:
                     update={
                         "graph_entities": queries.graph_entities,
                         "graph_relations": queries.graph_relations,
+                        "graph_path": queries.graph_path,
                         "graph_operation": queries.graph_operation,
                         "graph_direction": queries.graph_direction,
                     }

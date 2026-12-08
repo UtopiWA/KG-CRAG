@@ -37,9 +37,10 @@ class GraphConstruction:
         self.builder, self.runner, self.repo = builder, builder.runner, builder.repo
         self.cost_origin = cost_origin
         self.runner.prompt_names = {
-            "extract": "research-graph-extract-v4.txt",
-            "review": "research-graph-review-v4.txt",
+            "extract": "research-graph-extract-v5.txt",
+            "review": "research-graph-review-v5.txt",
             "schema": "research-graph-schema-v4.txt",
+            "resolve": "research-graph-resolve-v2.txt",
         }
         self.recipe = stable_id(
             "reviewed-construction-v2-source-span",

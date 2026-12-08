@@ -26,7 +26,8 @@ from kg_crag.models import (
     TraceEvent,
 )
 from kg_crag.models.domain import StrictModel
-from kg_crag.retrieval.selection import graph_relation
+from kg_crag.retrieval.context_windows import query_windows
+from kg_crag.retrieval.selection import graph_quote, graph_relation, graph_set_context
 
 _LIST_ITEM = re.compile(r"^(?:[-*•]\s+|\d+(?:\.(?!\d)|[)、]))")
 
@@ -194,7 +195,12 @@ def build_answer_context(
         remaining = context_limit - used - len(header)
         if remaining <= 0:
             break
-        content = pack_source_text(item.content, min(config.max_chars_per_evidence, remaining))
+        limit = min(config.max_chars_per_evidence, remaining)
+        content = (
+            query_windows(item.content, "", limit, anchor=graph_quote(item))
+            if graph_quote(item)
+            else pack_source_text(item.content, limit)
+        )
         seen = seen_paragraphs.setdefault((location, facets), set())
         paragraphs = [p for p in content.split("\n\n") if p not in seen]
         content = "\n\n".join(paragraphs)
@@ -207,7 +213,16 @@ def build_answer_context(
         used += len(block) + 2
         if used >= context_limit:
             break
-    return "\n\n".join(blocks), selected
+    context = "\n\n".join(blocks)
+    summary = graph_set_context(
+        [
+            (b.citation_id, b.evidence.model_copy(update={"content": b.rendered_content}))
+            for b in selected
+        ]
+    )
+    if len(summary) + len(context) <= context_limit:
+        context = summary + context
+    return context, selected
 
 
 def _citation(binding: BoundEvidence) -> GroundedCitation:

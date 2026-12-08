@@ -63,13 +63,23 @@ class ResearchGraphTool(GraphTool):
         self.fallback = None if store.reset_time() else fallback
         self.papers = {p.paper_id: p for p in papers}
         self.chunks = {c.chunk_id: c for p in papers for c in p.chunks}
-        self.facts = self._valid_claims()
+        from kg_crag.knowledge.identity import IDENTITY_VERSION, identity_view
+
+        versions = {p.paper_id: p.processing_version for p in self.papers.values()}
+        # 身份审核基于与浏览一致的完整来源视图，不能因查询候选截断而失效。
+        self.identities = identity_view(store, store.claims(versions, limit=20000))
+        valid_ids = {fact.claim_id for fact in self._valid_claims()}
+        self.facts = [fact for fact in self.identities.facts if fact.claim_id in valid_ids]
         self.ranking = ranking or GraphRankingConfig()
         self.alignment = QueryAlignment(self.facts, config.query_stop_words)
         self.version = stable_id(
             "research-graph",
+            IDENTITY_VERSION,
             store.revision(),
             [c.claim_id for c in self.facts],
+            self.identities.merges,
+            sorted(self.identities.excluded),
+            self.identities.labels,
             self.ranking.model_dump(),
             config.model_dump(
                 include={
@@ -137,7 +147,7 @@ class ResearchGraphTool(GraphTool):
         if not self.facts:
             return []
         with self.store.connect() as db:
-            merges = {r[0]: r[1] for r in db.execute("SELECT source,target FROM merges")}
+            merges = self.identities.merges
             papers = sorted({fact.paper_id for fact in self.facts})
             placeholders = ",".join("?" for _ in papers)
             metadata = list(
@@ -299,35 +309,103 @@ class ResearchGraphTool(GraphTool):
                     return evidence
         return evidence
 
+    def _binding(
+        self, fact: PublishedClaim, request: ActionRequest, groups: dict[str, set[str]]
+    ) -> dict[str, str | int]:
+        endpoints = (
+            {self.identities.canonical(fact.subject_id)}
+            if request.graph_direction == "outgoing"
+            else {self.identities.canonical(fact.object_id)}
+        )
+        if request.graph_direction == "either":
+            endpoints.add(self.identities.canonical(fact.subject_id))
+        anchors = [name for name, keys in groups.items() if endpoints & keys]
+        return {
+            "subject": fact.candidate.subject.name,
+            "object": fact.candidate.object.name,
+            "subject_id": self.identities.canonical(fact.subject_id),
+            "object_id": self.identities.canonical(fact.object_id),
+            "graph_direction": request.graph_direction,
+            "relation": fact.candidate.relation,
+            "support_quote": fact.candidate.quote,
+            "graph_operation": request.graph_operation,
+            "graph_group_size": len(request.graph_entities) if not request.graph_path else 0,
+            "graph_group_id": stable_id(
+                "graph-group",
+                sorted(request.graph_entities),
+                sorted(request.graph_relations),
+                request.graph_direction,
+                request.graph_operation,
+            ),
+            "graph_anchor_keys": json.dumps(anchors, ensure_ascii=False),
+            "qualifiers": json.dumps(fact.candidate.qualifiers, ensure_ascii=False),
+            "claim_id": fact.claim_id,
+        }
+
     async def execute(self, request: ActionRequest, estimate: ActionEstimate) -> ActionResult:
         structured_query = bool(
-            request.graph_operation != "related"
+            (request.graph_operation != "related" or request.graph_path)
             and request.graph_entities
-            and request.graph_relations
+            and (request.graph_relations or request.graph_path)
         )
         if structured_query:
-            from kg_crag.knowledge.relation_sets import canonical_entity, relation_facts
-
-            with self.store.connect() as db:
-                merges = dict(db.execute("SELECT source,target FROM merges"))
-            facts = relation_facts(
-                [
-                    fact
-                    for fact in self.facts
-                    if any(
-                        key in self.chunks
-                        and normalized(fact.candidate.quote) in normalized(self.chunks[key].text)
-                        for key in fact.chunk_ids
-                    )
-                ],
-                merges,
-                request.graph_entities,
-                request.graph_relations,
-                request.graph_operation,
-                request.graph_direction,
-                min(request.top_k, self.config.max_query_evidence),
+            from kg_crag.knowledge.relation_sets import (
+                anchor_entities,
+                canonical_entity,
+                relation_facts,
             )
+
+            merges = self.identities.merges
+            eligible = [
+                fact
+                for fact in self.facts
+                if any(
+                    key in self.chunks
+                    and normalized(fact.candidate.quote) in normalized(self.chunks[key].text)
+                    for key in fact.chunk_ids
+                )
+            ]
+            paths: list[list[PublishedClaim]] = []
+            groups = {
+                anchor: anchor_entities(eligible, merges, anchor)
+                for anchor in request.graph_entities
+            }
+            if request.graph_path:
+                from kg_crag.knowledge.relation_paths import relation_paths
+
+                paths = (
+                    relation_paths(
+                        eligible,
+                        merges,
+                        request.graph_entities,
+                        request.graph_path,
+                        request.graph_operation,
+                        min(request.top_k, self.config.max_query_evidence),
+                    )
+                    if len(request.graph_path) <= request.max_hops
+                    else []
+                )
+                facts = list({fact.claim_id: fact for path in paths for fact in path}.values())
+            else:
+                facts = relation_facts(
+                    eligible,
+                    merges,
+                    request.graph_entities,
+                    request.graph_relations,
+                    request.graph_operation,
+                    request.graph_direction,
+                    min(request.top_k, self.config.max_query_evidence),
+                )
             evidence = []
+            targets = {
+                (
+                    f.candidate.relation,
+                    self.identities.canonical(
+                        f.subject_id if request.graph_direction == "incoming" else f.object_id
+                    ),
+                )
+                for f in facts
+            }
             for fact in facts:
                 chunks = [
                     self.chunks[k]
@@ -339,6 +417,34 @@ class ResearchGraphTool(GraphTool):
                     continue
                 chunk = chunks[0]
                 paper = self.papers[fact.paper_id].paper
+                path = next((p for p in paths if fact in p), [fact])
+                binding = self._binding(fact, request, groups)
+                bindings = [binding]
+                if not request.graph_path and request.graph_direction != "either":
+                    # 片段既已入选，其余同范围、同属性的原文关系也应随源保留。
+                    for other in eligible:
+                        if len(bindings) >= self.config.max_query_evidence:
+                            break
+                        if (
+                            other.claim_id == fact.claim_id
+                            or chunk.chunk_id not in other.chunk_ids
+                            or other.candidate.relation not in request.graph_relations
+                            or (
+                                other.candidate.relation,
+                                self.identities.canonical(
+                                    other.subject_id
+                                    if request.graph_direction == "incoming"
+                                    else other.object_id
+                                ),
+                            )
+                            not in targets
+                        ):
+                            continue
+                        alternative = self._binding(other, request, groups)
+                        if json.loads(str(alternative["graph_anchor_keys"])) and normalized(
+                            other.candidate.quote
+                        ) in normalized(chunk.text):
+                            bindings.append(alternative)
                 evidence.append(
                     Evidence(
                         evidence_id="graph-set:" + fact.claim_id,
@@ -350,19 +456,24 @@ class ResearchGraphTool(GraphTool):
                         scores=EvidenceScores(graph=fact.candidate.confidence),
                         metadata={
                             "title": paper.title if paper else fact.paper_id,
-                            "subject": fact.candidate.subject.name,
-                            "object": fact.candidate.object.name,
-                            "subject_id": canonical_entity(fact.subject_id, merges),
-                            "object_id": canonical_entity(fact.object_id, merges),
-                            "graph_direction": request.graph_direction,
-                            "relation": fact.candidate.relation,
-                            "support_quote": fact.candidate.quote,
-                            "graph_operation": request.graph_operation,
+                            **binding,
+                            "graph_bindings": json.dumps(bindings, ensure_ascii=False),
                             "graph_version": self.version,
-                            "qualifiers": json.dumps(fact.candidate.qualifiers, ensure_ascii=False),
-                            "claim_id": fact.claim_id,
-                            "path_id": fact.claim_id,
-                            "hop_count": 1,
+                            "path_id": stable_id("relation-path", [f.claim_id for f in path]),
+                            "hop_count": len(path),
+                            "graph_path": json.dumps(
+                                [
+                                    {
+                                        "subject_id": canonical_entity(f.subject_id, merges),
+                                        "relation": f.candidate.relation,
+                                        "object_id": canonical_entity(f.object_id, merges),
+                                        "claim_id": f.claim_id,
+                                        "paper_id": f.paper_id,
+                                        "qualifiers": f.candidate.qualifiers,
+                                    }
+                                    for f in path
+                                ]
+                            ),
                         },
                     )
                 )
@@ -396,6 +507,7 @@ class ResearchGraphTool(GraphTool):
                                     "question": request.query,
                                     "entities": request.graph_entities,
                                     "relations": request.graph_relations,
+                                    "path": [step.model_dump() for step in request.graph_path],
                                     "operation": request.graph_operation,
                                     "direction": request.graph_direction,
                                 },

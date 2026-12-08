@@ -151,10 +151,20 @@ class EntityMention(StrictModel):
     kind: Kind
     aliases: list[str] = Field(default_factory=list, max_length=12)
     external_id: str | None = Field(default=None, max_length=300)
+    referent: (
+        Literal["instance", "concept", "local_component", "statement", "unspecified"] | None
+    ) = None
 
 
 def entity_has_identity(entity: EntityMention) -> bool:
     """陈述节点不能只有量值；带数字的科学名称仍由语义复核判断。"""
+    if entity.referent in {"concept", "unspecified"} and entity.kind in {
+        "Model",
+        "Method",
+        "Benchmark",
+        "Dataset",
+    }:
+        return False
     name = "".join(normalized(entity.name).split())
     if not any(character.isalnum() for character in name):
         return False

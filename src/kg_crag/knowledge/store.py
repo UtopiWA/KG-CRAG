@@ -25,7 +25,7 @@ class KnowledgeStore:
         self.path = path
         if path.is_file():
             with self.connect() as existing:
-                if existing.execute("PRAGMA user_version").fetchone()[0] >= 3:
+                if existing.execute("PRAGMA user_version").fetchone()[0] >= 4:
                     return
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
@@ -97,7 +97,9 @@ class KnowledgeStore:
             INSERT INTO merge_audit(source,target,basis,campaign,task,created)
                 SELECT source,target,basis,'legacy-migration','',0 FROM merges
                 WHERE NOT EXISTS(SELECT 1 FROM merge_audit);
-            PRAGMA user_version=3;
+            CREATE TABLE IF NOT EXISTS entity_reviews(
+                entity TEXT PRIMARY KEY,payload TEXT NOT NULL);
+            PRAGMA user_version=4;
             """)
 
     @contextmanager
@@ -147,7 +149,10 @@ class KnowledgeStore:
             for claim in claims
             for entity in (claim.candidate.subject, claim.candidate.object)
         ):
-            raise ValueError("statement entity is only a measurement without context")
+            raise ValueError(
+                "entity lacks a specific source-grounded identity: "
+                "generic reference or bare measurement"
+            )
         with self.connect() as db:
             db.execute("DELETE FROM claims WHERE paper=?", (paper_id,))
             db.execute("DELETE FROM windows WHERE paper=?", (paper_id,))
@@ -243,6 +248,7 @@ class KnowledgeStore:
                 "papers",
                 "merges",
                 "metadata_edges",
+                "entity_reviews",
                 "graph_units",
             )
             existing = {
@@ -263,7 +269,22 @@ class KnowledgeStore:
     def merge_entities(
         self, source: str, target: str, basis: str, *, campaign: str = "", task: str = ""
     ) -> None:
+        from kg_crag.knowledge.identity import compatible
+        from kg_crag.knowledge.models import EntityMention
+
         with self.connect() as db:
+            endpoints = list(
+                db.execute(
+                    "SELECT kind,name,aliases FROM entities WHERE id IN (?,?)", (source, target)
+                )
+            )
+            if len(endpoints) == 2 and not compatible(
+                *[
+                    EntityMention(kind=row[0], name=row[1], aliases=json.loads(row[2]))
+                    for row in endpoints
+                ]
+            ):
+                return
             db.execute(
                 "INSERT INTO merge_audit(source,target,basis,campaign,task,created) "
                 "VALUES(?,?,?,?,?,?)",
@@ -322,24 +343,11 @@ class KnowledgeStore:
         return KnowledgeWindow.model_validate_json(row[0]) if row else None
 
     def covered_papers(self, versions: dict[str, str]) -> set[str]:
-        if not versions:
-            return set()
-        with self.connect() as db:
-            covered = set()
-            for paper_id, version in versions.items():
-                rows = db.execute(
-                    "SELECT payload FROM claims WHERE paper=? AND version=? AND subject<>object",
-                    (paper_id, version),
-                )
-                for row in rows:
-                    claim = PublishedClaim.model_validate_json(row[0])
-                    if all(
-                        entity_has_identity(e)
-                        for e in (claim.candidate.subject, claim.candidate.object)
-                    ):
-                        covered.add(paper_id)
-                        break
-        return covered
+        from kg_crag.knowledge.identity import identity_view
+
+        return {
+            fact.paper_id for fact in identity_view(self, self.claims(versions, limit=20000)).facts
+        }
 
     def create_campaign(self, identifier: str, manifest: dict[str, Any], limit: int) -> None:
         if not 1000 <= limit <= 2_000_000:

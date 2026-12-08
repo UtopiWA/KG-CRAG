@@ -84,8 +84,8 @@ def test_answer_config_defaults_and_hard_bounds() -> None:
     assert config.web.enabled is False
     assert config.web.provider == "disabled"
     assert config.prompts.answer_path == GroundedAnswerConfig().prompts.answer_path
-    assert config.prompts.answer_path == "prompts/grounded-answer-v11.txt"
-    assert config.prompts.critic_path == "prompts/answer-critic-v8.txt"
+    assert config.prompts.answer_path == "prompts/grounded-answer-v12.txt"
+    assert config.prompts.critic_path == "prompts/answer-critic-v9.txt"
     assert config.prompts.policy_version == "answer-policy-v6"
     assert config.generation.max_selected_evidence == 16
     assert config.generation.max_context_chars == 48_000

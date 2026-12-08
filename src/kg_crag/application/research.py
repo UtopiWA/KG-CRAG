@@ -33,7 +33,7 @@ from kg_crag.retrieval.context_windows import (
     broad_question,
     query_windows,
 )
-from kg_crag.retrieval.selection import graph_quote, ordered_sources
+from kg_crag.retrieval.selection import combine_graph_sources, graph_quote, ordered_sources
 
 
 class ResearchPlan(StrictModel):
@@ -98,6 +98,8 @@ class ResearchAssistant:
             previous = selected.get(item.source_id)
             if previous is None or (graph_quote(item) and not graph_quote(previous)):
                 selected[item.source_id] = item
+            elif graph_quote(item) and graph_quote(previous):
+                selected[item.source_id] = combine_graph_sources(previous, item)
         for item in evidence:
             paper = self.papers.get(item.paper_id or "")
             if paper is None:

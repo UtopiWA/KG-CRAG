@@ -260,6 +260,11 @@ class ActionEstimate(BudgetUsage):
     expected_required_facet_gain: float = Field(default=0.0, ge=0.0, le=100.0)
 
 
+class GraphPathStep(StrictModel):
+    relations: list[str] = Field(min_length=1, max_length=11)
+    direction: Literal["outgoing", "incoming", "either"] = "outgoing"
+
+
 class ActionRequest(StrictModel):
     action_id: str = Field(pattern=r"^action-[a-f0-9]{16}$")
     action: CorrectionAction
@@ -273,6 +278,7 @@ class ActionRequest(StrictModel):
     subqueries: list[str] = Field(default_factory=list, max_length=3)
     graph_entities: list[str] = Field(default_factory=list, max_length=12)
     graph_relations: list[str] = Field(default_factory=list, max_length=11)
+    graph_path: list[GraphPathStep] = Field(default_factory=list, max_length=2)
     graph_operation: Literal["related", "group", "union", "intersection"] = "related"
     graph_direction: Literal["outgoing", "incoming", "either"] = "outgoing"
     filters: dict[str, str | int | bool] = Field(default_factory=dict, max_length=10)

@@ -28,10 +28,12 @@ def test_graph_overview_relations_and_same_origin_control(
     store.create_campaign(
         "test", {"model": "m", "recipe": "v", "papers": [{"paper_id": "paper", "windows": 1}]}, 1000
     )
+    store.create_campaign("quality", {"kind": "entity-quality-v1", "entries": []}, 1000)
     app = create_app(settings=library.settings, service=library.application, library=library)
     with TestClient(app) as client:
         overview = client.get("/v1/knowledge/overview").json()
         assert overview["covered_papers"] == 1 and overview["claims"] == 1
+        assert [c["campaign_id"] for c in overview["campaigns"]] == ["test"]
         assert "sqlite" not in str(overview) and str(tmp_path) not in str(overview)
         rows = client.get("/v1/knowledge/relations", params={"q": "Alpha"}).json()["relations"]
         assert rows[0]["quote"] == response.claims[0].quote

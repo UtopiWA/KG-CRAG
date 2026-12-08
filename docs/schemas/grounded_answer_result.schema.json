@@ -142,6 +142,14 @@
           "title": "Graph Operation",
           "type": "string"
         },
+        "graph_path": {
+          "items": {
+            "$ref": "#/$defs/GraphPathStep"
+          },
+          "maxItems": 2,
+          "title": "Graph Path",
+          "type": "array"
+        },
         "graph_relations": {
           "items": {
             "type": "string"
@@ -1446,6 +1454,35 @@
       ],
       "title": "FindingSeverity",
       "type": "string"
+    },
+    "GraphPathStep": {
+      "additionalProperties": false,
+      "properties": {
+        "direction": {
+          "default": "outgoing",
+          "enum": [
+            "outgoing",
+            "incoming",
+            "either"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "relations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 11,
+          "minItems": 1,
+          "title": "Relations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "relations"
+      ],
+      "title": "GraphPathStep",
+      "type": "object"
     },
     "GroundedCitation": {
       "additionalProperties": false,

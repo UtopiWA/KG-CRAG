@@ -237,7 +237,7 @@ async def test_failed_normalization_preserves_old_paper_and_resumes(tmp_path: Pa
         if number == 0:
             # 加入有原库身份的近名模型，触发下一次正式构建的归一阶段。
             with store.connect() as db:
-                db.execute("INSERT INTO entities VALUES('near-beta','Model','Beta 2','[]')")
+                db.execute("INSERT INTO entities VALUES('near-beta','Model','BETA','[]')")
         else:
             assert construction.detail(identifier)["phase"] == "completed_with_errors"
             assert store.claims({"p": "v"}) == before and store.revision() == revision

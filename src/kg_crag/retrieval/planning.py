@@ -13,6 +13,7 @@ from pydantic import Field, field_validator
 
 from kg_crag.correction.budget import BudgetManager
 from kg_crag.models import BudgetUsage, Evidence, EvidenceRequirement
+from kg_crag.models.correction import GraphPathStep
 from kg_crag.models.domain import StrictModel
 from kg_crag.providers import LLMProvider, UsageAwareLLMProvider
 from kg_crag.providers.structured import json_body
@@ -21,7 +22,7 @@ from kg_crag.retrieval.context_windows import query_windows
 
 class QueryPlanningConfig(StrictModel):
     enabled: bool = True
-    prompt_path: str = "prompts/retrieval-query-v7.txt"
+    prompt_path: str = "prompts/retrieval-query-v8.txt"
     max_query_chars: int = Field(default=600, ge=100, le=1000)
     max_input_chars: int = Field(default=6000, ge=2000, le=8000)
     max_output_tokens: int = Field(default=1600, ge=256, le=2000)
@@ -54,6 +55,7 @@ class RetrievalQueries(StrictModel):
     graph_operation: Literal["related", "group", "union", "intersection"] = "related"
     graph_direction: Literal["outgoing", "incoming", "either"] = "outgoing"
     graph_relations: list[str] = Field(default_factory=list, max_length=11)
+    graph_path: list[GraphPathStep] = Field(default_factory=list, max_length=2)
 
     @field_validator("graph_entities")
     @classmethod
@@ -241,6 +243,7 @@ class QueryPlanner:
                 graph_operation=queries.graph_operation,
                 graph_direction=queries.graph_direction,
                 graph_relations=queries.graph_relations,
+                graph_path=queries.graph_path,
                 **{
                     channel: fallback
                     if normalized_query(query) in used

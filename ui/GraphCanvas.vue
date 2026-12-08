@@ -14,6 +14,8 @@ onMounted(() => { const svg = svgRef.value!; const measure = () => { viewportSiz
 onBeforeUnmount(() => observer?.disconnect())
 const nodeFont = computed(() => Math.min(18 * camera.value.size / viewportSize.value, Math.max(13, 11 * camera.value.size / viewportSize.value)))
 const hoveredNode = ref(''), hoveredEdge = ref('')
+const kindLabels: Record<string, string> = { Paper: '论文', Method: '方法', Model: '模型', Dataset: '数据集', Benchmark: '基准', Task: '任务', Component: '组件', Experiment: '实验', Result: '结果', Limitation: '局限', Property: '特征', Author: '作者', Metric: '指标' }
+const roleNames = computed(() => new Set(positions.value.filter(node => positions.value.some(other => other.id !== node.id && other.name.toLocaleLowerCase() === node.name.toLocaleLowerCase() && other.kind !== node.kind)).map(node => node.name)))
 const indexed = computed(() => new Map(positions.value.map(p => [p.id, p])))
 const fitted = computed(() => {
   const xs = positions.value.map(p => p.x), ys = positions.value.map(p => p.y)
@@ -75,7 +77,7 @@ function relevant(source: string, target: string) { return !focus.value || [sour
         <title>{{ edge.rows[0].subject }} → {{ relationLabels[edge.rows[0].relation] }} → {{ edge.rows[0].object }}</title>
       </g>
       <g v-for="node in positions" :key="node.id" :transform="`translate(${node.x}, ${node.y})`" role="button" tabindex="0" :aria-label="`查看实体 ${node.name}`" class="graph-node" @mouseenter="hoveredNode = node.id" @mouseleave="hoveredNode = ''" @focus="hoveredNode = node.id" @blur="hoveredNode = ''" @click="emit('node', node)" @keydown.enter="emit('node', node)">
-        <circle r="23" :fill="color(node.kind)" /><text v-show="nodeLabels.has(node.id)" :y="26 + nodeFont" :style="{ fontSize: `${nodeFont}px` }">{{ node.name.length > 23 ? node.name.slice(0, 22) + '…' : node.name }}</text><title>{{ node.name }}</title>
+        <circle r="23" :fill="color(node.kind)" /><text v-show="nodeLabels.has(node.id)" :y="26 + nodeFont" :style="{ fontSize: `${nodeFont}px` }">{{ node.name.length > 23 ? node.name.slice(0, 22) + '…' : node.name }}{{ roleNames.has(node.name) ? ` · ${kindLabels[node.kind] ?? node.kind}` : '' }}</text><title>{{ node.name }} · {{ kindLabels[node.kind] ?? node.kind }}</title>
       </g>
     </svg>
     <div class="graph-legend"><span><i style="background:#3475dc"></i>方法</span><span><i style="background:#7859c4"></i>模型</span><span><i style="background:#218783"></i>数据集 / 基准</span><span><i style="background:#6886b5"></i>其他</span></div>

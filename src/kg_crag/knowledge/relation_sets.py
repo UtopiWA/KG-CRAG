@@ -14,6 +14,21 @@ def canonical_entity(key: str, merges: dict[str, str]) -> str:
     return min(visited | {key}) if key in visited else key
 
 
+def anchor_entities(facts: list[PublishedClaim], merges: dict[str, str], anchor: str) -> set[str]:
+    return {
+        canonical_entity(key, merges)
+        for fact in facts
+        for entity, key in [
+            (fact.candidate.subject, fact.subject_id),
+            (fact.candidate.object, fact.object_id),
+        ]
+        if any(
+            normalized(anchor) == normalized(name) or visible_name(anchor, name)
+            for name in [entity.name, *entity.aliases]
+        )
+    }
+
+
 def relation_facts(
     facts: list[PublishedClaim],
     merges: dict[str, str],
@@ -36,18 +51,7 @@ def relation_facts(
 
     groups: list[dict[str, list[PublishedClaim]]] = []
     for anchor in anchors:
-        anchor_ids = {
-            canonical(key)
-            for fact in facts
-            for entity, key in [
-                (fact.candidate.subject, fact.subject_id),
-                (fact.candidate.object, fact.object_id),
-            ]
-            if any(
-                normalized(anchor) == normalized(name) or visible_name(anchor, name)
-                for name in [entity.name, *entity.aliases]
-            )
-        }
+        anchor_ids = anchor_entities(facts, merges, anchor)
         group: dict[str, list[PublishedClaim]] = {}
         for fact in facts:
             c = fact.candidate
