@@ -1,6 +1,8 @@
 # KG-CRAG
 
-KG-CRAG 是面向科研文献的知识缺口感知纠错 RAG Agent。Vue 工作台提供论文问答、会话历史、证据诊断、PDF 文献库和引用跳页。实时问答使用 Dense/Sparse Hybrid，按配置使用图检索与受控 Web 补证。
+KG-CRAG 是面向科研文献的知识缺口感知纠错 RAG Agent。它判断“找到的材料是否足以回答问题”，按具体缺口选择补查，再生成带原文引用的回答。项目名中的 KG 指 Knowledge Gap；知识图谱是检索工具之一。
+
+当前为迭代 09 正式实验前的单用户 Web 应用。已实现能力、技术取舍及验证状态见[当前版本说明](docs/current_version.md)。
 
 多对象或多属性问题可拆成独立检索任务，保留整体条件，依据具体证据缺口补查；关系图支持按多个起点分组或查找有双方来源的共同对象。配置、边界和人工验收见[多意图检索说明](docs/query_reasoning.md)。
 
@@ -33,7 +35,7 @@ python -m venv .venv
 
 ## 文档入口
 
-文献详情支持单篇删除及后台同步索引，历史回答保留，原文引用失效时明确提示；后台原稿和缓存继续保留。操作边界见[工作台手册](docs/application.md)。
+先读[当前版本说明](docs/current_version.md)了解整体，再按需要查阅下表。历史运行记录和方案保留原日期，当前科研图以 SQLite V2 实现为准。
 
 | 主题 | 文档 |
 |---|---|
@@ -42,7 +44,7 @@ python -m venv .venv
 | 索引保留、Docker 与开发缓存 | [存储生命周期](docs/storage_lifecycle.md) |
 | 模块、数据与依赖 | [架构索引](docs/architecture.md) · [数据契约](docs/data_schema.md) · [依赖说明](docs/dependencies.md) |
 | 论文获取、解析和切分 | [语料获取](data/raw/README.md) · [摄取手册](docs/ingestion.md) |
-| 检索基线与图谱 | [Dense](docs/dense_rag.md) · [Hybrid](docs/hybrid_retrieval.md) · [Graph](docs/graph_retrieval.md) |
+| 检索基线与旧图适配 | [Dense](docs/dense_rag.md) · [Hybrid](docs/hybrid_retrieval.md) · [早期 Graph 基线](docs/graph_retrieval.md) |
 | 科研关系图 V2 | [覆盖与运行](docs/knowledge_graph_v2.md) · [用户增量构建、局部图及报告](docs/user_graph_builds.md) |
 | 预审后构建科研图 | [范围、成本估算、样本确认与重新测试](docs/reviewed_graph_construction.md) |
 | 图谱预审质量与空样本 | [来源对齐、代表性、原因与批准门禁](docs/graph_preflight_quality.md) |

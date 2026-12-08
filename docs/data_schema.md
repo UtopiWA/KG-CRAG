@@ -1,6 +1,6 @@
 # 数据模式
 
-契约集中在 `src/kg_crag/models/`。其中 `domain.py` 定义公共领域类型，`ingestion.py`、`retrieval.py`、`graph.py` 分别定义摄取、检索和图契约，`application.py`、`library.py` 和 `conversation.py` 定义问答、Trace、文献库和会话接口。JSON Schema 快照位于 `docs/schemas/`。
+公共契约集中在 `src/kg_crag/models/`。其中 `domain.py` 定义公共领域类型，`ingestion.py`、`retrieval.py`、`graph.py` 分别定义摄取、检索和早期图契约，`application.py`、`library.py`、`conversation.py`、`memory.py` 定义问答、Trace、文献库、会话和记忆。当前科研论断图的内部契约另在 `knowledge/models.py`、`quality.py`，不能与早期 `GraphBundle` 混用。公共 JSON Schema 快照位于 `docs/schemas/`。
 
 ## 数据分层
 
@@ -40,7 +40,7 @@ Block ID 绑定输入哈希、页码、顺序、坐标和原文哈希；Chunk ID
 - `HybridQueryResult` 包含嵌套检索结果、实际 Dense/Sparse 路径及可选回答；`with_answer=false` 时回答字段为空且 `llm_calls=0`。
 - `HybridEvaluationReport` 绑定评测版本，保留逐题失败、策略指标和阶段平均时延；同版本逐题检查点可安全复用。
 
-## Graph 契约
+## 早期 Graph 基线契约
 
 - `GraphIdentity` 绑定 schema、语料快照、基础构建器、Chunk 选择器、抽取器、Prompt/模型修订、规范化和查询模板版本。
 - `GraphEntity` 和 `GraphFact` 只允许固定节点、关系及端点组合；事实 ID 同时绑定关系端点和来源身份。
@@ -48,3 +48,11 @@ Block ID 绑定输入哈希、页码、顺序、坐标和原文哈希；Chunk ID
 - `GraphQueryRequest` 仅允许四种枚举模板及有界参数，不存在 raw Cypher 字段；`GraphPathHit` 不暴露 Driver、Session 或数据库节点。
 - Graph Evidence 使用 `source_type=graph`、`external=false`，在 metadata 标量中保留 graph/template/path/fact/hop 版本信息；正文路径必须回读当前 Chunk，元数据路径不得伪造章节或页码。
 - `GraphEvaluationQuestionSet` 绑定唯一语料快照和图版本，逐题目标可包含事实、路径和来源，重复问题 ID 或版本混用会被拒绝。
+
+## 当前科研论断图
+
+`KnowledgeWindow` 绑定论文处理版本、Chunk 哈希及连续原文；`EntityMention` 保存类型、名称、别名、范围和 referent；候选与已发布论断保存主体、关系、对象、限定、摘录和来源。具体符号以 `knowledge/models.py` 为准，关系角色约束由 `quality.py` 维护。
+
+SQLite 当前 schema v4 保存 papers/windows/entities/claims、归一和身份审核、活动/任务/调用账本、预审修订和构建报告。发布时逐篇事务替换，读取按活动论文版本过滤，共享身份投影不重写原始事实 ID。用量与报告生命周期独立，删除报告不删除事实或账本。
+
+图集合与两步路径返回可回溯的 Chunk Evidence，同一来源可携带多个关系绑定；完整证明和候选语义核验见[图身份](graph_identity.md)。结构路径本身不构成充分性结论。

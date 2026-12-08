@@ -1,5 +1,11 @@
 # 关键依赖说明
 
+依赖版本以 `pyproject.toml`、`ui/package.json` 和锁文件为准；本文说明使用边界，不记录本地凭据或模型服务地址。
+
+## 后端与持久化
+
+FastAPI/Uvicorn 提供 HTTP 与异步请求服务，Pydantic 校验跨层模型。SQLite 通过 Python 标准库访问：稀疏 FTS5、会话、科研图各自保存对应数据，并非统一 ORM 数据库。Qdrant 承载 Dense 检索；Neo4j 驱动保留给早期图适配器，当前本地工作台不要求运行 Neo4j。
+
 ## LangGraph
 
 `langgraph==0.2.74` 仅用于装配迭代 05 的固定状态图，支持 Python 3.11。领域节点、条件边、预算和检查点均位于项目代码中，可脱离框架单测；普通 `kg_crag`、模型或 correction 模块导入不会编译状态图、加载模型或连接数据库。升级时必须重新运行工作流路径、导入副作用和完整质量门禁测试。

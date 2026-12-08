@@ -1,8 +1,8 @@
-# Experiments
+# 实验协议与历史开发结果
 
-Planned experiment families are: LLM-only, dense RAG, dense+sparse hybrid RAG, fixed vector+graph RAG, and full KG-CRAG. Ablations remove graph retrieval, sparse retrieval, adaptive routing, corrective retrieval, answer critique, or web fallback; RRF and weighted fusion are compared separately.
+核对日期：2026-12-08。本文保留各基线和 v4 开发选择的实验口径，后续问答、图谱和 Prompt 已有变化，下面结果不能直接代表当前版本。当前功能与六题开发诊断见[版本说明](current_version.md)及[图验证](graph_identity.md)；迭代 09 的完整冻结评测尚未执行。
 
-Every run must record the dataset split, random seed, configuration hash, prompt/model/index versions, latency, tool calls, and token or inference cost. Generated result files belong under `data/evaluation/results/` and are not committed by default.
+每次实验记录划分、随机种子、配置哈希、Prompt/模型/索引版本、时延、工具调用和 Token。产物保存在 `data/evaluation/results/`，失败保留在分母。现有统一 runner 比较固定 Hybrid、类型路由和 facet 纠错三种策略；Dense 等独立基线另有入口，正式实验组合应在冻结前统一协议。
 
 ## Dense RAG v1 基线
 
@@ -24,7 +24,7 @@ Every run must record the dataset split, random seed, configuration hash, prompt
 
 该矩阵不生成回答，开发集可以调整规则与成本，最终测试集和回答质量不得用于本迭代调参。在线模式先展示最坏预算并要求确认：smoke 最多 3 题，扩大验证最多 20 题；离线与在线报告使用不同身份。
 
-2026-10-04 验收记录：20 题 × 3 策略离线矩阵完成且零失败；facet 纠错的必需覆盖率为 0.8276、恢复率为 0.75、无意义动作率为 0.25，20 次纠错触发共计 40 轮内部检索。相同身份重复运行在约 1.7 秒内从逐题检查点重放。随后以 `glm-5.3-flash` 对 q07 执行一次在线 smoke：Provider 返回未通过严格结构校验，系统没有重试或切换 Provider，按规则整批回退并保守记录 1 次调用、4000 输入 Token、2000 输出 Token 和 5000 ms；最终工作流仍以 `sufficient` 停止。相同身份约 2.3 秒重放最终检查点，未再次调用模型。真实 LLM 成功生成结构化 facet 的路径仍标记为未验证，不据此扩大在线题数。
+2026-10-04 验收记录：20 题 × 3 策略离线矩阵完成且零失败；facet 纠错的必需覆盖率为 0.8276、恢复率为 0.75、无意义动作率为 0.25，20 次纠错触发共计 40 轮内部检索。相同身份重复运行在约 1.7 秒内从逐题检查点重放。随后以 `glm-5.3-flash` 对 q07 执行一次在线 smoke：Provider 返回未通过严格结构校验，系统没有重试或切换 Provider，按规则整批回退并保守记录 1 次调用、4000 输入 Token、2000 输出 Token 和 5000 ms；最终工作流仍以 `sufficient` 停止。相同身份约 2.3 秒重放最终检查点，未再次调用模型。当次真实 LLM 成功生成结构化 facet 的路径未验证，未据此扩大在线题数。后续实时规划与语义链路的开发验证另见[查询推理](query_reasoning.md)。
 
 ## Unified Evaluation v4
 
