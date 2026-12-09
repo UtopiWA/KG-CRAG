@@ -32,9 +32,9 @@ interface Turn {
 }
 
 const suggestions = [
-  { icon: BookOpen, label: '理解一篇论文', question: 'Voyager 的技能库如何支持持续学习？' },
-  { icon: ListTree, label: '比较研究方法', question: 'CAMEL 和 MetaGPT 如何组织多智能体协作？' },
-  { icon: Search, label: '查找实验依据', question: 'AgentBench 主要评估智能体的哪些能力？' },
+  { icon: BookOpen, label: '梳理评测任务', question: 'AGENTBENCH 面向哪些任务？请列出文中各类评测环境。' },
+  { icon: ListTree, label: '查找共同基准', question: '哪些基准是 Reflexion 和 MetaGPT 都评估过的？' },
+  { icon: Search, label: '追溯方法组成', question: 'ToolLLM 提出的模型使用什么检索组件？' },
 ]
 const stageLabels = {
   preparing: '正在理解问题…',
